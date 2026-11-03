@@ -4,6 +4,7 @@
 //! scene. [`read_many`] parses files in parallel, which is what makes opening
 //! hundreds of designs fast.
 
+pub mod fetch;
 pub mod mmcif;
 pub mod pdb;
 
@@ -25,6 +26,8 @@ pub enum IoError {
     Parse { line: usize, msg: String },
     #[error("no atoms found")]
     NoAtoms,
+    #[error("fetch failed: {0}")]
+    Fetch(String),
 }
 
 /// A parsed structure plus non-fatal problems worth telling the user about.

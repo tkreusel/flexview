@@ -15,5 +15,8 @@ glob.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+flate2 = "1"
+
 [lints]
 workspace = true

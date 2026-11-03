@@ -373,6 +373,34 @@ fn nmr_ensemble_opens_as_submodels() {
 }
 
 #[test]
+fn open_by_id_uses_the_cache() {
+    use std::io::Write;
+    let mut s = session();
+    let cache = std::env::temp_dir().join(format!("flexview-fetch-{}", std::process::id()));
+    std::fs::create_dir_all(cache.join("pdb")).unwrap();
+    let mut enc = flate2::write::GzEncoder::new(
+        std::fs::File::create(cache.join("pdb").join("9rsa.cif.gz")).unwrap(),
+        flate2::Compression::fast(),
+    );
+    enc.write_all(&std::fs::read(testdata().join("9rsa.cif")).unwrap())
+        .unwrap();
+    enc.finish().unwrap();
+    s.fetch_cache = cache.clone();
+    run(&mut s, "open 9rsa pdb:9RSA").unwrap();
+    let names: Vec<&str> = s
+        .scene
+        .models()
+        .iter()
+        .map(|m| m.structure.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["9rsa", "9rsa"]);
+    assert!(!s.log.text().contains("Fetched")); // cache hit, no download
+    // A real file of that name wins over the database ID.
+    assert!(run(&mut s, "open notanid:1abc").is_err());
+    std::fs::remove_dir_all(&cache).ok();
+}
+
+#[test]
 fn turn_rotates_the_view() {
     let mut s = session();
     let cam = s.scene.camera;

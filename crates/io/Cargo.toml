@@ -12,6 +12,8 @@ flexview-core.workspace = true
 glam.workspace = true
 rayon.workspace = true
 flate2 = "1"
+# HTTPS for `open pdb:ID` / `alphafold:ID`.
+ureq = "3"
 thiserror.workspace = true
 
 [lints]

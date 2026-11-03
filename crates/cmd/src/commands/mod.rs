@@ -48,8 +48,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "open",
         &[],
-        "open path|glob ...",
-        "open structure files (.pdb .cif) or command scripts (.cxc)",
+        "open path|glob|pdb:ID|alphafold:UniProt ...",
+        "open structure files (.pdb .cif, .gz), PDB / AlphaFold DB entries, or .cxc scripts",
         files::open,
     ),
     def(

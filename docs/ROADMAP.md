@@ -104,7 +104,8 @@ Validation
       hierarchical model IDs in atomspec (`#1.2-5`, `#1,2.3`); grouped,
       collapsible cards in the model panel
 - [x] `align` command (explicit atom pairs, `cutoffDistance`)
-- [ ] `open` by PDB ID (fetch from RCSB, cache in user dir) and AlphaFold DB
+- [x] `open` by PDB ID (fetch from RCSB, cache in user dir) and AlphaFold DB
+      (`open 1abc`, `pdb:`, `alphafold:`; ureq + rustls)
 - [x] gzip-compressed files (`.pdb.gz`, `.cif.gz`)
 - [x] hybrid-36 numbering in PDB files (residue numbers, atom serials)
 - [x] CCD templates for standard residues (bond orders, robust bonding

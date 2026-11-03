@@ -40,6 +40,13 @@ attributes (`##name`), more than one attribute test per word.
   directory. **Δ** Glob matches are sorted naturally (`d_2` before `d_10`).
   The view is fitted when the first models are opened. With more than 10
   files, one summary line is logged.
+- `open 1abc`, `open pdb:1abc`, `open alphafold:P69905` (also `afdb:`):
+  fetch from RCSB (gzipped mmCIF) or AlphaFold DB (current model version,
+  found through its API) and open; several IDs download in parallel. A bare
+  4-character ID is used only when no file of that name exists. Downloads
+  are cached in `~/.flexview/cache` (or `$FLEXVIEW_CACHE`) and reused
+  offline. Models are named by ID (`1abc`, `AlphaFold P69905`). **Δ**
+  ChimeraX caches in `~/Downloads/ChimeraX`; no other databases yet.
 - `close [spec]`: closes models containing any specified atom (all with no spec).
 - `save file.png [width w] [height h] [supersample 3]`: render an image of
   the current view offscreen. A missing width or height keeps the window's
