@@ -178,6 +178,22 @@ impl ImageSaver for Recorder {
 }
 
 #[test]
+fn turn_rotates_the_view() {
+    let mut s = session();
+    let cam = s.scene.camera;
+    // A point in front of the center (toward the viewer) ...
+    let front = cam.center + cam.rotation.inverse() * Vec3::Z;
+    run(&mut s, "turn y 90").unwrap();
+    // ... ends up on the right side of the screen, like ChimeraX `turn y 90`.
+    let v = s.scene.camera.view_matrix().transform_point3(front);
+    let c = s.scene.camera.view_matrix().transform_point3(cam.center);
+    assert!((v - c - Vec3::X).length() < 1e-4, "{:?}", v - c);
+    run(&mut s, "turn; turn x -45; turn 1,1,0 30").unwrap();
+    assert!(run(&mut s, "turn y ninety").is_err());
+    assert!(run(&mut s, "turn y 90 extra").is_err());
+}
+
+#[test]
 fn graphics_settings() {
     let mut s = session();
     run(&mut s, "set bgColor white; graphics silhouettes false").unwrap();

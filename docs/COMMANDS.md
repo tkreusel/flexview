@@ -50,6 +50,9 @@ tests (`::name`, `@@bfactor>50`), zones (`@<5`), `#1:10` residue insertion codes
   plane, as in ChimeraX. Dragging then rotates each model about its own
   center.
 - `view [spec]`: fit the view to the spec (or all shown models).
+- `turn [x|y|z|ax,ay,az] [angle]`: rotate the view about a screen axis
+  (x right, y up, z toward you), degrees, default `y 90` as in ChimeraX.
+  **Δ** no `frames`/`models`/`center` options yet.
 
 ## Coloring
 

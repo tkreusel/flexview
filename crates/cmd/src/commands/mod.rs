@@ -93,6 +93,13 @@ pub static COMMANDS: &[CommandDef] = &[
         view::view,
     ),
     def(
+        "turn",
+        &[],
+        "turn [x|y|z|ax,ay,az] [angle]",
+        "rotate the view about a screen axis (default y, 90 degrees)",
+        view::turn,
+    ),
+    def(
         "color",
         &["colour"],
         "color [spec] color [atoms|cartoons] | color bfactor|bychain|byelement|byhetero [spec] ...",

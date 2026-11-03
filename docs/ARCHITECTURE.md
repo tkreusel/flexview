@@ -72,8 +72,13 @@ camera or model positions directly; everything else is a command.
 - **Ribbons** (`ribbon.rs`): one Catmull-Rom spline per run of connected
   polymer residues, except inside helices of 4+ residues, where the path
   turns about a local helix axis (axis points from CA bisectors at 2.3 Å,
-  smoothed) so it is a circle when seen down the axis; frame from the C=O
-  direction (flipped for continuity),
+  smoothed) so it is a circle when seen down the axis. Segments extend
+  half a residue past their end CAs (helices keep curling, the rest goes
+  straight) so end residues, e.g. C-terminal strand arrows, are complete.
+  Frame from the C=O direction (flipped for continuity; the last residue
+  copies its neighbor's because a terminal carboxylate can point anywhere;
+  strands averaged with their neighbors; the pleat is removed from strand
+  interiors and, mirrored, from strand ends),
   strands smoothed, ChimeraX cross-section sizes. Every residue owns its
   rings, so each vertex has exactly one residue (sharp color boundaries,
   per-residue picking). LOD (`Lod::for_total_residues`) targets about 300k

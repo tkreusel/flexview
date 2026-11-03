@@ -185,13 +185,26 @@ impl Segment {
             .collect();
 
         // Straighten the pleat out of strands, as ChimeraX does.
-        let mut points = raw.clone();
-        for i in 1..n.saturating_sub(1) {
-            if class[i - 1] == Class::Strand
+        let interior = |i: usize| {
+            i > 0
+                && i + 1 < n
+                && class[i - 1] == Class::Strand
                 && class[i] == Class::Strand
                 && class[i + 1] == Class::Strand
-            {
-                points[i] = raw[i - 1] * 0.25 + raw[i] * 0.5 + raw[i + 1] * 0.25;
+        };
+        let mut points = raw.clone();
+        for i in (0..n).filter(|&i| interior(i)) {
+            points[i] = raw[i - 1] * 0.25 + raw[i] * 0.5 + raw[i + 1] * 0.25;
+        }
+        // Strand ends have only one strand neighbor; the pleat alternates,
+        // so undo the neighbor's correction mirrored. Without this the
+        // arrowhead (and the strand start) bends off the strand axis.
+        for i in (0..n).filter(|&i| class[i] == Class::Strand && !interior(i)) {
+            let neighbor = [i.wrapping_sub(1), i + 1]
+                .into_iter()
+                .find(|&k| k < n && interior(k));
+            if let Some(k) = neighbor {
+                points[i] = raw[i] - (points[k] - raw[k]);
             }
         }
 
@@ -224,6 +237,23 @@ impl Segment {
             }
             prev = Some(g);
             guides.push(g);
+        }
+        // The last residue's C=O is unreliable: at the C-terminus it is a
+        // freely rotating carboxylate, which can turn the final strand arrow
+        // edge-on. Continue the orientation of the residue before it.
+        if n >= 2 {
+            guides[n - 1] = guides[n - 2];
+        }
+        // Strands: average each orientation with its neighbors so the sheet
+        // twists smoothly instead of wobbling with every carbonyl.
+        let raw_guides = guides.clone();
+        for i in 1..n.saturating_sub(1) {
+            if class[i] == Class::Strand {
+                let g = raw_guides[i - 1] + raw_guides[i] * 2.0 + raw_guides[i + 1];
+                if let Some(g) = g.try_normalize() {
+                    guides[i] = g;
+                }
+            }
         }
 
         let axis = helix_axis(&class, &points);
@@ -259,15 +289,33 @@ impl Segment {
     /// Catmull-Rom spline through the CAs, 100° apart, cuts each turn short
     /// and gives a polygon with a corner at every residue. Elsewhere it is
     /// Catmull-Rom.
+    ///
+    /// Beyond the first and last residue (half a residue on each side, so
+    /// end residues get as much ribbon as the others and terminal strand
+    /// arrows are complete) the path continues straight along the end
+    /// tangent.
     fn eval(&self, t: f32) -> (Vec3, Vec3, usize, f32) {
+        let last = (self.n() - 1) as f32;
+        let end_segment = if t < 0.0 { 0 } else { self.n() - 2 };
+        let helical_end = self.axis[end_segment].is_some() && self.axis[end_segment + 1].is_some();
+        // Helices keep turning about their axis; everything else goes straight.
+        if (t < 0.0 || t > last) && !helical_end {
+            let edge = t.clamp(0.0, last);
+            let (p, tan, j, u) = self.eval_inner(edge);
+            return (p + tan * (t - edge), tan, j, u);
+        }
+        self.eval_inner(t)
+    }
+
+    fn eval_inner(&self, t: f32) -> (Vec3, Vec3, usize, f32) {
         let j = (t.floor() as isize).clamp(0, self.n() as isize - 2);
         let u = t - j as f32;
         let ju = j as usize;
         if let (Some(a0), Some(a1)) = (self.axis[ju], self.axis[ju + 1]) {
             let at = |u: f32| self.helical(ju, a0, a1, u);
             let h = 1e-3;
-            let tan = (at((u + h).min(1.0)) - at((u - h).max(0.0))) / (2.0 * h);
-            return (at(u), tan, ju, u);
+            let tan = (at(u + h) - at(u - h)) / (2.0 * h);
+            return (at(u), tan, ju, u.clamp(0.0, 1.0));
         }
         let (p0, p1, p2, p3) = (
             self.ctrl(j - 1),
@@ -349,8 +397,8 @@ impl Segment {
         let mut prev_normal = self.guides[0];
         for i in 0..n {
             let shape = self.shape(i);
-            let t0 = (i as f32 - 0.5).max(0.0);
-            let t1 = (i as f32 + 0.5).min((n - 1) as f32);
+            let t0 = i as f32 - 0.5;
+            let t1 = i as f32 + 0.5;
             let residue = self.residues[i] as u32;
             let mut prev_ring: Option<u32> = None;
             let mut frame = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
@@ -560,23 +608,22 @@ mod tests {
     use super::*;
     use flexview_core::{AtomRecord, Element, StructureBuilder};
 
-    /// An ideal-ish α-helix: CA on a 2.3 Å radius helix, 1.5 Å rise, 100° per residue.
-    fn helix(n: i32, ss: Option<SecStruct>) -> Structure {
-        let mut b = StructureBuilder::new("h");
-        for i in 0..n {
-            let th = (i as f32 * 100f32).to_radians();
-            let ca = Vec3::new(2.3 * th.cos(), 2.3 * th.sin(), 1.5 * i as f32);
+    /// A chain of ALA backbones (N, CA, C, O) from CA positions and C=O
+    /// directions, with secondary structure `ss` for residues `ss_range`.
+    fn chain(cas: &[Vec3], co: &[Vec3], ss: Option<(SecStruct, i32, i32)>) -> Structure {
+        let mut b = StructureBuilder::new("t");
+        for (i, (&ca, &o_dir)) in cas.iter().zip(co).enumerate() {
             let c = ca + Vec3::new(0.5, 0.5, 0.8);
             for (name, el, p) in [
                 ("N", Element::N, ca - Vec3::new(0.5, 0.5, 0.5)),
                 ("CA", Element::C, ca),
                 ("C", Element::C, c),
-                ("O", Element::O, c + Vec3::new(0.0, 0.0, 1.2)),
+                ("O", Element::O, c + o_dir * 1.2),
             ] {
                 b.add_atom(AtomRecord {
                     chain_id: "A",
                     residue_name: "ALA",
-                    residue_number: i + 1,
+                    residue_number: i as i32 + 1,
                     insertion: b' ',
                     atom_name: name,
                     element: el,
@@ -587,10 +634,34 @@ mod tests {
                 });
             }
         }
-        if let Some(ss) = ss {
-            b.add_ss_range(ss, "A", 1, n);
+        if let Some((ss, first, last)) = ss {
+            b.add_ss_range(ss, "A", first, last);
         }
         b.finish()
+    }
+
+    /// An ideal-ish α-helix: CA on a 2.3 Å radius helix, 1.5 Å rise, 100° per residue.
+    fn helix(n: i32, ss: Option<SecStruct>) -> Structure {
+        let cas: Vec<Vec3> = (0..n)
+            .map(|i| {
+                let th = (i as f32 * 100f32).to_radians();
+                Vec3::new(2.3 * th.cos(), 2.3 * th.sin(), 1.5 * i as f32)
+            })
+            .collect();
+        let co = vec![Vec3::Z; n as usize];
+        chain(&cas, &co, ss.map(|ss| (ss, 1, n)))
+    }
+
+    /// A pleated strand along +x: CAs zigzag ±0.9 Å in y, C=O alternate in ±z.
+    /// Residues `first..=n` are strand; the chain ends with the strand.
+    fn strand(n: i32, first: i32) -> Structure {
+        let cas: Vec<Vec3> = (0..n)
+            .map(|i| Vec3::new(3.3 * i as f32, if i % 2 == 0 { 0.9 } else { -0.9 }, 0.0))
+            .collect();
+        let co: Vec<Vec3> = (0..n)
+            .map(|i| if i % 2 == 0 { Vec3::Z } else { -Vec3::Z })
+            .collect();
+        chain(&cas, &co, Some((SecStruct::Strand, first, n)))
     }
 
     fn check(mesh: &RibbonMesh) {
@@ -676,6 +747,67 @@ mod tests {
             let r = (p.x * p.x + p.y * p.y).sqrt();
             assert!((r - 2.3).abs() < 0.08, "t {t}: radius {r}");
         }
+    }
+
+    #[test]
+    fn terminal_strand_has_a_whole_straight_arrow() {
+        // Chain ends with a strand: its arrowhead must taper all the way to
+        // the tip (not stop halfway at the last CA) and follow the strand
+        // axis without the pleat zigzag.
+        let n = 8;
+        let st = strand(n, 3);
+        let mesh = build(&st, Lod::for_total_residues(8));
+        check(&mesh);
+        // The final cap is the last 5 vertices: center + 4 corners.
+        let v = &mesh.vertices;
+        let center = Vec3::from(v[v.len() - 5].pos);
+        let tip_half_size = v[v.len() - 4..]
+            .iter()
+            .map(|c| Vec3::from(c.pos).distance(center))
+            .fold(0.0f32, f32::max);
+        let tip = Vec3::new(ARROW_TIP, STRAND.1, 0.0).length();
+        assert!(
+            (tip_half_size - tip).abs() < 0.05,
+            "{tip_half_size} vs {tip}"
+        );
+        // The arrow extends half a residue beyond the last CA.
+        let last_ca = st.atoms.coord[st.residues.principal[n as usize - 1] as usize];
+        assert!(center.x > last_ca.x + 1.0, "{} vs {}", center.x, last_ca.x);
+
+        let run: Vec<usize> = (0..n as usize).collect();
+        let seg = Segment::new(&st, &run);
+        for t in [n as f32 - 2.0, n as f32 - 1.5, n as f32 - 1.0] {
+            let (p, _, _, _) = seg.eval(t);
+            assert!(p.y.abs() < 0.15, "t {t}: pleat {}", p.y);
+        }
+    }
+
+    #[test]
+    fn terminal_carboxylate_does_not_turn_the_arrow() {
+        // Sheet plane is x-z (C=O alternate in ±z). The last residue's C=O
+        // points along y, as a rotated C-terminal carboxylate can; the
+        // arrowhead must stay flat in the sheet plane, i.e. wide in z.
+        let n = 8usize;
+        let cas: Vec<Vec3> = (0..n)
+            .map(|i| Vec3::new(3.3 * i as f32, if i % 2 == 0 { 0.9 } else { -0.9 }, 0.0))
+            .collect();
+        let mut co: Vec<Vec3> = (0..n)
+            .map(|i| if i % 2 == 0 { Vec3::Z } else { -Vec3::Z })
+            .collect();
+        co[n - 1] = Vec3::Y;
+        let st = chain(&cas, &co, Some((SecStruct::Strand, 3, n as i32)));
+        let mesh = build(&st, Lod::for_total_residues(8));
+        let last = (n - 1) as u32;
+        let (mut dy, mut dz) = (0.0f32, 0.0f32);
+        for v in mesh.vertices.iter().filter(|v| v.residue == last) {
+            dy = dy.max(v.pos[1].abs());
+            dz = dz.max(v.pos[2].abs());
+        }
+        assert!(
+            dz > ARROW_BASE - 0.1,
+            "arrow not wide in the sheet plane: {dz}"
+        );
+        assert!(dy < 0.5, "arrow turned out of the sheet plane: {dy}");
     }
 
     #[test]

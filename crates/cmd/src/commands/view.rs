@@ -1,6 +1,6 @@
-//! view, tile
+//! view, turn, tile
 
-use flexview_core::glam::Affine3A;
+use flexview_core::glam::{Affine3A, Vec3};
 use flexview_core::scene::union_spheres;
 use flexview_core::{ModelId, Sphere};
 
@@ -36,6 +36,48 @@ pub fn view(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         });
     }
     Ok(())
+}
+
+/// `turn [x|y|z|ax,ay,az] [angle]`: rotate the view about an axis in
+/// screen coordinates (x right, y up, z toward the viewer), right-handed,
+/// in degrees. Defaults as in ChimeraX: axis y, 90°.
+pub fn turn(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let axis = match a.peek() {
+        Some(t) if parse_axis(t).is_some() => {
+            let axis = parse_axis(t);
+            a.take();
+            axis
+        }
+        _ => None,
+    }
+    .unwrap_or(Vec3::Y);
+    let angle: f32 = match a.take() {
+        Some(t) => t
+            .parse()
+            .map_err(|_| CmdError::Usage(format!("bad angle \"{t}\"")))?,
+        None => 90.0,
+    };
+    a.finish()?;
+    s.scene.camera.rotate(axis, angle.to_radians());
+    Ok(())
+}
+
+fn parse_axis(t: &str) -> Option<Vec3> {
+    match t.to_ascii_lowercase().as_str() {
+        "x" => Some(Vec3::X),
+        "y" => Some(Vec3::Y),
+        "z" => Some(Vec3::Z),
+        _ => {
+            let v: Vec<f32> = t
+                .split(',')
+                .map(|c| c.parse().ok())
+                .collect::<Option<_>>()?;
+            match v.as_slice() {
+                [x, y, z] => Vec3::new(*x, *y, *z).try_normalize(),
+                _ => None,
+            }
+        }
+    }
 }
 
 /// ChimeraX `tile`: the first model stays put; the others are moved onto a
