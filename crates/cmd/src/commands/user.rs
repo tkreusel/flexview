@@ -224,10 +224,7 @@ mod tests {
             expand_alias(def, &args(&["#1", "5"])).unwrap(),
             "view #1 pad 5; select #1"
         );
-        assert_eq!(
-            expand_alias("cost $5 dollars", &args(&["a"])).is_err(),
-            true
-        );
+        assert!(expand_alias("cost $5 dollars", &args(&["a"])).is_err());
         assert_eq!(expand_alias("price $ 3", &args(&[])).unwrap(), "price $ 3");
     }
 }
