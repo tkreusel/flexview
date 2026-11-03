@@ -7,6 +7,7 @@ mod display;
 mod files;
 mod graphics;
 mod label;
+mod loops;
 mod matchmaker;
 mod misc;
 mod select;
@@ -14,6 +15,7 @@ mod series;
 mod user;
 
 pub(crate) use files::natural_cmp;
+pub(crate) use loops::for_line;
 pub(crate) use user::{alias_line, expand_alias};
 mod ss;
 mod view;
@@ -282,6 +284,13 @@ pub static COMMANDS: &[CommandDef] = &[
         "watch folder [pattern glob] [alignTo spec] [existing true|false] [interval 1] | watch stop [folder]",
         "open new structure files as they appear in a folder",
         crate::watch::watch,
+    ),
+    def(
+        "for",
+        &[],
+        "for var in values: commands…",
+        "loop over numbers (1-100, range(0,10,2)), models, words or files; {var} in the commands",
+        |_, _| Ok(()),
     ),
     def(
         "alias",

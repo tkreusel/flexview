@@ -191,7 +191,7 @@ fn run_script(s: &mut Session, path: &Path) -> Result<(), CmdError> {
 
 /// A path or glob pattern, relative to the session directory. Globs are
 /// sorted naturally (design_2 before design_10).
-fn expand(s: &Session, name: &str) -> Result<Vec<PathBuf>, CmdError> {
+pub(crate) fn expand(s: &Session, name: &str) -> Result<Vec<PathBuf>, CmdError> {
     let full = s.resolve_path(name);
     if !name.contains(['*', '?', '[']) {
         if !full.exists() {

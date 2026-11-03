@@ -920,3 +920,44 @@ fn alphafold_pae_finds_file_and_colors_domains() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn for_loops() {
+    let dir = design_dir("for");
+    let mut s = session();
+    s.cwd = dir.clone();
+    run(&mut s, "open design_1.pdb design_2.pdb design_10.pdb").unwrap();
+    // Body takes the rest of the line; {i} and arithmetic substituted.
+    run(
+        &mut s,
+        "for i in 2-3: mm #{i} to #{i-1}; label #{i}:1 text m{i:03}",
+    )
+    .unwrap();
+    let log = s.log.text();
+    assert_eq!(log.matches("RMSD between").count(), 2, "{log}");
+    let label = &s
+        .scene
+        .get(ModelId::new(3))
+        .unwrap()
+        .structure
+        .display
+        .labels[0];
+    assert_eq!(label.text, "m003");
+    // Models, nesting, words.
+    run(
+        &mut s,
+        "log clear; for m in models: for c in red,blue: color #{m} {c}",
+    )
+    .unwrap();
+    let st = &s.scene.get(ModelId::new(2)).unwrap().structure;
+    assert_eq!(st.display.atom_color[0], [0, 0, 255, 255]);
+    // Files, one at a time.
+    run(&mut s, "close; for f in \"design_*.pdb\": open {f}").unwrap();
+    assert_eq!(s.scene.ids().len(), 3);
+    // Errors name the value.
+    let err = run(&mut s, "for i in 1-9: show #{i} models").unwrap_err();
+    assert!(err.to_string().starts_with("for i = 4:"), "{err}");
+    assert!(run(&mut s, "for i 1-3: tile").is_err());
+    assert!(run(&mut s, "for i in 1-3 tile").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

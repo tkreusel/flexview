@@ -203,9 +203,20 @@ fn run_depth(session: &mut Session, text: &str, depth: usize) -> Result<(), CmdE
         return commands::alias_line(session, text);
     }
     for cmd in args::split_commands(text) {
+        // `for …` takes the rest of the line, semicolons included.
+        if first_word_is(cmd, "for") {
+            let offset = cmd.as_ptr() as usize - text.as_ptr() as usize;
+            return commands::for_line(session, &text[offset..], depth);
+        }
         run_one(session, cmd, depth)?;
     }
     Ok(())
+}
+
+fn first_word_is(text: &str, word: &str) -> bool {
+    text.split_whitespace()
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case(word))
 }
 
 /// [`run`], plus echo of the command and error into the log. This is what

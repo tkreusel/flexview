@@ -198,6 +198,9 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [ ] Plugin folder `~/.flexview/plugins/*.py` with `register(api)` adding
       commands; no metadata files
 - [ ] Rule: Python never runs per atom or per frame
+- [x] `for var in values: commands` loops in the command language (no
+      Python needed): ranges, `range()`, lists, models, file globs;
+      `{i+1}` arithmetic and `{i:03}` padding in the commands
 
 ## M5: EM density maps
 

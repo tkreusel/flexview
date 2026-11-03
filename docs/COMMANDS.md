@@ -307,6 +307,28 @@ one row per polymer chain:
   on the diagonal, both ranges off it (ChimeraX). PAE is kept in sessions
   (the JSON is re-read).
 
+## Loops
+
+- `for var in values: commands…`: **Δ** (ChimeraX has no loop; its
+  `perframe` runs once per drawn frame). Runs the commands once per value,
+  without writing a script. The commands are the rest of the line,
+  semicolons included (as `alias`), so loops nest.
+  - values: `1-100` (inclusive, also `10-1` counting down),
+    `range(0, 100, 5)` (exactly Python's: end excluded), lists `1,5,9`,
+    words `red,blue`, `models` (every model id, e.g. `1`, `1.3`), a model
+    spec `#2-50`, or a file glob in quotes `"designs/*.pdb"` (full paths,
+    natural order).
+  - in the commands, `{i}` is the value, `{i+50}` arithmetic (`+ - * / //
+    % ( )`), `{i:03}` zero-padded to width 3, `{x:.2}` two decimals.
+    Braces naming another variable are left for an inner loop. Paths with
+    spaces need quotes: `open "{f}"`.
+  - stops at the first error, saying which value failed (`for i = 7: …`).
+  - Examples: `for i in 2-100: mm #{i} to #1; save m_{i:03}.png` ·
+    `for i in 1-50: mm #{i+50} to #{i}` · `for f in "runs/*.pdb": open
+    {f}; info models; close`.
+  - Most commands take several models already (`mm #2-100 to #1`,
+    `color bfactor #1-100`): loop only when each pass needs its own value.
+
 ## Aliases, presets, startup
 
 - `alias name wordlist…`: define a command (ChimeraX). The definition is the
