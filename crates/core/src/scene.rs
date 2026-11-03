@@ -139,6 +139,8 @@ pub struct Lighting {
     pub fill_intensity: f32,
     pub ambient_intensity: f32,
     pub ambient_occlusion: bool,
+    /// Shadows cast from the key light (shadow map).
+    pub shadows: bool,
     /// Fade distant parts toward the background color.
     pub depth_cue: bool,
 }
@@ -149,6 +151,8 @@ pub enum LightingPreset {
     Default,
     /// ChimeraX `default`/`simple`: brighter directional light, no occlusion.
     Simple,
+    /// Default plus shadows cast by the key light (ChimeraX `full`).
+    Full,
     /// Ambient light with occlusion only (ChimeraX `soft`).
     Soft,
     /// Ambient only, no occlusion (ChimeraX `flat`).
@@ -158,7 +162,8 @@ pub enum LightingPreset {
 impl LightingPreset {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s.to_ascii_lowercase().as_str() {
-            "default" | "full" => LightingPreset::Default,
+            "default" => LightingPreset::Default,
+            "full" => LightingPreset::Full,
             "simple" => LightingPreset::Simple,
             "soft" | "gentle" => LightingPreset::Soft,
             "flat" => LightingPreset::Flat,
@@ -169,17 +174,19 @@ impl LightingPreset {
 
 impl Lighting {
     pub fn preset(p: LightingPreset) -> Lighting {
-        let (key, fill, ambient, ao) = match p {
-            LightingPreset::Default => (0.7, 0.3, 0.95, true),
-            LightingPreset::Simple => (1.0, 0.5, 0.4, false),
-            LightingPreset::Soft => (0.0, 0.0, 1.5, true),
-            LightingPreset::Flat => (0.0, 0.0, 1.45, false),
+        let (key, fill, ambient, ao, shadows) = match p {
+            LightingPreset::Default => (0.7, 0.3, 0.95, true, false),
+            LightingPreset::Full => (1.0, 0.2, 0.6, true, true),
+            LightingPreset::Simple => (1.0, 0.5, 0.4, false, false),
+            LightingPreset::Soft => (0.0, 0.0, 1.5, true, false),
+            LightingPreset::Flat => (0.0, 0.0, 1.45, false, false),
         };
         Lighting {
             key_intensity: key,
             fill_intensity: fill,
             ambient_intensity: ambient,
             ambient_occlusion: ao,
+            shadows,
             depth_cue: true,
         }
     }

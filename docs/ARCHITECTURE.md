@@ -136,6 +136,14 @@ energy cutoff −0.5, minimum helix/strand length 3, α and 3₁₀ → helix.
   4×4 tile; the post pass averages 4×4 half-res texels with depth-aware
   weights (cancelling the tile pattern) while upsampling and
   multiplies the color by `mix(1, ao, 0.75)`.
+- **Shadows** (`lighting.shadows`): before the scene pass, a depth-only
+  pass renders the shown models into a 2048² shadow map from the key light
+  (orthographic, fitted to the scene's bounding sphere in view space; the
+  frame uniform's `ray` switches the impostor shaders to parallel rays, and
+  ribbons need no fragment shader). Shading looks the point up through
+  `shadow_mat` with a comparison sampler (3×3 PCF) and dims only the key
+  light and its highlight. Passes that do not read the map bind a 1×1
+  stand-in so the frame bind group layout stays the same.
 - **Labels** (`labels.rs`): texts rasterized on the CPU with ab_glyph
   (egui's Ubuntu font, slightly emboldened) into a shelf-packed 2048² R8
   atlas keyed by (text, pixel size); new texts are uploaded with

@@ -25,8 +25,10 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: SphereIn) -> SphereOut {
     let c = (model.model_view * vec4<f32>(inst.center, 1.0)).xyz;
     let r = inst.radius;
     let corner = vec2<f32>(f32(vi & 1u) * 2.0 - 1.0, f32((vi >> 1u) & 1u) * 2.0 - 1.0);
-    let dist = max(length(c), 1e-4);
-    let w = c / dist;
+    // Billboard facing the eye, or the light in the shadow pass.
+    let ortho = ortho_rays();
+    let dist = select(max(length(c), 1e-4), 1e6, ortho);
+    let w = select(c / max(length(c), 1e-4), frame.ray.xyz, ortho);
     var u = cross(w, vec3<f32>(0.0, 1.0, 0.0));
     if dot(u, u) < 1e-6 {
         u = cross(w, vec3<f32>(1.0, 0.0, 0.0));
@@ -36,7 +38,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: SphereIn) -> SphereOut {
     // The silhouette cone meets the plane through the center (perpendicular
     // to the view ray) in a circle of radius r / sqrt(1 - r²/d²).
     let k = min(r / dist, 0.99);
-    let half = r / sqrt(1.0 - k * k) + 1.5 * pixel_size(dist);
+    let margin = select(1.5 * pixel_size(dist), 0.05, ortho);
+    let half = r / sqrt(1.0 - k * k) + margin;
     let p = c + (u * corner.x + v * corner.y) * half;
 
     var out: SphereOut;
@@ -57,9 +60,11 @@ struct SphereHit {
 };
 
 fn hit_sphere(in: SphereOut) -> SphereHit {
-    let dir = normalize(in.vpos);
-    let b = dot(dir, in.center);
-    let q2 = max(dot(in.center, in.center) - b * b, 0.0);
+    let o = ray_origin(in.vpos);
+    let dir = ray_dir(in.vpos);
+    let oc = in.center - o;
+    let b = dot(dir, oc);
+    let q2 = max(dot(oc, oc) - b * b, 0.0);
     let q = sqrt(q2);
     let fw = max(fwidth(q), 1e-6);
     let alpha = clamp((in.radius - q) / fw + 0.5, 0.0, 1.0);
@@ -67,7 +72,7 @@ fn hit_sphere(in: SphereOut) -> SphereHit {
         discard;
     }
     let h = sqrt(max(in.radius * in.radius - q2, 0.0));
-    let p = dir * (b - h);
+    let p = o + dir * (b - h);
     return SphereHit(p, normalize(p - in.center), alpha);
 }
 
@@ -79,6 +84,11 @@ fn fs_main(in: SphereOut) -> FragOutDepth {
     out.selected = f32(in.flags & 1u);
     out.depth = clip_depth(hit.p);
     return out;
+}
+
+@fragment
+fn fs_shadow(in: SphereOut) -> @builtin(frag_depth) f32 {
+    return clip_depth(hit_sphere(in).p);
 }
 
 @fragment

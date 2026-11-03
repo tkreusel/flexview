@@ -139,17 +139,21 @@ structures with several polymer chains are colored by chain.
   dark outlines where depth jumps by more than `depthJump` of the scene
   depth. Without arguments, logs the current settings. **Δ** On by default
   (ChimeraX starts with them off).
-- `lighting [default|simple|soft|flat|full|gentle] [intensity x]
-  [fillIntensity x] [ambientIntensity x] [multiShadow n] [depthCue true|false]`:
+- `lighting [default|full|simple|soft|flat|gentle] [intensity x]
+  [fillIntensity x] [ambientIntensity x] [multiShadow n] [shadows true|false]
+  [depthCue true|false]`:
   lights fixed to the camera (key, fill, ambient) plus ambient occlusion.
   Without arguments, logs the settings. Presets:
   `default` key 0.7, fill 0.3, ambient 0.95 with occlusion;
+  `full` key 1, fill 0.2, ambient 0.6, occlusion and cast shadows from the
+  key light (2048² shadow map, filtered);
   `simple` key 1, fill 0.5, ambient 0.4, no occlusion (ChimeraX's default look);
   `soft` (= `gentle`) ambient 1.5 with occlusion only;
   `flat` ambient only. **Δ** flexview's default includes ambient occlusion
   (ChimeraX: none until `lighting soft/full`); occlusion is screen-space
   (12 Å radius) rather than ChimeraX's multishadow, so `multiShadow n` only
-  turns it on (n > 0) or off (0); `full` = `default` (no cast shadows yet).
+  turns it on (n > 0) or off (0). `shadows true` adds cast shadows to any
+  preset (one extra depth pass, costs frame time).
   Presets keep the depth-cue setting.
 - `material [default|dull|shiny] [specular x] [exponent x]`: highlights from
   the key light. **Δ** `default` is nearly matte (specular 0.06, exponent

@@ -15,6 +15,12 @@ struct Frame {
     // specular exponent, depth cue start, depth cue end (view depth), depth cue on
     shade: vec4<f32>,
     fog_color: vec4<f32>,
+    // View space → shadow-map clip space (orthographic, from the key light).
+    shadow_mat: mat4x4<f32>,
+    // x: shadows on, y: depth bias, z: 1 / shadow map size
+    shadow: vec4<f32>,
+    // Parallel rays for the shadow pass: xyz direction (view space), w on.
+    ray: vec4<f32>,
 };
 
 struct ModelU {
@@ -25,6 +31,8 @@ struct ModelU {
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var<uniform> model: ModelU;
 // Per residue: packed RGBA8 color, flags (bit 0 selected).
 @group(1) @binding(1) var<storage, read> residue_colors: array<vec2<u32>>;
@@ -61,15 +69,56 @@ fn pick_id(selected: bool, kind: u32, item: u32) -> vec4<u32> {
     return vec4<u32>(model.id.x, flags, item & 0xffffu, item >> 16u);
 }
 
+// Ray through view-space point `vpos`: from the eye (perspective), or
+// parallel to the light in the shadow pass.
+fn ortho_rays() -> bool {
+    return frame.ray.w > 0.5;
+}
+
+fn ray_dir(vpos: vec3<f32>) -> vec3<f32> {
+    if ortho_rays() {
+        return frame.ray.xyz;
+    }
+    return normalize(vpos);
+}
+
+fn ray_origin(vpos: vec3<f32>) -> vec3<f32> {
+    if ortho_rays() {
+        return vpos - frame.ray.xyz * 1000.0;
+    }
+    return vec3<f32>(0.0);
+}
+
+// Fraction of the key light reaching view-space point `p` (3×3 PCF).
+fn shadow_factor(p: vec3<f32>) -> f32 {
+    if frame.shadow.x < 0.5 {
+        return 1.0;
+    }
+    let s = frame.shadow_mat * vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
+    if uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || s.z > 1.0 {
+        return 1.0;
+    }
+    var lit = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let o = vec2<f32>(f32(dx), f32(dy)) * frame.shadow.z;
+            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + o, s.z - frame.shadow.y);
+        }
+    }
+    return lit / 9.0;
+}
+
 // `p` is the view-space position (camera at the origin looking down -z).
 fn shade(color: vec3<f32>, n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     let v = normalize(p);
-    let kd = max(-dot(n, frame.key_dir.xyz), 0.0);
+    let lit = shadow_factor(p);
+    let kd = max(-dot(n, frame.key_dir.xyz), 0.0) * lit;
     let fd = max(-dot(n, frame.fill_dir.xyz), 0.0);
     let r = reflect(frame.key_dir.xyz, n);
     var spec = 0.0;
     if kd > 0.0 {
-        spec = pow(max(-dot(r, v), 0.0), frame.shade.x);
+        spec = pow(max(-dot(r, v), 0.0), frame.shade.x) * lit;
     }
     // Ambient a little brighter from above (sky) than from below.
     let ambient = frame.light.z * (0.85 + 0.15 * n.y);

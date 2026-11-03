@@ -259,6 +259,7 @@ impl FlexviewApp {
                 LightingPreset::Default,
                 "Soft key light + ambient occlusion",
             ),
+            ("Full", LightingPreset::Full, "Default plus cast shadows"),
             (
                 "Soft",
                 LightingPreset::Soft,
@@ -286,6 +287,10 @@ impl FlexviewApp {
         let mut ao = g.lighting.ambient_occlusion;
         if ui.checkbox(&mut ao, "Ambient occlusion").clicked() {
             self.execute(&format!("lighting multiShadow {}", if ao { 64 } else { 0 }));
+        }
+        let mut shadows = g.lighting.shadows;
+        if ui.checkbox(&mut shadows, "Shadows").clicked() {
+            self.execute(&format!("lighting shadows {shadows}"));
         }
         let mut cue = g.lighting.depth_cue;
         if ui.checkbox(&mut cue, "Depth cue").clicked() {

@@ -536,6 +536,10 @@ fn graphics_settings() {
     let l = s.scene.graphics.lighting;
     assert!(l.ambient_occlusion);
     assert_eq!((l.key_intensity, l.ambient_intensity), (0.2, 1.5));
+    run(&mut s, "lighting full").unwrap();
+    assert!(s.scene.graphics.lighting.shadows);
+    run(&mut s, "lighting shadows false").unwrap();
+    assert!(!s.scene.graphics.lighting.shadows);
     run(&mut s, "lighting multiShadow 0; lighting").unwrap();
     assert!(!s.scene.graphics.lighting.ambient_occlusion);
     assert!(s.log.text().contains("ambient occlusion false"));

@@ -120,7 +120,9 @@ Validation
       HELIX/SHEET records or DSSP), so each gets its own arrow like ChimeraX
 
 Renderer follow-ups (from M1)
-- [ ] Cast shadows (`lighting full`, `lighting shadows true`)
+- [x] Cast shadows (`lighting full`, `lighting shadows true`): key-light
+      shadow map, orthographic depth pass with impostors ray-cast along
+      parallel rays, 3×3 PCF
 - [x] Screen-space ribbon LOD (per model from pixels per residue, with
       hysteresis; budget over the models in view); `graphics quality
       ribbonDivisions`

@@ -128,6 +128,7 @@ pub fn lighting(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         "fillIntensity",
         "ambientIntensity",
         "multiShadow",
+        "shadows",
         "depthCue",
     ])?;
     let l = &mut s.scene.graphics.lighting;
@@ -162,17 +163,22 @@ pub fn lighting(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         l.ambient_occlusion = n > 0;
         changed = true;
     }
+    if let Some(v) = kw.str("shadows") {
+        l.shadows = parse_bool(v)?;
+        changed = true;
+    }
     if let Some(v) = kw.str("depthCue") {
         l.depth_cue = parse_bool(v)?;
         changed = true;
     }
     if !changed {
         let text = format!(
-            "Intensity {}, fill intensity {}, ambient intensity {}, ambient occlusion {}, depth cue {}",
+            "Intensity {}, fill intensity {}, ambient intensity {}, ambient occlusion {}, shadows {}, depth cue {}",
             l.key_intensity,
             l.fill_intensity,
             l.ambient_intensity,
             l.ambient_occlusion,
+            l.shadows,
             l.depth_cue
         );
         s.log.info(text);

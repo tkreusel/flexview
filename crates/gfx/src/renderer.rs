@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
+use flexview_core::glam::camera::rh as glam_camera;
 use flexview_core::glam::{Affine3A, Mat4, Vec3};
 use flexview_core::scene::union_spheres;
 use flexview_core::{Model, ModelId, Rgba, Scene, Sphere};
@@ -14,8 +15,8 @@ use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
 use crate::gpu::{
-    FrameUniform, LabelPipeline, Layouts, ModelUniform, PickTarget, Pipelines, PostUniform,
-    ScenePipelines, SsaoUniform, Target,
+    FrameUniform, LabelPipeline, Layouts, ModelUniform, PassMode, PickTarget, Pipelines,
+    PostUniform, SHADOW_SIZE, ScenePipelines, SsaoUniform, Target,
 };
 use crate::instances::{
     CylinderInstance, SphereInstance, build_atoms, residue_colors, ribbon_fingerprint,
@@ -62,6 +63,9 @@ struct GpuModel {
     ribbon: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
 }
 
+/// A model to rebuild: previous (ribbon key, LOD) if any, and the target LOD.
+type RebuildJob<'a> = (&'a Model, Option<(u64, Lod)>, Lod);
+
 /// CPU-side result of rebuilding one model (made in parallel).
 struct Built {
     id: ModelId,
@@ -99,6 +103,9 @@ pub struct Renderer {
     pick_frame_bind_group: wgpu::BindGroup,
     pick_pipelines: Option<(ScenePipelines, PickTarget)>,
     labels: LabelResources,
+    shadow: ShadowResources,
+    shadow_frame_buffer: wgpu::Buffer,
+    shadow_frame_bind_group: wgpu::BindGroup,
     models: HashMap<ModelId, GpuModel>,
     view: Option<Target>,
     view_generation: u64,
@@ -107,6 +114,52 @@ pub struct Renderer {
     slots: Vec<ModelId>,
     stats: FrameStats,
     adapter_info: String,
+}
+
+/// Shadow map of the key light, its depth-only pipelines (created on first
+/// use), a comparison sampler and a 1×1 stand-in texture.
+struct ShadowResources {
+    map_view: wgpu::TextureView,
+    dummy: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    pipelines: Option<ScenePipelines>,
+}
+
+impl ShadowResources {
+    fn new(device: &wgpu::Device) -> ShadowResources {
+        let depth = |label, size| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::gpu::DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let map = depth("shadow map", SHADOW_SIZE);
+        let dummy = depth("no shadow map", 1).create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        ShadowResources {
+            map_view: map.create_view(&Default::default()),
+            dummy,
+            sampler,
+            pipelines: None,
+        }
+    }
 }
 
 /// Label pipeline, text atlas and its texture.
@@ -176,6 +229,8 @@ struct FrameSetup {
     uniform: FrameUniform,
     near: f32,
     far: f32,
+    /// Bounds of the shown models in view space (for the shadow map).
+    bounds_view: Option<Sphere>,
 }
 
 impl Renderer {
@@ -183,7 +238,10 @@ impl Renderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, adapter_info: String) -> Renderer {
         let layouts = Layouts::new(&device);
         let labels = LabelResources::new(&device, &layouts);
-        let frame_uniform = |label| {
+        let shadow = ShadowResources::new(&device);
+        // The main pass samples the shadow map; passes that may render
+        // into it (shadow) or do not need it (pick) bind a 1×1 stand-in.
+        let frame_uniform = |label, shadow_view: &wgpu::TextureView| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: size_of::<FrameUniform>() as u64,
@@ -193,15 +251,27 @@ impl Renderer {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &layouts.frame,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(shadow_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&shadow.sampler),
+                    },
+                ],
             });
             (buffer, group)
         };
-        let (frame_buffer, frame_bind_group) = frame_uniform("frame");
-        let (pick_frame_buffer, pick_frame_bind_group) = frame_uniform("pick frame");
+        let (frame_buffer, frame_bind_group) = frame_uniform("frame", &shadow.map_view);
+        let (pick_frame_buffer, pick_frame_bind_group) = frame_uniform("pick frame", &shadow.dummy);
+        let (shadow_frame_buffer, shadow_frame_bind_group) =
+            frame_uniform("shadow frame", &shadow.dummy);
         let pick = PickReadback {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("pick readback"),
@@ -224,6 +294,9 @@ impl Renderer {
             pick_frame_bind_group,
             pick_pipelines: None,
             labels,
+            shadow,
+            shadow_frame_buffer,
+            shadow_frame_bind_group,
             models: HashMap::new(),
             view: None,
             view_generation: 0,
@@ -570,7 +643,7 @@ impl Renderer {
             .sum();
         // Models never built and out of view start at the overall budget.
         let fallback = Lod::for_total_residues(total);
-        let jobs: Vec<(&Model, Option<(u64, Lod)>, Lod)> = scene
+        let jobs: Vec<RebuildJob<'_>> = scene
             .models()
             .iter()
             .filter(|m| m.shown)
@@ -755,12 +828,20 @@ impl Renderer {
                 if g.lighting.depth_cue { 1.0 } else { 0.0 },
             ],
             fog_color: bg,
+            shadow_mat: Mat4::IDENTITY.to_cols_array_2d(),
+            shadow: [0.0; 4],
+            ray: [0.0; 4],
         };
+        let bounds_view = bounds.map(|b| Sphere {
+            center: view.transform_point3(b.center),
+            radius: b.radius,
+        });
         FrameSetup {
             view,
             uniform,
             near,
             far,
+            bounds_view,
         }
     }
 
@@ -776,7 +857,7 @@ impl Renderer {
     ) {
         if self.pick_pipelines.is_none() {
             self.pick_pipelines = Some((
-                ScenePipelines::new(&self.device, &self.layouts, 1, true),
+                ScenePipelines::new(&self.device, &self.layouts, 1, PassMode::Pick),
                 PickTarget::new(&self.device),
             ));
         }
@@ -971,6 +1052,59 @@ impl Renderer {
         }
     }
 
+    /// Orthographic view of the shown models from the key light, as a
+    /// view-space → shadow-clip matrix.
+    fn light_matrix(&self, setup: &FrameSetup) -> Option<Mat4> {
+        let b = setup.bounds_view?;
+        let d = Vec3::from_slice(&setup.uniform.key_dir[..3]).normalize();
+        let r = b.radius.max(1.0);
+        let eye = b.center - d * (2.0 * r);
+        let up = if d.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let look = glam_camera::view::look_to_mat4(eye, d, up);
+        let proj = glam_camera::proj::directx::orthographic(-r, r, -r, r, 0.0, 4.0 * r);
+        Some(proj * look)
+    }
+
+    /// Depth of the shown models seen from the key light.
+    fn encode_shadow(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        setup: &FrameSetup,
+        light: Mat4,
+        drawn: &[&GpuModel],
+    ) {
+        let Some(pipes) = self.shadow.pipelines.as_ref() else {
+            return;
+        };
+        let mut u = setup.uniform;
+        u.proj = light.to_cols_array_2d();
+        u.viewport = [SHADOW_SIZE as f32, SHADOW_SIZE as f32, 0.0, 0.0];
+        u.shadow = [0.0; 4];
+        u.ray = Vec3::from_slice(&setup.uniform.key_dir[..3])
+            .normalize()
+            .extend(1.0)
+            .to_array();
+        self.queue
+            .write_buffer(&self.shadow_frame_buffer, 0, bytemuck::bytes_of(&u));
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow.map_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
+        draw_models(&mut pass, pipes, drawn, None);
+    }
+
     /// Scene pass and post pass into `target`. Returns the frame uniform.
     fn encode(
         &mut self,
@@ -980,9 +1114,27 @@ impl Renderer {
         scale: f32,
     ) -> FrameUniform {
         self.sync(scene, target.size);
+        if scene.graphics.lighting.shadows && self.shadow.pipelines.is_none() {
+            self.shadow.pipelines = Some(ScenePipelines::new(
+                &self.device,
+                &self.layouts,
+                1,
+                PassMode::Shadow,
+            ));
+        }
         let labels = self.prepare_labels(scene, scale);
         let start = Instant::now();
-        let setup = self.setup_frame(scene, target.size);
+        let mut setup = self.setup_frame(scene, target.size);
+        let shadow_mat = if scene.graphics.lighting.shadows {
+            self.light_matrix(&setup)
+        } else {
+            None
+        };
+        if let Some(m) = shadow_mat {
+            setup.uniform.shadow_mat = m.to_cols_array_2d();
+            // Bias in shadow-map depth units (the map spans 4 radii).
+            setup.uniform.shadow = [1.0, 0.0015, 1.0 / SHADOW_SIZE as f32, 0.0];
+        }
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&setup.uniform));
         let g = &scene.graphics;
@@ -1029,6 +1181,9 @@ impl Renderer {
             drawn.push(gm);
         }
 
+        if let Some(m) = shadow_mat {
+            self.encode_shadow(encoder, &setup, m, &drawn);
+        }
         let mut stats = FrameStats {
             models: drawn.len(),
             rebuild_ms: self.stats.rebuild_ms,

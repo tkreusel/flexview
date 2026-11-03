@@ -78,7 +78,13 @@ pub struct FrameUniform {
     pub light: [f32; 4],
     pub shade: [f32; 4],
     pub fog_color: [f32; 4],
+    pub shadow_mat: [[f32; 4]; 4],
+    pub shadow: [f32; 4],
+    pub ray: [f32; 4],
 }
+
+/// Shadow map resolution (square).
+pub const SHADOW_SIZE: u32 = 2048;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -125,7 +131,25 @@ impl Layouts {
         };
         let frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
-            entries: &[uniform(0)],
+            entries: &[
+                uniform(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
         });
         let model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("model"),
@@ -231,6 +255,17 @@ impl LabelPipeline {
     }
 }
 
+/// What a set of scene pipelines draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PassMode {
+    /// Color + selection mask (the image).
+    Scene,
+    /// Pick IDs for one pixel.
+    Pick,
+    /// Depth only, from the key light (shadow map).
+    Shadow,
+}
+
 /// Sphere, cylinder and ribbon pipelines for one kind of pass.
 pub struct ScenePipelines {
     pub sphere: wgpu::RenderPipeline,
@@ -260,7 +295,9 @@ fn module(device: &wgpu::Device, label: &str, src: String) -> wgpu::ShaderModule
 impl ScenePipelines {
     /// `pick`: single-sample pipelines writing pick IDs (`fs_pick`) instead
     /// of color and selection.
-    pub fn new(device: &wgpu::Device, layouts: &Layouts, samples: u32, pick: bool) -> Self {
+    pub fn new(device: &wgpu::Device, layouts: &Layouts, samples: u32, mode: PassMode) -> Self {
+        let pick = mode == PassMode::Pick;
+        let shadow = mode == PassMode::Shadow;
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(&layouts.frame), Some(&layouts.model)],
@@ -273,23 +310,36 @@ impl ScenePipelines {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         };
-        let targets: Vec<Option<wgpu::ColorTargetState>> = if pick {
-            vec![target(ID_FORMAT)]
-        } else {
-            vec![target(COLOR_FORMAT), target(SEL_FORMAT)]
+        let targets: Vec<Option<wgpu::ColorTargetState>> = match mode {
+            PassMode::Pick => vec![target(ID_FORMAT)],
+            PassMode::Shadow => Vec::new(),
+            PassMode::Scene => vec![target(COLOR_FORMAT), target(SEL_FORMAT)],
         };
-        let fs_entry = if pick { "fs_pick" } else { "fs_main" };
+        let fs_entry = match mode {
+            PassMode::Pick => "fs_pick",
+            PassMode::Shadow => "fs_shadow",
+            PassMode::Scene => "fs_main",
+        };
         let depth = Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
+            // Shadow maps need a slope bias against self-shadowing acne.
+            bias: if shadow {
+                wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                }
+            } else {
+                wgpu::DepthBiasState::default()
+            },
         });
         let multisample = wgpu::MultisampleState {
             count: samples,
             mask: !0,
-            alpha_to_coverage_enabled: samples > 1 && !pick,
+            alpha_to_coverage_enabled: samples > 1 && !pick && !shadow,
         };
         let scene_pipeline = |label: &str,
                               src: &str,
@@ -313,7 +363,8 @@ impl ScenePipelines {
                 },
                 depth_stencil: depth.clone(),
                 multisample,
-                fragment: Some(wgpu::FragmentState {
+                // Ribbons need no fragment shader for a depth-only pass.
+                fragment: (!(shadow && label == "ribbon")).then(|| wgpu::FragmentState {
                     module: &m,
                     entry_point: Some(fs_entry),
                     compilation_options: Default::default(),
@@ -375,7 +426,7 @@ impl ScenePipelines {
 
 impl Pipelines {
     pub fn new(device: &wgpu::Device, layouts: &Layouts, samples: u32) -> Pipelines {
-        let scene = ScenePipelines::new(device, layouts, samples, false);
+        let scene = ScenePipelines::new(device, layouts, samples, PassMode::Scene);
         let ms = samples > 1;
         let fs = wgpu::ShaderStages::FRAGMENT;
         let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -805,6 +856,7 @@ mod tests {
     #[test]
     fn uniform_sizes_are_16_byte_multiples() {
         assert_eq!(size_of::<FrameUniform>() % 16, 0);
+        assert_eq!(size_of::<FrameUniform>(), 64 + 6 * 16 + 64 + 2 * 16);
         assert_eq!(size_of::<ModelUniform>() % 16, 0);
         assert_eq!(size_of::<PostUniform>() % 16, 0);
         assert_eq!(size_of::<SphereInstance>(), 28);

@@ -224,7 +224,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "lighting",
         &[],
-        "lighting [default|simple|soft|flat] [intensity x] [fillIntensity x] [ambientIntensity x] [multiShadow n] [depthCue true|false]",
+        "lighting [default|full|simple|soft|flat] [intensity x] [fillIntensity x] [ambientIntensity x] [multiShadow n] [shadows true|false] [depthCue true|false]",
         "lighting presets and intensities",
         graphics::lighting,
     ),
