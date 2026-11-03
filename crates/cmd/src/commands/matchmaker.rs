@@ -17,7 +17,15 @@ pub fn matchmaker(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let ref_spec = a
         .spec()?
         .ok_or_else(|| CmdError::Usage("no reference given".into()))?;
-    let kw = a.keywords(&["cutoffDistance", "gapOpen", "gapExtend"])?;
+    let kw = a.keywords(&[
+        "cutoffDistance",
+        "gapOpen",
+        "gapExtend",
+        "ssFraction",
+        "gapOpenHelix",
+        "gapOpenStrand",
+        "gapOpenOther",
+    ])?;
 
     let mut params = MatchParams::default();
     if let Some(c) = kw.str("cutoffDistance") {
@@ -35,6 +43,35 @@ pub fn matchmaker(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     }
     if let Some(v) = kw.parse("gapExtend")? {
         params.gaps.extend = v;
+    }
+    // ChimeraX: `ssFraction 0.3` (default) or `ssFraction false`.
+    if let Some(f) = kw.str("ssFraction") {
+        params.ss = match crate::args::parse_bool(f) {
+            Ok(false) => None,
+            Ok(true) => params.ss,
+            Err(_) => {
+                let v: f32 = f
+                    .parse()
+                    .map_err(|_| CmdError::Usage(format!("bad ssFraction \"{f}\"")))?;
+                if !(0.0..=1.0).contains(&v) {
+                    return Err(CmdError::Usage("ssFraction must be between 0 and 1".into()));
+                }
+                params
+                    .ss
+                    .map(|ss| flexview_align::SsScoring { fraction: v, ..ss })
+            }
+        };
+    }
+    if let Some(ss) = params.ss.as_mut() {
+        if let Some(v) = kw.parse("gapOpenHelix")? {
+            ss.helix_open = v;
+        }
+        if let Some(v) = kw.parse("gapOpenStrand")? {
+            ss.strand_open = v;
+        }
+        if let Some(v) = kw.parse("gapOpenOther")? {
+            ss.other_open = v;
+        }
     }
 
     let ref_sel = resolve(s, Some(&ref_spec));
@@ -85,7 +122,7 @@ pub fn matchmaker(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                 s.scene.set_position(id, r.transform * pos);
                 s.log.info(format!(
                     "Matchmaker {ref_name}, chain {} ({ref_id}) with {name}, chain {} ({id}), \
-                     sequence alignment score = {}",
+                     sequence alignment score = {:.1}",
                     r.reference_chain, r.mobile_chain, r.score
                 ));
                 s.log.info(format!(

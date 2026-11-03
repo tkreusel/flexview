@@ -3,7 +3,11 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
+use std::collections::HashMap;
+
+use flexview_io::fetch::{Source, fetch, parse_source};
 use flexview_io::{Format, read_many};
+use rayon::prelude::*;
 
 use super::{id_list, plural, require_models, resolve};
 use crate::args::Args;
@@ -17,9 +21,39 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     if names.is_empty() {
         return Err(CmdError::Usage("no file given".into()));
     }
+    // Files and globs, or database IDs (pdb:1abc, alphafold:P69905, 1abc)
+    // when no file of that name exists; IDs are fetched in parallel.
     let mut paths = Vec::new();
+    let mut fetches: Vec<(usize, Source)> = Vec::new();
     for name in &names {
+        let plain = !name.contains(['*', '?', '[']);
+        if plain && !s.resolve_path(name).exists() {
+            if let Some(src) = parse_source(name) {
+                fetches.push((paths.len(), src));
+                paths.push(PathBuf::new());
+                continue;
+            }
+        }
         paths.extend(expand(s, name)?);
+    }
+    let cache = s.fetch_cache.clone();
+    let fetched: Vec<_> = fetches
+        .par_iter()
+        .map(|(_, src)| fetch(src, &cache))
+        .collect();
+    let mut model_names: HashMap<PathBuf, String> = HashMap::new();
+    for ((i, src), result) in fetches.iter().zip(fetched) {
+        let (path, downloaded) =
+            result.map_err(|e| CmdError::Failed(format!("{}: {e}", src.model_name())))?;
+        if downloaded {
+            s.log.info(format!(
+                "Fetched {} from {}",
+                src.model_name(),
+                src.database()
+            ));
+        }
+        model_names.insert(path.clone(), src.model_name());
+        paths[*i] = path;
     }
 
     let (scripts, structures): (Vec<PathBuf>, Vec<PathBuf>) = paths
@@ -28,14 +62,14 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     for p in &structures {
         if Format::from_path(p).is_none() {
             return Err(CmdError::Failed(format!(
-                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif .cxc)",
+                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, also .gz, and .cxc)",
                 p.display()
             )));
         }
     }
 
     if !structures.is_empty() {
-        open_structures(s, &structures)?;
+        open_structures(s, &structures, &model_names)?;
     }
     for p in scripts {
         run_script(s, &p)?;
@@ -43,7 +77,11 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     Ok(())
 }
 
-fn open_structures(s: &mut Session, paths: &[PathBuf]) -> Result<(), CmdError> {
+fn open_structures(
+    s: &mut Session,
+    paths: &[PathBuf],
+    model_names: &HashMap<PathBuf, String>,
+) -> Result<(), CmdError> {
     let was_empty = s.scene.is_empty();
     let results = read_many(paths);
     let detail = paths.len() <= DETAIL_LIMIT;
@@ -52,7 +90,14 @@ fn open_structures(s: &mut Session, paths: &[PathBuf]) -> Result<(), CmdError> {
     let mut failures = 0;
     for (path, result) in paths.iter().zip(results) {
         match result {
-            Ok(parsed) => {
+            Ok(mut parsed) => {
+                // Fetched entries are named by ID, not by cache file name.
+                if let Some(name) = model_names.get(path) {
+                    parsed.structure.name.clone_from(name);
+                    for m in &mut parsed.other_models {
+                        m.name.clone_from(name);
+                    }
+                }
                 let st = &parsed.structure;
                 let line = format!(
                     "{}, {}, {}",
@@ -67,14 +112,25 @@ fn open_structures(s: &mut Session, paths: &[PathBuf]) -> Result<(), CmdError> {
                     plural(st.residues.len(), "residue"),
                     plural(st.atoms.len(), "atom"),
                 );
-                atoms += st.atoms.len();
+                let n_models = parsed.model_count();
+                atoms += st.atoms.len() * n_models;
                 let name = st.name.clone();
-                let id = s.scene.add(parsed.structure);
-                ids.push(id);
+                let warnings = parsed.warnings.clone();
+                let new_ids = s.scene.add_models(parsed.into_models());
                 if detail {
-                    s.log.info(format!("Opened {name} as {id}: {line}"));
+                    if n_models > 1 {
+                        s.log.info(format!(
+                            "Opened {name} as {} ({} models): {line} each",
+                            id_list(&new_ids),
+                            n_models
+                        ));
+                    } else {
+                        s.log
+                            .info(format!("Opened {name} as {}: {line}", new_ids[0]));
+                    }
                 }
-                for w in parsed.warnings {
+                ids.extend(new_ids);
+                for w in warnings {
                     s.log.warn(format!("{name}: {w}"));
                 }
             }

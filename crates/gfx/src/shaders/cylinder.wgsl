@@ -56,7 +56,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: CylIn) -> CylOut {
     let y = f32((c >> 1u) & 1u) * 2.0 - 1.0;
     let z = f32((c >> 2u) & 1u);
     let far = max(-a.z, -b.z);
-    let r = inst.radius + 1.5 * pixel_size(max(far, 1e-3));
+    let r = inst.radius + select(1.5 * pixel_size(max(far, 1e-3)), 0.05, ortho_rays());
     let p = a + d * z + (e1 * x + e2 * y) * r;
 
     var out: CylOut;
@@ -80,12 +80,14 @@ struct CylHit {
 };
 
 fn hit_cylinder(in: CylOut) -> CylHit {
-    let dir = normalize(in.vpos);
+    let o = ray_origin(in.vpos);
+    let dir = ray_dir(in.vpos);
     let w = in.axis;
     let r = in.len_radius.y;
+    let a = in.a - o;
     // Components perpendicular to the axis.
     let dp = dir - w * dot(dir, w);
-    let ap = in.a - w * dot(in.a, w);
+    let ap = a - w * dot(a, w);
     let qa = dot(dp, dp);
     let qb = dot(dp, ap);
     let ok = qa > 1e-8;
@@ -98,7 +100,7 @@ fn hit_cylinder(in: CylOut) -> CylHit {
     }
     let disc = max(qb * qb - qa * (dot(ap, ap) - r * r), 0.0);
     let t = (qb - sqrt(disc)) / qa;
-    let p = dir * t;
+    let p = o + dir * t;
     let s = dot(p - in.a, w);
     if s < 0.0 || s > in.len_radius.x {
         discard;
@@ -117,6 +119,11 @@ fn fs_main(in: CylOut) -> FragOutDepth {
     out.selected = select(0.0, 1.0, sel);
     out.depth = clip_depth(hit.p);
     return out;
+}
+
+@fragment
+fn fs_shadow(in: CylOut) -> @builtin(frag_depth) f32 {
+    return clip_depth(hit_cylinder(in).p);
 }
 
 @fragment

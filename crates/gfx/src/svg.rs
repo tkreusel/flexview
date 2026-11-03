@@ -133,14 +133,17 @@ impl Renderer {
 /// What a traced region shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Obj {
-    model: u16,
+    model: ModelId,
+    /// Pick slot of the model in this frame (small, unique per model).
+    slot: u16,
     kind: u8,
     /// Residue for ribbons, atom for atoms and bond halves.
     index: u32,
 }
 
 /// Per pixel: 0 for background, else 1 + index into the object list.
-fn objects(ids: &[[u16; 4]]) -> (Vec<u32>, Vec<Obj>) {
+/// Pick IDs hold a model slot; slot n is `slots[n - 1]`.
+fn objects(ids: &[[u16; 4]], slots: &[ModelId]) -> (Vec<u32>, Vec<Obj>) {
     let mut map: HashMap<Obj, u32> = HashMap::new();
     let mut list = Vec::new();
     let mut out = Vec::with_capacity(ids.len());
@@ -159,7 +162,11 @@ fn objects(ids: &[[u16; 4]]) -> (Vec<u32>, Vec<Obj>) {
             continue;
         }
         let obj = Obj {
-            model: key[0],
+            model: slots
+                .get(key[0] as usize - 1)
+                .copied()
+                .unwrap_or(ModelId::new(0)),
+            slot: key[0],
             kind: (key[1] >> 1) as u8,
             index: key[2] as u32 | (key[3] as u32) << 16,
         };
@@ -368,6 +375,15 @@ fn clean_specks(
     }
 }
 
+/// `1` for #1, `1.2` for submodel #1.2 (used in element ids).
+fn tag(id: ModelId) -> String {
+    if id.sub == 0 {
+        id.top.to_string()
+    } else {
+        format!("{}.{}", id.top, id.sub)
+    }
+}
+
 fn hex(c: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
@@ -435,7 +451,7 @@ fn build(
     raster_png: Option<&[u8]>,
 ) -> SvgDocument {
     let [tw, th] = [img.size[0] as usize, img.size[1] as usize];
-    let (obj, objs) = objects(&img.ids);
+    let (obj, objs) = objects(&img.ids, &img.slots);
     let g = &scene.graphics;
     let jump = g.silhouette_depth_jump * (img.far - img.near);
     let (band, levels) = match (&img.light, bands > 1) {
@@ -448,7 +464,7 @@ fn build(
                     o => {
                         let ob = objs[o as usize - 1];
                         if ob.kind == KIND_RIBBON {
-                            0x8000_0000 | ob.model as u32
+                            0x8000_0000 | ob.slot as u32
                         } else {
                             o
                         }
@@ -529,7 +545,7 @@ fn build(
     // Region fill colors: display color times the band's lighting level.
     let mut colors: Vec<[u8; 3]> = vec![[0; 3]; objs.len() * bands as usize + 1];
     for (k, o) in objs.iter().enumerate() {
-        let Some(m) = scene.get(ModelId(o.model as u32)) else {
+        let Some(m) = scene.get(o.model) else {
             continue;
         };
         let d = &m.structure.display;
@@ -547,11 +563,11 @@ fn build(
         }
     }
 
-    let order: HashMap<u16, usize> = scene
+    let order: HashMap<ModelId, usize> = scene
         .models()
         .iter()
         .enumerate()
-        .map(|(i, m)| (m.id.0 as u16, i))
+        .map(|(i, m)| (m.id, i))
         .collect();
     // (model order, residue, kind rank, index, label, region index)
     let mut entries: Vec<(usize, u32, u8, u32, u32, usize)> = Vec::new();
@@ -560,7 +576,7 @@ fn build(
             continue;
         }
         let o = objs[((label - 1) / bands) as usize];
-        let Some(m) = scene.get(ModelId(o.model as u32)) else {
+        let Some(m) = scene.get(o.model) else {
             continue;
         };
         let residue = match o.kind {
@@ -632,7 +648,7 @@ fn build(
                 if cur_model.is_some() {
                     out.push_str("</g>\n");
                 }
-                let id = unique_id(&mut used, format!("model-{}", m.id.0));
+                let id = unique_id(&mut used, format!("model-{}", tag(m.id)));
                 let _ = writeln!(
                     out,
                     "<g id=\"{id}\" stroke-width=\"{SEAM}\" stroke-linejoin=\"round\">"
@@ -651,7 +667,7 @@ fn build(
                 if cur_res.is_some() {
                     out.push_str("</g>\n</g>\n");
                 }
-                let id = unique_id(&mut used, format!("m{}-{chain_name}", m.id.0));
+                let id = unique_id(&mut used, format!("m{}-{chain_name}", tag(m.id)));
                 let _ = writeln!(out, "<g id=\"{id}\">");
                 cur_chain = Some(chain);
                 cur_res = None;
@@ -668,7 +684,10 @@ fn build(
                 } else {
                     id_part(&(ins as char).to_string())
                 };
-                let id = unique_id(&mut used, format!("m{}-{chain_name}-{number}{ins}", m.id.0));
+                let id = unique_id(
+                    &mut used,
+                    format!("m{}-{chain_name}-{number}{ins}", tag(m.id)),
+                );
                 let _ = writeln!(out, "<g id=\"{id}\">");
                 cur_res = Some(residue);
             }
@@ -692,7 +711,7 @@ fn build(
     }
 
     // Silhouettes, one path per model (owned by the nearer side).
-    let mut by_model: Vec<(usize, u32, String)> = Vec::new();
+    let mut by_model: Vec<(usize, ModelId, String)> = Vec::new();
     // Outline crumbs shorter than ~1.5 output px are noise from tiny depth
     // steps (e.g. inside small, distant helices).
     let min_len = (1.5 * s as f32) as usize;
@@ -720,7 +739,7 @@ fn build(
         let k = match by_model.iter().position(|e| e.0 == mo) {
             Some(k) => k,
             None => {
-                by_model.push((mo, o.model as u32, String::new()));
+                by_model.push((mo, o.model, String::new()));
                 by_model.len() - 1
             }
         };
@@ -736,7 +755,7 @@ fn build(
             g.silhouette_width,
         );
         for (_, id, d) in &by_model {
-            let _ = writeln!(out, "<path id=\"outline-model-{id}\" d=\"{d}\"/>");
+            let _ = writeln!(out, "<path id=\"outline-model-{}\" d=\"{d}\"/>", tag(*id));
             paths += 1;
         }
         out.push_str("</g>\n");
@@ -774,10 +793,12 @@ mod tests {
             [1, (3 << 1) | 1, 5, 0],
             [2, 1 << 1, 7, 1],
         ];
-        let (px, list) = objects(&ids);
+        let (px, list) = objects(&ids, &[ModelId::new(1), ModelId::sub(7, 2)]);
         assert_eq!(px, vec![0, 1, 1, 2]);
         assert_eq!(list[1].index, 7 + 65536);
         assert_eq!(list[1].kind, KIND_ATOM);
+        assert_eq!(list[1].model, ModelId::sub(7, 2));
+        assert_eq!(tag(list[1].model), "7.2");
     }
 
     #[test]

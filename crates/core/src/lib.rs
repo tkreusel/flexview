@@ -7,12 +7,16 @@ pub mod atomspec;
 pub mod camera;
 pub mod color;
 pub mod connectivity;
+pub mod dssp;
 pub mod element;
+mod grid;
+pub mod motion;
 pub mod name;
 pub mod residue;
 pub mod scene;
 pub mod selection;
 pub mod structure;
+pub mod templates;
 
 pub use camera::Camera;
 pub use color::{Palette, Rgba};
@@ -20,9 +24,11 @@ pub use element::Element;
 pub use name::Name;
 pub use residue::{ResidueKind, SecStruct};
 pub use scene::{
-    Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, Scene,
+    Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, Quality, Scene,
 };
 pub use selection::Selection;
-pub use structure::{AtomRecord, AtomStyle, Sphere, Structure, StructureBuilder};
+pub use structure::{
+    AtomRecord, AtomStyle, Label, LabelTarget, Sphere, Structure, StructureBuilder,
+};
 
 pub use glam;

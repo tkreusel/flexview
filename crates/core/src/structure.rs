@@ -68,6 +68,10 @@ pub struct Residues {
     pub atom_start: Vec<u32>,
     pub kind: Vec<ResidueKind>,
     pub ss: Vec<SecStruct>,
+    /// Secondary-structure element: 0 for coil, otherwise an id shared by
+    /// the residues of one helix or strand. Adjacent strands with different
+    /// ids get separate arrows.
+    pub ss_id: Vec<u32>,
     /// Atom used for ribbons, traces and alignment: CA (protein), C4' or P
     /// (nucleic). [`NONE`] for other residues.
     pub principal: Vec<u32>,
@@ -128,6 +132,80 @@ pub struct Display {
     pub ribbon_shown: Vec<bool>,
     /// Per residue.
     pub ribbon_color: Vec<Rgba>,
+    /// Text labels (ChimeraX `label`), at most one per atom or residue.
+    pub labels: Vec<Label>,
+}
+
+/// What a label is attached to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LabelTarget {
+    Atom(u32),
+    Residue(u32),
+}
+
+/// A text label drawn on top of the scene, facing the viewer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    pub target: LabelTarget,
+    pub text: String,
+    /// `None`: black or white, whichever contrasts with the background.
+    pub color: Option<Rgba>,
+    /// Text height in pixels at 100% UI scale.
+    pub size: f32,
+}
+
+impl Structure {
+    /// Default label text: `ALA 23` for residues, the atom name for atoms
+    /// (ChimeraX defaults).
+    pub fn default_label_text(&self, target: LabelTarget) -> String {
+        match target {
+            LabelTarget::Atom(a) => self.atoms.name[a as usize].as_str().to_string(),
+            LabelTarget::Residue(r) => {
+                let r = r as usize;
+                let ins = self.residues.insertion[r];
+                let mut text = format!(
+                    "{} {}",
+                    self.residues.name[r].as_str(),
+                    self.residues.number[r]
+                );
+                if ins != b' ' {
+                    text.push(ins as char);
+                }
+                text
+            }
+        }
+    }
+
+    /// Whether a label's target is displayed (labels of hidden atoms and
+    /// residues are not drawn, as in ChimeraX).
+    pub fn label_visible(&self, target: LabelTarget) -> bool {
+        let d = &self.display;
+        match target {
+            LabelTarget::Atom(a) => d.atom_shown[a as usize],
+            LabelTarget::Residue(r) => {
+                let r = r as usize;
+                d.ribbon_shown[r] || self.residues.atoms(r).any(|a| d.atom_shown[a])
+            }
+        }
+    }
+
+    /// Where a label sits, in the structure's own frame: the atom, or the
+    /// residue's principal atom (CA), else the residue's first atom.
+    pub fn label_anchor(&self, target: LabelTarget) -> Vec3 {
+        match target {
+            LabelTarget::Atom(a) => self.atoms.coord[a as usize],
+            LabelTarget::Residue(r) => {
+                let r = r as usize;
+                let p = self.residues.principal[r];
+                let a = if p == NONE {
+                    self.residues.atom_start[r] as usize
+                } else {
+                    p as usize
+                };
+                self.atoms.coord[a]
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,8 +220,11 @@ pub struct Structure {
     pub atoms: Atoms,
     pub residues: Residues,
     pub chains: Chains,
-    /// Atom index pairs, `a < b`.
+    /// Atom index pairs, `a < b`, sorted.
     pub bonds: Vec<[u32; 2]>,
+    /// Per bond: 1 single, 2 double (from residue templates; distance and
+    /// CONECT bonds are single).
+    pub bond_order: Vec<u8>,
     pub display: Display,
     /// True if the file provided secondary structure (HELIX/SHEET records or
     /// struct_conf/struct_sheet_range). Otherwise it must be computed (DSSP).
@@ -298,6 +379,7 @@ pub struct AtomRecord<'a> {
 pub struct StructureBuilder {
     s: Structure,
     ss_ranges: Vec<(SecStruct, Name, i32, i32)>,
+    explicit_bonds: Vec<[u32; 2]>,
 }
 
 impl StructureBuilder {
@@ -308,7 +390,14 @@ impl StructureBuilder {
                 ..Default::default()
             },
             ss_ranges: Vec::new(),
+            explicit_bonds: Vec::new(),
         }
+    }
+
+    /// A bond given by the file (PDB CONECT), by atom index in order of
+    /// [`StructureBuilder::add_atom`] calls.
+    pub fn add_bond(&mut self, a: u32, b: u32) {
+        self.explicit_bonds.push([a, b]);
     }
 
     pub fn atom_count(&self) -> usize {
@@ -369,6 +458,7 @@ impl StructureBuilder {
         }
 
         s.residues.ss = vec![SecStruct::Coil; n_res];
+        s.residues.ss_id = vec![0; n_res];
         s.ss_from_file = !self.ss_ranges.is_empty();
         if !self.ss_ranges.is_empty() {
             let mut by_key: std::collections::HashMap<(Name, i32), Vec<usize>> =
@@ -382,16 +472,22 @@ impl StructureBuilder {
                         .push(r);
                 }
             }
-            for (ss, chain, first, last) in &self.ss_ranges {
+            // Each HELIX / SHEET strand record is its own element.
+            for (k, (ss, chain, first, last)) in self.ss_ranges.iter().enumerate() {
                 for n in *first..=*last {
                     for &r in by_key.get(&(*chain, n)).map_or(&[][..], |v| v) {
                         s.residues.ss[r] = *ss;
+                        s.residues.ss_id[r] = k as u32 + 1;
                     }
                 }
             }
+        } else {
+            // No secondary structure in the file (typical for design
+            // models): compute it, as ChimeraX does.
+            crate::dssp::assign(s, &crate::dssp::DsspParams::default());
         }
 
-        s.bonds = compute_bonds(&s.atoms);
+        (s.bonds, s.bond_order) = compute_bonds(s, &self.explicit_bonds);
         s.apply_default_display(crate::color::model_color(0));
         self.s
     }
@@ -464,5 +560,9 @@ mod tests {
         assert_eq!(s.residues.letter(1), b'A');
         assert!(s.display.ribbon_shown[0]);
         assert!(!s.display.atom_shown[7]);
+        // Labels: hidden water residue 3 is not visible; residue 0 is.
+        assert!(s.label_visible(LabelTarget::Residue(0)));
+        assert!(!s.label_visible(LabelTarget::Residue(2)));
+        assert_eq!(s.default_label_text(LabelTarget::Residue(1)), "ALA 2");
     }
 }

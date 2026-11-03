@@ -57,7 +57,9 @@ impl Viewport {
     ) -> Vec<String> {
         let mut commands = Vec::new();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let ppp = ui.ctx().pixels_per_point();
+        // Pixels rendered per point: UI scale times `graphics quality
+        // renderScale` (lower on slow GPUs; the texture is upscaled).
+        let ppp = ui.ctx().pixels_per_point() * scene.graphics.quality.render_scale;
         let size_px = [
             ((rect.width() * ppp).round() as u32).max(1),
             ((rect.height() * ppp).round() as u32).max(1),
@@ -119,7 +121,7 @@ impl Viewport {
                     egui_renderer.update_egui_texture_from_wgpu_texture(
                         &rs.device,
                         view,
-                        wgpu::FilterMode::Nearest,
+                        wgpu::FilterMode::Linear,
                         id,
                     );
                     self.texture = Some((id, generation));
@@ -128,7 +130,7 @@ impl Viewport {
                     let id = egui_renderer.register_native_texture(
                         &rs.device,
                         view,
-                        wgpu::FilterMode::Nearest,
+                        wgpu::FilterMode::Linear,
                     );
                     self.texture = Some((id, generation));
                 }
@@ -522,7 +524,7 @@ mod tests {
         let st = &scene.models()[0].structure;
         let ca = st.residues.principal[3];
         let hit = Hit {
-            model: ModelId(1),
+            model: ModelId::new(1),
             kind: HitKind::Atom,
             index: ca,
         };
@@ -546,7 +548,7 @@ mod tests {
 
         // Stale hits (model closed, index out of range) give nothing.
         let gone = Hit {
-            model: ModelId(9),
+            model: ModelId::new(9),
             ..hit
         };
         assert!(describe(&scene, gone).is_none() && hit_spec(&scene, gone).is_none());
@@ -563,13 +565,13 @@ mod tests {
         s.scene = scene();
         let ca = s.scene.models()[0].structure.residues.principal[3];
         let hit = Hit {
-            model: ModelId(1),
+            model: ModelId::new(1),
             kind: HitKind::Bond,
             index: ca,
         };
         let spec = hit_spec(&s.scene, hit).unwrap();
         flexview_cmd::run(&mut s, &format!("select {spec}")).unwrap();
         assert_eq!(s.scene.selection.atom_count(), 1);
-        assert!(s.scene.selection.mask(ModelId(1)).unwrap()[ca as usize]);
+        assert!(s.scene.selection.mask(ModelId::new(1)).unwrap()[ca as usize]);
     }
 }

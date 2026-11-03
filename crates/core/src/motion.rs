@@ -1,0 +1,175 @@
+//! Rotations and translations spread over frames (`turn y 1 360`,
+//! `roll`, `move x 2 50`). The app advances them once per drawn frame;
+//! `wait` advances them immediately (scripts, `--nogui`).
+
+use glam::{Affine3A, Quat, Vec3};
+
+use crate::scene::{ModelId, Scene};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MotionKind {
+    /// Rotate by `angle` radians per frame about `axis` (screen
+    /// coordinates: x right, y up, z toward the viewer).
+    Turn { axis: Vec3, angle: f32 },
+    /// Move by `distance` Å per frame along `axis` (screen coordinates).
+    Move { axis: Vec3, distance: f32 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Motion {
+    pub kind: MotionKind,
+    /// Frames still to do; `None` runs until `stop`.
+    pub frames: Option<u32>,
+    /// Move these models instead of the camera.
+    pub models: Option<Vec<ModelId>>,
+    /// Rotation center in scene coordinates (default: the center of
+    /// rotation, `Camera::center`).
+    pub center: Option<Vec3>,
+}
+
+impl Scene {
+    /// Apply one step of a motion now.
+    pub fn apply_motion(&mut self, m: &Motion) {
+        match m.kind {
+            MotionKind::Turn { axis, angle } => {
+                self.turn(axis, angle, m.models.as_deref(), m.center)
+            }
+            MotionKind::Move { axis, distance } => self.shift(axis, distance, m.models.as_deref()),
+        }
+    }
+
+    /// One frame of every running motion; finished motions are removed.
+    /// Returns whether any motion is still running.
+    pub fn step_motions(&mut self) -> bool {
+        let motions = std::mem::take(&mut self.motions);
+        let mut keep = Vec::with_capacity(motions.len());
+        for mut m in motions {
+            self.apply_motion(&m);
+            match &mut m.frames {
+                Some(n) if *n <= 1 => {}
+                Some(n) => {
+                    *n -= 1;
+                    keep.push(m);
+                }
+                None => keep.push(m),
+            }
+        }
+        // Commands run during the step may have queued new motions.
+        keep.append(&mut self.motions);
+        self.motions = keep;
+        !self.motions.is_empty()
+    }
+
+    fn turn(
+        &mut self,
+        axis_view: Vec3,
+        angle: f32,
+        models: Option<&[ModelId]>,
+        center: Option<Vec3>,
+    ) {
+        let Some(axis_view) = axis_view.try_normalize() else {
+            return;
+        };
+        let q = self.camera.world_rotation(axis_view, angle);
+        let c = center.unwrap_or(self.camera.center);
+        match models {
+            Some(ids) => {
+                let about = Affine3A::from_translation(c)
+                    * Affine3A::from_quat(q)
+                    * Affine3A::from_translation(-c);
+                for &id in ids {
+                    if let Some(pos) = self.get(id).map(|m| m.position) {
+                        self.set_position(id, about * pos);
+                    }
+                }
+            }
+            None => {
+                // Rotate the view about `c`: the camera turns and its center
+                // moves so that `c` stays where it is on screen.
+                let r = self.camera.rotation;
+                self.camera.rotate(axis_view, angle);
+                let rq = Quat::from_axis_angle(axis_view, angle);
+                let back = r.inverse() * rq.inverse() * r;
+                self.camera.center = c - back * (c - self.camera.center);
+            }
+        }
+    }
+
+    fn shift(&mut self, axis_view: Vec3, distance: f32, models: Option<&[ModelId]>) {
+        let Some(axis_view) = axis_view.try_normalize() else {
+            return;
+        };
+        let world = self.camera.rotation.inverse() * axis_view * distance;
+        match models {
+            Some(ids) => {
+                for &id in ids {
+                    if let Some(pos) = self.get(id).map(|m| m.position) {
+                        self.set_position(id, Affine3A::from_translation(world) * pos);
+                    }
+                }
+            }
+            // Moving the scene by +d equals moving the camera by -d.
+            None => self.camera.center -= world,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::structure::Structure;
+
+    fn view_of(scene: &Scene, p: Vec3) -> Vec3 {
+        scene.camera.view_matrix().transform_point3(p)
+    }
+
+    #[test]
+    fn turn_about_a_center_keeps_it_fixed() {
+        let mut scene = Scene::new();
+        let c = Vec3::new(3.0, -2.0, 5.0);
+        let before = view_of(&scene, c);
+        scene.apply_motion(&Motion {
+            kind: MotionKind::Turn {
+                axis: Vec3::Y,
+                angle: 0.7,
+            },
+            frames: None,
+            models: None,
+            center: Some(c),
+        });
+        assert!((view_of(&scene, c) - before).length() < 1e-4);
+        // Another point did move.
+        assert!((view_of(&scene, Vec3::ZERO) - view_of(&Scene::new(), Vec3::ZERO)).length() > 0.1);
+    }
+
+    #[test]
+    fn frames_run_out_and_forever_runs_on() {
+        let mut scene = Scene::new();
+        let id = scene.add(Structure::default());
+        scene.motions.push(Motion {
+            kind: MotionKind::Move {
+                axis: Vec3::X,
+                distance: 1.0,
+            },
+            frames: Some(3),
+            models: Some(vec![id]),
+            center: None,
+        });
+        scene.motions.push(Motion {
+            kind: MotionKind::Turn {
+                axis: Vec3::Y,
+                angle: 0.01,
+            },
+            frames: None,
+            models: None,
+            center: None,
+        });
+        for _ in 0..5 {
+            assert!(scene.step_motions());
+        }
+        assert_eq!(scene.motions.len(), 1); // the move finished after 3 frames
+        // 3 Å along screen x (which turns with the camera meanwhile).
+        let moved = Vec3::from(scene.get(id).unwrap().position.translation);
+        assert!((moved.length() - 3.0).abs() < 1e-3, "{moved}");
+    }
+}

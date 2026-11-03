@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use flexview_cmd::{Effect, ImageRequest, ImageSaver, Session, run};
 use flexview_core::glam::{Affine3A, Quat, Vec3};
-use flexview_core::{ModelId, Palette};
+use flexview_core::{ModelId, Palette, SecStruct};
 
 fn testdata() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
@@ -49,7 +49,10 @@ fn open_glob_in_natural_order() {
         .map(|m| m.structure.name.clone())
         .collect();
     assert_eq!(names, ["design_1.pdb", "design_2.pdb", "design_10.pdb"]);
-    assert_eq!(s.scene.ids(), [ModelId(1), ModelId(2), ModelId(3)]);
+    assert_eq!(
+        s.scene.ids(),
+        [ModelId::new(1), ModelId::new(2), ModelId::new(3)]
+    );
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -61,16 +64,43 @@ fn matchmaker_undoes_a_displacement() {
         Quat::from_rotation_y(1.2) * Quat::from_rotation_x(-0.4),
         Vec3::new(30.0, -5.0, 8.0),
     );
-    s.scene.set_position(ModelId(2), moved);
+    s.scene.set_position(ModelId::new(2), moved);
     run(&mut s, "matchmaker #2 to #1").unwrap();
     let log = s.log.text();
     assert!(log.contains("RMSD between"), "{log}");
     assert!(log.contains("is 0.000 angstroms"), "{log}");
-    let m1 = s.scene.get(ModelId(1)).unwrap();
-    let m2 = s.scene.get(ModelId(2)).unwrap();
+    let m1 = s.scene.get(ModelId::new(1)).unwrap();
+    let m2 = s.scene.get(ModelId::new(2)).unwrap();
     for a in [0, 50, 200] {
         assert!(m1.scene_coord(a).distance(m2.scene_coord(a)) < 1e-2);
     }
+}
+
+#[test]
+fn align_pairs_atoms_in_order() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.cif").unwrap();
+    let moved =
+        Affine3A::from_rotation_translation(Quat::from_rotation_z(0.8), Vec3::new(5.0, 9.0, -3.0));
+    s.scene.set_position(ModelId::new(2), moved);
+    run(&mut s, "align #2@CA toAtoms #1@CA").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("RMSD between 32 atom pairs is 0.000 angstroms"),
+        "{}",
+        s.log.text()
+    );
+    let (m1, m2) = (
+        s.scene.get(ModelId::new(1)).unwrap(),
+        s.scene.get(ModelId::new(2)).unwrap(),
+    );
+    assert!(m1.scene_coord(10).distance(m2.scene_coord(10)) < 1e-2);
+    // Pruning: one chain against itself plus a displaced copy pairs badly.
+    run(&mut s, "align #2/A@CA toAtoms #1/A@CA cutoffDistance 2").unwrap();
+    assert!(s.log.text().contains("pruned atom pairs"));
+    assert!(run(&mut s, "align #2@CA toAtoms #1@CB").is_err()); // counts differ
+    assert!(run(&mut s, "align #2@CA #1@CA").is_err()); // missing toAtoms
 }
 
 #[test]
@@ -87,6 +117,33 @@ fn matchmaker_chain_restriction_and_errors() {
     );
     assert!(run(&mut s, "matchmaker #2 to #1-2").is_err()); // two references
     assert!(run(&mut s, "matchmaker #2 #1").is_err()); // missing "to"
+}
+
+#[test]
+fn matchmaker_secondary_structure_options() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 3fx2.pdb").unwrap();
+    // Default mixes in secondary structure: scores are fractional.
+    run(&mut s, "mm #2 to #1").unwrap();
+    let ss_score: f32 = score_from_log(&s);
+    run(&mut s, "mm #2 to #1 ssFraction false").unwrap();
+    let seq_score = score_from_log(&s);
+    assert_ne!(ss_score, seq_score);
+    run(
+        &mut s,
+        "mm #2 to #1 ssFraction 0.5 gapOpenHelix 20 gapOpenStrand 20 gapOpenOther 5",
+    )
+    .unwrap();
+    assert!(s.log.text().contains("RMSD between"));
+    assert!(run(&mut s, "mm #2 to #1 ssFraction 2").is_err());
+    assert!(run(&mut s, "mm #2 to #1 ssFraction maybe").is_err());
+}
+
+/// The last "sequence alignment score = X" in the log.
+fn score_from_log(s: &Session) -> f32 {
+    let text = s.log.text();
+    let tail = text.rsplit("sequence alignment score = ").next().unwrap();
+    tail.split_whitespace().next().unwrap().parse().unwrap()
 }
 
 #[test]
@@ -118,7 +175,7 @@ fn color_bfactor_with_palette() {
         "open 1a0m.pdb; color bfactor palette 0,red:100,blue",
     )
     .unwrap();
-    let m = s.scene.get(ModelId(1)).unwrap();
+    let m = s.scene.get(ModelId::new(1)).unwrap();
     let st = &m.structure;
     let stops = Palette::parse("0,red:100,blue").unwrap().stops((0.0, 1.0));
     for a in [0, 10, 100] {
@@ -144,7 +201,7 @@ fn display_and_selection_commands() {
         "show :5-7 atoms; style :5-7 sphere; hide #1 cartoons",
     )
     .unwrap();
-    let st = &s.scene.get(ModelId(1)).unwrap().structure;
+    let st = &s.scene.get(ModelId::new(1)).unwrap().structure;
     assert!(st.display.ribbon_shown.iter().all(|&b| !b));
     let r5 = (0..st.residues.len())
         .find(|&r| st.residues.number[r] == 5)
@@ -178,6 +235,209 @@ impl ImageSaver for Recorder {
 }
 
 #[test]
+fn dssp_recomputes_secondary_structure() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 1a0m.pdb").unwrap();
+    let before = s.scene.models()[0].revision;
+    assert!(s.scene.models()[0].structure.ss_from_file);
+    run(&mut s, "dssp #1 report true").unwrap();
+    let m = &s.scene.models()[0];
+    assert!(m.revision > before, "ribbons must rebuild");
+    assert!(!m.structure.ss_from_file);
+    assert!(s.log.text().contains("#1: "));
+    assert!(s.log.text().contains("helices"));
+    // Stricter H-bond cutoff never finds more helix residues.
+    let count = |s: &Session| {
+        s.scene.models()[0]
+            .structure
+            .residues
+            .ss
+            .iter()
+            .filter(|&&x| x == SecStruct::Helix)
+            .count()
+    };
+    let normal = count(&s);
+    run(&mut s, "dssp #1 energyCutoff -2.5 minHelixLen 5").unwrap();
+    assert!(count(&s) <= normal);
+    run(&mut s, "dssp").unwrap();
+    assert!(run(&mut s, "dssp #9").is_err());
+    assert!(run(&mut s, "dssp minHelixLen x").is_err());
+}
+
+#[test]
+fn element_and_attribute_specifiers() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb").unwrap();
+    let st = &s.scene.models()[0].structure;
+    let high_b = st.atoms.bfactor.iter().filter(|&&b| b > 30.0).count();
+    let oxygens = (0..st.atoms.len())
+        .filter(|&a| st.atoms.element[a] == flexview_core::Element::O)
+        .count();
+    let helix_atoms = (0..st.atoms.len())
+        .filter(|&a| st.residues.ss[st.atoms.residue[a] as usize] == SecStruct::Helix)
+        .count();
+    run(&mut s, "select @@bfactor>30").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), high_b);
+    run(&mut s, "select O").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), oxygens);
+    run(&mut s, "select @@element=o").unwrap(); // attribute values ignore case
+    assert_eq!(s.scene.selection.atom_count(), oxygens);
+    run(&mut s, "select ::ss_type=1").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), helix_atoms);
+    run(&mut s, "select #1/A:1-10@@name=CA").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), 9); // 3fx2 starts at residue 2
+    run(&mut s, "color O red; select clear").unwrap();
+
+    // Explicit hydrogens: `hide H` hides them (polar ones are shown at first).
+    let dir = std::env::temp_dir().join(format!("flexview-h-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ala.pdb"),
+        "ATOM      1  N   ALA A   1       0.000   1.400   0.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      3  C   ALA A   1       1.500   0.000   0.000  1.00  0.00           C
+ATOM      4  O   ALA A   1       2.100   1.000   0.000  1.00  0.00           O
+ATOM      5  CB  ALA A   1      -0.700  -0.700   1.200  1.00  0.00           C
+ATOM      6  H   ALA A   1      -0.900   1.800   0.000  1.00  0.00           H
+ATOM      7  HA  ALA A   1      -0.400  -0.500  -0.900  1.00  0.00           H
+END
+",
+    )
+    .unwrap();
+    s.cwd = dir.clone();
+    run(&mut s, "close; open ala.pdb; show").unwrap();
+    let shown_h = |s: &Session| {
+        let st = &s.scene.models()[0].structure;
+        (0..st.atoms.len())
+            .filter(|&a| st.atoms.element[a].is_hydrogen() && st.display.atom_shown[a])
+            .count()
+    };
+    assert_eq!(shown_h(&s), 2);
+    run(&mut s, "hide H").unwrap();
+    assert_eq!(shown_h(&s), 0);
+    // Hydrogens are bonded to their heavy atom (template residue).
+    let st = &s.scene.models()[0].structure;
+    assert!(st.bonds.contains(&[0, 5]) && st.bonds.contains(&[1, 6]));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn nmr_ensemble_opens_as_submodels() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 1l2y.pdb.gz").unwrap();
+    let ids = s.scene.ids();
+    assert_eq!(ids.len(), 39);
+    assert_eq!(ids[1], ModelId::sub(2, 1));
+    assert_eq!(ids[38], ModelId::sub(2, 38));
+    assert!(
+        s.log.text().contains("as #2.1-38 (38 models)"),
+        "{}",
+        s.log.text()
+    );
+
+    // Submodel specifiers.
+    let atoms_per_model = s
+        .scene
+        .get(ModelId::sub(2, 1))
+        .unwrap()
+        .structure
+        .atoms
+        .len();
+    run(&mut s, "select #2.3").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), atoms_per_model);
+    run(&mut s, "select #2.1-3,10").unwrap();
+    assert_eq!(s.scene.selection.models().len(), 4);
+    run(&mut s, "select #2").unwrap();
+    assert_eq!(s.scene.selection.models().len(), 38);
+    run(&mut s, "select #1,2.1").unwrap();
+    assert_eq!(s.scene.selection.models().len(), 1); // #1 has no submodel 1
+    run(&mut s, "select clear; hide #2 models; show #2.5 models").unwrap();
+    let shown: Vec<ModelId> = s
+        .scene
+        .models()
+        .iter()
+        .filter(|m| m.shown)
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(shown, vec![ModelId::new(1), ModelId::sub(2, 5)]);
+
+    // Superpose the ensemble on its first model; close one submodel.
+    run(&mut s, "show #2 models; mm #2.2-38 to #2.1").unwrap();
+    assert!(s.log.text().contains("Superposed 37 models on #2.1"));
+    run(&mut s, "close #2.7").unwrap();
+    assert_eq!(s.scene.ids().len(), 38);
+    assert!(s.scene.get(ModelId::sub(2, 7)).is_none());
+    // A new model takes the next free top-level number.
+    run(&mut s, "open 1a0m.pdb").unwrap();
+    assert_eq!(s.scene.ids().last(), Some(&ModelId::new(3)));
+}
+
+#[test]
+fn open_by_id_uses_the_cache() {
+    use std::io::Write;
+    let mut s = session();
+    let cache = std::env::temp_dir().join(format!("flexview-fetch-{}", std::process::id()));
+    std::fs::create_dir_all(cache.join("pdb")).unwrap();
+    let mut enc = flate2::write::GzEncoder::new(
+        std::fs::File::create(cache.join("pdb").join("9rsa.cif.gz")).unwrap(),
+        flate2::Compression::fast(),
+    );
+    enc.write_all(&std::fs::read(testdata().join("9rsa.cif")).unwrap())
+        .unwrap();
+    enc.finish().unwrap();
+    s.fetch_cache = cache.clone();
+    run(&mut s, "open 9rsa pdb:9RSA").unwrap();
+    let names: Vec<&str> = s
+        .scene
+        .models()
+        .iter()
+        .map(|m| m.structure.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["9rsa", "9rsa"]);
+    assert!(!s.log.text().contains("Fetched")); // cache hit, no download
+    // A real file of that name wins over the database ID.
+    assert!(run(&mut s, "open notanid:1abc").is_err());
+    std::fs::remove_dir_all(&cache).ok();
+}
+
+#[test]
+fn labels_on_residues_and_atoms() {
+    use flexview_core::LabelTarget;
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb").unwrap();
+    run(
+        &mut s,
+        "label :10-12; label :11@CA atoms; label :12 text 'site' color red size 30",
+    )
+    .unwrap();
+    let labels = |s: &Session| s.scene.models()[0].structure.display.labels.clone();
+    let l = labels(&s);
+    assert_eq!(l.len(), 4); // residues 10, 11, 12 (relabelled) + one atom
+    let st = &s.scene.models()[0].structure;
+    let r10 = (0..st.residues.len())
+        .find(|&r| st.residues.number[r] == 10)
+        .unwrap();
+    assert!(
+        l.iter()
+            .any(|x| x.target == LabelTarget::Residue(r10 as u32) && x.text == "SER 10")
+    );
+    assert!(
+        l.iter()
+            .any(|x| matches!(x.target, LabelTarget::Atom(_)) && x.text == "CA")
+    );
+    let site = l.iter().find(|x| x.text == "site").unwrap();
+    assert_eq!((site.color, site.size), (Some([255, 0, 0, 255]), 30.0));
+    run(&mut s, "~label :11 atoms").unwrap();
+    assert_eq!(labels(&s).len(), 3);
+    run(&mut s, "label delete :10").unwrap();
+    assert_eq!(labels(&s).len(), 2);
+    run(&mut s, "~label").unwrap();
+    assert!(labels(&s).is_empty());
+    assert!(run(&mut s, "label :10 size 0").is_err());
+    assert!(run(&mut s, "label :10 color nope").is_err());
+}
+
+#[test]
 fn turn_rotates_the_view() {
     let mut s = session();
     let cam = s.scene.camera;
@@ -191,6 +451,57 @@ fn turn_rotates_the_view() {
     run(&mut s, "turn; turn x -45; turn 1,1,0 30").unwrap();
     assert!(run(&mut s, "turn y ninety").is_err());
     assert!(run(&mut s, "turn y 90 extra").is_err());
+}
+
+#[test]
+fn motions_over_frames() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.pdb").unwrap();
+    let rot = |s: &Session| s.scene.camera.rotation;
+    // 2° per frame for 45 frames, run by `wait`: same as turning 90 once.
+    let start = rot(&s);
+    run(&mut s, "turn y 2 45").unwrap();
+    assert_eq!(rot(&s), start, "nothing happens until frames run");
+    run(&mut s, "wait").unwrap();
+    let mut once = s.scene.camera;
+    once.rotation = start;
+    once.rotate(Vec3::Y, 90f32.to_radians());
+    assert!(rot(&s).angle_between(once.rotation) < 1e-3);
+    // Moving one model leaves the other and the camera alone.
+    let cam = s.scene.camera;
+    run(&mut s, "move x 3 10 models #2; wait 10").unwrap();
+    assert_eq!(s.scene.camera, cam);
+    let shift = Vec3::from(s.scene.get(ModelId::new(2)).unwrap().position.translation);
+    assert!((shift.length() - 30.0).abs() < 1e-3, "{shift}");
+    assert_eq!(
+        s.scene.get(ModelId::new(1)).unwrap().position,
+        Affine3A::IDENTITY
+    );
+    // Roll runs until stop.
+    run(&mut s, "roll; wait 5").unwrap();
+    assert_eq!(s.scene.motions.len(), 1);
+    run(&mut s, "stop").unwrap();
+    assert!(s.scene.motions.is_empty());
+    // Turning models about their own center keeps that center fixed.
+    let c = s
+        .scene
+        .get(ModelId::new(1))
+        .unwrap()
+        .bounds()
+        .unwrap()
+        .center;
+    run(&mut s, "turn x 40 models #1 center #1").unwrap();
+    let c2 = s
+        .scene
+        .get(ModelId::new(1))
+        .unwrap()
+        .bounds()
+        .unwrap()
+        .center;
+    assert!(c.distance(c2) < 1e-3);
+    run(&mut s, "turn z 10 center 1,2,3").unwrap();
+    assert!(run(&mut s, "move").is_err());
+    assert!(run(&mut s, "turn y 1 2.5").is_err());
 }
 
 #[test]
@@ -225,11 +536,34 @@ fn graphics_settings() {
     let l = s.scene.graphics.lighting;
     assert!(l.ambient_occlusion);
     assert_eq!((l.key_intensity, l.ambient_intensity), (0.2, 1.5));
+    run(&mut s, "lighting full").unwrap();
+    assert!(s.scene.graphics.lighting.shadows);
+    run(&mut s, "lighting shadows false").unwrap();
+    assert!(!s.scene.graphics.lighting.shadows);
     run(&mut s, "lighting multiShadow 0; lighting").unwrap();
     assert!(!s.scene.graphics.lighting.ambient_occlusion);
     assert!(s.log.text().contains("ambient occlusion false"));
     assert!(run(&mut s, "lighting fillIntensity -1").is_err());
     assert!(run(&mut s, "lighting bogus").is_err());
+
+    run(
+        &mut s,
+        "graphics quality antialias 1 renderScale 0.5 ribbonDivisions 6",
+    )
+    .unwrap();
+    let q = s.scene.graphics.quality;
+    assert_eq!(
+        (q.antialias, q.render_scale, q.ribbon_divisions),
+        (1, 0.5, Some(6))
+    );
+    run(
+        &mut s,
+        "graphics quality ribbonDivisions auto; graphics quality",
+    )
+    .unwrap();
+    assert!(s.log.text().contains("ribbon divisions auto"));
+    assert!(run(&mut s, "graphics quality antialias 2").is_err());
+    assert!(run(&mut s, "graphics quality renderScale 3").is_err());
 
     run(&mut s, "material shiny").unwrap();
     assert_eq!(s.scene.graphics.material.specular, 1.0);

@@ -29,6 +29,8 @@ pub struct Session {
     pub log: Log,
     /// Relative paths in commands resolve against this (`cd` changes it).
     pub cwd: PathBuf,
+    /// Downloads from `open pdb:…` / `alphafold:…` are kept here.
+    pub fetch_cache: PathBuf,
     pub effects: Vec<Effect>,
     /// Renders images for `save`; installed by the app (window or headless).
     pub image_saver: Option<Box<dyn ImageSaver>>,
@@ -86,6 +88,7 @@ impl Session {
             scene: Scene::new(),
             log: Log::default(),
             cwd: std::env::current_dir().unwrap_or_default(),
+            fetch_cache: flexview_io::fetch::default_cache_dir(),
             effects: Vec::new(),
             image_saver: None,
         }

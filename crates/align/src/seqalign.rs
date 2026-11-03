@@ -2,21 +2,73 @@
 //! Gotoh), end gaps free.
 //!
 //! A gap of length L costs `gap_open + (L - 1) * gap_extend`. Defaults match
-//! ChimeraX matchmaker: BLOSUM-62, open 12, extend 1. ChimeraX additionally
-//! mixes in a secondary-structure score (30%); that needs DSSP and is on the
-//! roadmap.
+//! ChimeraX matchmaker: BLOSUM-62, open 12, extend 1. With secondary
+//! structure ([`SsScoring`], ChimeraX's default for matchmaker) each match
+//! scores `(1 - f) * similarity + f * ss_matrix` with f = 0.3, and opening a
+//! gap inside a helix or strand costs 18 instead of 6 elsewhere.
 
 #[derive(Clone, Copy, Debug)]
 pub struct GapPenalties {
-    pub open: i32,
-    pub extend: i32,
+    pub open: f32,
+    pub extend: f32,
 }
 
 impl Default for GapPenalties {
     fn default() -> Self {
         GapPenalties {
-            open: 12,
-            extend: 1,
+            open: 12.0,
+            extend: 1.0,
+        }
+    }
+}
+
+/// Secondary-structure codes in [`SsScoring`] sequences.
+pub const SS_HELIX: u8 = b'H';
+pub const SS_STRAND: u8 = b'S';
+pub const SS_OTHER: u8 = b'O';
+
+/// Secondary-structure-aware scoring (ChimeraX matchmaker defaults).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SsScoring {
+    /// Weight of the secondary-structure score (ChimeraX `ssFraction`).
+    pub fraction: f32,
+    /// Gap-open penalties inside helices / strands / elsewhere; they replace
+    /// `GapPenalties::open`.
+    pub helix_open: f32,
+    pub strand_open: f32,
+    pub other_open: f32,
+}
+
+impl Default for SsScoring {
+    fn default() -> Self {
+        SsScoring {
+            fraction: 0.3,
+            helix_open: 18.0,
+            strand_open: 18.0,
+            other_open: 6.0,
+        }
+    }
+}
+
+/// ChimeraX's secondary-structure matrix.
+pub fn ss_score(a: u8, b: u8) -> f32 {
+    match (a, b) {
+        (SS_HELIX, SS_HELIX) | (SS_STRAND, SS_STRAND) => 6.0,
+        (SS_OTHER, SS_OTHER) => 4.0,
+        (SS_HELIX, SS_STRAND) | (SS_STRAND, SS_HELIX) => -9.0,
+        _ => -6.0,
+    }
+}
+
+impl SsScoring {
+    /// Penalty for opening a gap between positions `k - 1` and `k` of a
+    /// sequence with secondary structure `ss`.
+    fn open(&self, ss: &[u8], k: usize) -> f32 {
+        let before = k.checked_sub(1).and_then(|i| ss.get(i));
+        match (before, ss.get(k)) {
+            (Some(&SS_HELIX), Some(&SS_HELIX)) => self.helix_open,
+            (Some(&SS_STRAND), Some(&SS_STRAND)) => self.strand_open,
+            _ => self.other_open,
         }
     }
 }
@@ -97,12 +149,12 @@ impl Scoring for NucleicScoring {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Alignment {
-    pub score: i32,
+    pub score: f32,
     /// Aligned (non-gap) positions as (index in a, index in b), ascending.
     pub pairs: Vec<(usize, usize)>,
 }
 
-const NEG: i32 = i32::MIN / 4;
+const NEG: f32 = -1e30;
 // States: 0 = match, 1 = gap in b (consume a), 2 = gap in a (consume b).
 const M: u8 = 0;
 const X: u8 = 1;
@@ -114,7 +166,31 @@ pub fn needleman_wunsch(
     scoring: &dyn Scoring,
     gaps: GapPenalties,
 ) -> Alignment {
+    needleman_wunsch_ss(a, b, None, scoring, gaps)
+}
+
+/// Like [`needleman_wunsch`], optionally mixing in secondary structure:
+/// `ss` = (codes of a, codes of b, scoring), codes `SS_HELIX` /
+/// `SS_STRAND` / `SS_OTHER`, one per residue.
+pub fn needleman_wunsch_ss(
+    a: &[u8],
+    b: &[u8],
+    ss: Option<(&[u8], &[u8], &SsScoring)>,
+    scoring: &dyn Scoring,
+    gaps: GapPenalties,
+) -> Alignment {
     let (n, m) = (a.len(), b.len());
+    let f = ss.map_or(0.0, |(_, _, p)| p.fraction);
+    let pair = |i: usize, j: usize| -> f32 {
+        let sim = scoring.score(a[i], b[j]) as f32;
+        match ss {
+            Some((sa, sb, _)) => (1.0 - f) * sim + f * ss_score(sa[i], sb[j]),
+            None => sim,
+        }
+    };
+    // Opening a gap in b before b[j] (state X) or in a before a[i] (state Y).
+    let open_in_b = |j: usize| ss.map_or(gaps.open, |(_, sb, p)| p.open(sb, j));
+    let open_in_a = |i: usize| ss.map_or(gaps.open, |(sa, _, p)| p.open(sa, i));
     let w = m + 1;
     let idx = |i: usize, j: usize| i * w + j;
     let size = (n + 1) * w;
@@ -124,15 +200,15 @@ pub fn needleman_wunsch(
     let mut tb = [vec![M; size], vec![M; size], vec![M; size]];
 
     // Leading end gaps are free.
-    s[M as usize][idx(0, 0)] = 0;
+    s[M as usize][idx(0, 0)] = 0.0;
     for i in 1..=n {
-        s[X as usize][idx(i, 0)] = 0;
+        s[X as usize][idx(i, 0)] = 0.0;
     }
     for j in 1..=m {
-        s[Y as usize][idx(0, j)] = 0;
+        s[Y as usize][idx(0, j)] = 0.0;
     }
 
-    let best3 = |v: [i32; 3]| -> (i32, u8) {
+    let best3 = |v: [f32; 3]| -> (f32, u8) {
         let mut k = 0;
         for i in 1..3 {
             if v[i] > v[k] {
@@ -146,24 +222,18 @@ pub fn needleman_wunsch(
         for j in 1..=m {
             let d = idx(i - 1, j - 1);
             let (v, k) = best3([s[0][d], s[1][d], s[2][d]]);
-            s[0][idx(i, j)] = v + scoring.score(a[i - 1], b[j - 1]);
+            s[0][idx(i, j)] = v + pair(i - 1, j - 1);
             tb[0][idx(i, j)] = k;
 
             let u = idx(i - 1, j);
-            let (v, k) = best3([
-                s[0][u] - gaps.open,
-                s[1][u] - gaps.extend,
-                s[2][u] - gaps.open,
-            ]);
+            let open = open_in_b(j);
+            let (v, k) = best3([s[0][u] - open, s[1][u] - gaps.extend, s[2][u] - open]);
             s[1][idx(i, j)] = v;
             tb[1][idx(i, j)] = k;
 
             let l = idx(i, j - 1);
-            let (v, k) = best3([
-                s[0][l] - gaps.open,
-                s[1][l] - gaps.open,
-                s[2][l] - gaps.extend,
-            ]);
+            let open = open_in_a(i);
+            let (v, k) = best3([s[0][l] - open, s[1][l] - open, s[2][l] - gaps.extend]);
             s[2][idx(i, j)] = v;
             tb[2][idx(i, j)] = k;
         }
@@ -242,6 +312,40 @@ mod tests {
         assert_eq!(al.pairs[0], (5, 0));
         assert!(al.pairs.contains(&(15, 13)), "{:?}", al.pairs); // Q after the insertion
         assert_eq!(al.pairs.len(), 22);
+    }
+
+    #[test]
+    fn secondary_structure_moves_gaps_out_of_helices() {
+        // Same sequence on both sides except one deletion in b. Sequence
+        // alone could place it anywhere in the repeat; with secondary
+        // structure the gap must not split a's helix (cost 18) when it can
+        // sit in the coil (cost 6).
+        let a = b"AAAAAAGGGGAAAAAA";
+        let b = b"AAAAAAGGGAAAAAA";
+        let ssa = b"HHHHHHOOOOHHHHHH";
+        let ssb = b"HHHHHHOOOHHHHHH";
+        let p = SsScoring::default();
+        let al = needleman_wunsch_ss(
+            a,
+            b,
+            Some((ssa, ssb, &p)),
+            &Blosum62::default(),
+            GapPenalties::default(),
+        );
+        // The unpaired residue of a is one of the G (coil) positions 6..10.
+        let paired: Vec<usize> = al.pairs.iter().map(|&(i, _)| i).collect();
+        let missing: Vec<usize> = (0..a.len()).filter(|i| !paired.contains(i)).collect();
+        assert_eq!(missing.len(), 1);
+        assert!((6..10).contains(&missing[0]), "{missing:?}");
+        // Matches mix 70% similarity with 30% secondary structure.
+        let same = needleman_wunsch_ss(
+            b"W",
+            b"W",
+            Some((b"H", b"H", &p)),
+            &Blosum62::default(),
+            GapPenalties::default(),
+        );
+        assert!((same.score - (0.7 * 11.0 + 0.3 * 6.0)).abs() < 1e-4);
     }
 
     #[test]

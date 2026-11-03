@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
+use flexview_core::glam::camera::rh as glam_camera;
 use flexview_core::glam::{Affine3A, Mat4, Vec3};
 use flexview_core::scene::union_spheres;
 use flexview_core::{Model, ModelId, Rgba, Scene, Sphere};
@@ -14,16 +15,17 @@ use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
 use crate::gpu::{
-    FrameUniform, Layouts, ModelUniform, PickTarget, Pipelines, PostUniform, ScenePipelines,
-    SsaoUniform, Target,
+    FrameUniform, LabelPipeline, Layouts, ModelUniform, PassMode, PickTarget, Pipelines,
+    PostUniform, SHADOW_SIZE, ScenePipelines, SsaoUniform, Target,
 };
 use crate::instances::{
     CylinderInstance, SphereInstance, build_atoms, residue_colors, ribbon_fingerprint,
 };
+use crate::labels::{ATLAS_SIZE, LabelInstance, TextAtlas};
 use crate::ribbon::{self, Lod, RibbonMesh};
 use crate::{GfxError, Hit, HitKind};
 
-/// MSAA sample count of the interactive view.
+/// MSAA sample count of offscreen images without supersampling.
 const VIEW_SAMPLES: u32 = 4;
 /// How much ambient occlusion darkens (0..1) and over what distance (Å).
 const AO_STRENGTH: f32 = 0.75;
@@ -61,6 +63,9 @@ struct GpuModel {
     ribbon: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
 }
 
+/// A model to rebuild: previous (ribbon key, LOD) if any, and the target LOD.
+type RebuildJob<'a> = (&'a Model, Option<(u64, Lod)>, Lod);
+
 /// CPU-side result of rebuilding one model (made in parallel).
 struct Built {
     id: ModelId,
@@ -82,6 +87,8 @@ struct PickReadback {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
     pos: [u32; 2],
+    /// Model per pick slot (slot - 1) when the pick was requested.
+    models: Vec<ModelId>,
 }
 
 pub struct Renderer {
@@ -95,19 +102,126 @@ pub struct Renderer {
     pick_frame_buffer: wgpu::Buffer,
     pick_frame_bind_group: wgpu::BindGroup,
     pick_pipelines: Option<(ScenePipelines, PickTarget)>,
+    labels: LabelResources,
+    shadow: ShadowResources,
+    shadow_frame_buffer: wgpu::Buffer,
+    shadow_frame_bind_group: wgpu::BindGroup,
     models: HashMap<ModelId, GpuModel>,
     view: Option<Target>,
     view_generation: u64,
     pick: PickReadback,
+    /// Models drawn this frame, by pick slot (slot - 1).
+    slots: Vec<ModelId>,
     stats: FrameStats,
     adapter_info: String,
+}
+
+/// Shadow map of the key light, its depth-only pipelines (created on first
+/// use), a comparison sampler and a 1×1 stand-in texture.
+struct ShadowResources {
+    map_view: wgpu::TextureView,
+    dummy: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    pipelines: Option<ScenePipelines>,
+}
+
+impl ShadowResources {
+    fn new(device: &wgpu::Device) -> ShadowResources {
+        let depth = |label, size| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::gpu::DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let map = depth("shadow map", SHADOW_SIZE);
+        let dummy = depth("no shadow map", 1).create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        ShadowResources {
+            map_view: map.create_view(&Default::default()),
+            dummy,
+            sampler,
+            pipelines: None,
+        }
+    }
+}
+
+/// Label pipeline, text atlas and its texture.
+struct LabelResources {
+    pipeline: LabelPipeline,
+    atlas: TextAtlas,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+impl LabelResources {
+    fn new(device: &wgpu::Device, layouts: &Layouts) -> LabelResources {
+        let pipeline = LabelPipeline::new(device, layouts);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("label atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("label atlas"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let view = texture.create_view(&Default::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("label atlas"),
+            layout: &pipeline.atlas_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        LabelResources {
+            pipeline,
+            atlas: TextAtlas::default(),
+            texture,
+            bind_group,
+        }
+    }
 }
 
 /// What a scene pass draws besides the plain scene.
 #[derive(Clone, Copy)]
 pub(crate) struct PassOptions {
-    /// Lighting only: every surface mid gray, no specular, no depth cue
-    /// (SVG shade bands).
+    /// Lighting only: every surface mid gray, no specular, no depth cue,
+    /// no labels (SVG shade bands).
     pub white: bool,
     /// Silhouettes and the selection outline.
     pub outlines: bool,
@@ -123,8 +237,10 @@ impl PassOptions {
 /// Images of one frame for SVG tracing, all `size` pixels, row-major.
 pub(crate) struct TraceImages {
     pub size: [u32; 2],
-    /// Pick IDs: model, flags, item low, item high (model 0 = background).
+    /// Pick IDs: model slot, flags, item low, item high (slot 0 = background).
     pub ids: Vec<[u16; 4]>,
+    /// Model of each pick slot (slot n is `slots[n - 1]`).
+    pub slots: Vec<ModelId>,
     /// View depth (distance in front of the camera); `far` for background.
     pub depth: Vec<f32>,
     /// Lighting only (gray, RGBA8), if requested.
@@ -133,19 +249,38 @@ pub(crate) struct TraceImages {
     pub far: f32,
 }
 
+struct Readback {
+    buffer: wgpu::Buffer,
+    row: usize,
+    padded: usize,
+    rows: usize,
+}
+
+/// Label instances of one model for this frame.
+struct ModelLabels {
+    id: ModelId,
+    instances: Vec<LabelInstance>,
+}
+
 /// Camera-derived values for one frame.
 struct FrameSetup {
     view: Mat4,
     uniform: FrameUniform,
     near: f32,
     far: f32,
+    /// Bounds of the shown models in view space (for the shadow map).
+    bounds_view: Option<Sphere>,
 }
 
 impl Renderer {
     /// Use an existing device (eframe's), so the 3D view and the UI share it.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, adapter_info: String) -> Renderer {
         let layouts = Layouts::new(&device);
-        let frame_uniform = |label| {
+        let labels = LabelResources::new(&device, &layouts);
+        let shadow = ShadowResources::new(&device);
+        // The main pass samples the shadow map; passes that may render
+        // into it (shadow) or do not need it (pick) bind a 1×1 stand-in.
+        let frame_uniform = |label, shadow_view: &wgpu::TextureView| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: size_of::<FrameUniform>() as u64,
@@ -155,15 +290,27 @@ impl Renderer {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &layouts.frame,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(shadow_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&shadow.sampler),
+                    },
+                ],
             });
             (buffer, group)
         };
-        let (frame_buffer, frame_bind_group) = frame_uniform("frame");
-        let (pick_frame_buffer, pick_frame_bind_group) = frame_uniform("pick frame");
+        let (frame_buffer, frame_bind_group) = frame_uniform("frame", &shadow.map_view);
+        let (pick_frame_buffer, pick_frame_bind_group) = frame_uniform("pick frame", &shadow.dummy);
+        let (shadow_frame_buffer, shadow_frame_bind_group) =
+            frame_uniform("shadow frame", &shadow.dummy);
         let pick = PickReadback {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("pick readback"),
@@ -173,6 +320,7 @@ impl Renderer {
             }),
             state: Arc::new(AtomicU8::new(PICK_IDLE)),
             pos: [0, 0],
+            models: Vec::new(),
         };
         Renderer {
             device,
@@ -184,10 +332,15 @@ impl Renderer {
             pick_frame_buffer,
             pick_frame_bind_group,
             pick_pipelines: None,
+            labels,
+            shadow,
+            shadow_frame_buffer,
+            shadow_frame_bind_group,
             models: HashMap::new(),
             view: None,
             view_generation: 0,
             pick,
+            slots: Vec::new(),
             stats: FrameStats::default(),
             adapter_info,
         }
@@ -258,9 +411,18 @@ impl Renderer {
         pick: Option<[u32; 2]>,
     ) -> &wgpu::TextureView {
         let size = [size[0].max(1), size[1].max(1)];
-        if self.view.as_ref().is_none_or(|t| t.size != size) {
-            self.pipelines(VIEW_SAMPLES);
-            let target = Target::new(&self.device, &self.pipelines[&VIEW_SAMPLES], size);
+        let samples = if scene.graphics.quality.antialias > 1 {
+            4
+        } else {
+            1
+        };
+        if self
+            .view
+            .as_ref()
+            .is_none_or(|t| t.size != size || t.samples != samples)
+        {
+            self.pipelines(samples);
+            let target = Target::new(&self.device, &self.pipelines[&samples], size);
             self.view = Some(target);
             self.view_generation += 1;
         }
@@ -303,6 +465,7 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         if let Some(p) = pick {
             self.pick.pos = p;
+            self.pick.models.clone_from(&self.slots);
             self.pick.state.store(PICK_PENDING, Ordering::Release);
             let state = self.pick.state.clone();
             self.pick
@@ -337,7 +500,7 @@ impl Renderer {
                 };
                 self.pick.buffer.unmap();
                 self.pick.state.store(PICK_IDLE, Ordering::Release);
-                raw.map(|raw| (self.pick.pos, decode_pick(raw)))
+                raw.map(|raw| (self.pick.pos, decode_pick(raw, &self.pick.models)))
             }
             PICK_FAILED => {
                 self.pick.state.store(PICK_IDLE, Ordering::Release);
@@ -529,7 +692,7 @@ impl Renderer {
         };
 
         // Pick IDs for the whole frame with the normal projection.
-        self.sync(scene);
+        self.sync(scene, size);
         let setup = self.setup_frame(scene, size, false);
         self.write_model_uniforms(scene, setup.view);
         self.queue.write_buffer(
@@ -539,7 +702,7 @@ impl Renderer {
         );
         if self.pick_pipelines.is_none() {
             self.pick_pipelines = Some((
-                ScenePipelines::new(&self.device, &self.layouts, 1, true),
+                ScenePipelines::new(&self.device, &self.layouts, 1, PassMode::Pick),
                 PickTarget::new(&self.device, [1, 1]),
             ));
         }
@@ -623,6 +786,7 @@ impl Renderer {
         Ok(TraceImages {
             size,
             ids,
+            slots: self.slots.clone(),
             depth,
             light,
             near,
@@ -644,27 +808,91 @@ impl Renderer {
     }
 
     /// Bring GPU buffers up to date with the scene (shown models only).
-    fn sync(&mut self, scene: &Scene) {
+    /// Ribbon detail per shown model: from its size on screen, limited by a
+    /// segment budget over the models in view, or fixed by
+    /// `graphics quality ribbonDivisions`. `None` for models out of view.
+    fn target_lods(scene: &Scene, size: [u32; 2]) -> Vec<(ModelId, Option<Lod>)> {
+        let mut cam = scene.camera;
+        cam.aspect = size[0] as f32 / size[1].max(1) as f32;
+        let view = cam.view_matrix();
+        let tan = (cam.fov_y * 0.5).tan();
+        let mut out = Vec::new();
+        let mut visible_residues = 0;
+        let mut px_per_residue = Vec::new();
+        for m in scene.models().iter().filter(|m| m.shown) {
+            let Some(b) = m.bounds() else {
+                out.push((m.id, None));
+                px_per_residue.push(0.0);
+                continue;
+            };
+            let c = view.transform_point3(b.center);
+            let depth = -c.z;
+            // Beyond the edges of the view (with the sphere's margin)?
+            let half_h = depth.max(1e-3) * tan;
+            let half_w = half_h * cam.aspect;
+            let visible = depth + b.radius > 0.0
+                && c.x.abs() <= half_w + b.radius
+                && c.y.abs() <= half_h + b.radius;
+            let pixel = 2.0 * depth.max(b.radius * 0.5).max(1.0) * tan / size[1].max(1) as f32;
+            px_per_residue.push(3.8 / pixel);
+            if visible {
+                visible_residues += m.structure.residues.len();
+                out.push((m.id, Some(Lod::for_total_residues(0))));
+            } else {
+                out.push((m.id, None));
+            }
+        }
+        let budget = Lod::for_total_residues(visible_residues);
+        let fixed = scene.graphics.quality.ribbon_divisions;
+        for ((_, lod), px) in out.iter_mut().zip(px_per_residue) {
+            if let Some(l) = lod {
+                *l = match fixed {
+                    Some(d) => Lod {
+                        divisions: d.clamp(1, 20),
+                        sides: 12,
+                    },
+                    None => Lod::for_screen(px).min(budget),
+                };
+            }
+        }
+        out
+    }
+
+    fn sync(&mut self, scene: &Scene, size: [u32; 2]) {
         let start = Instant::now();
         self.models.retain(|id, _| scene.get(*id).is_some());
         let sel_rev = scene.selection.revision();
+        let targets = Self::target_lods(scene, size);
         let total: usize = scene
             .models()
             .iter()
             .filter(|m| m.shown)
             .map(|m| m.structure.residues.len())
             .sum();
-        let lod = Lod::for_total_residues(total);
-        let jobs: Vec<(&Model, Option<(u64, Lod)>)> = scene
+        // Models never built and out of view start at the overall budget.
+        let fallback = Lod::for_total_residues(total);
+        let jobs: Vec<RebuildJob<'_>> = scene
             .models()
             .iter()
             .filter(|m| m.shown)
-            .filter_map(|m| match self.models.get(&m.id) {
-                None => Some((m, None)),
-                Some(g) if g.revision != m.revision || g.selection_rev != sel_rev => {
-                    Some((m, Some((g.ribbon_key, g.lod))))
+            .zip(targets.iter().map(|t| t.1))
+            .filter_map(|(m, target)| match self.models.get(&m.id) {
+                None => Some((m, None, target.unwrap_or(fallback))),
+                Some(g) => {
+                    let lod = target.unwrap_or(g.lod);
+                    let changed = g.revision != m.revision || g.selection_rev != sel_rev;
+                    if changed || lod.differs_from(g.lod) {
+                        // A new LOD forces the mesh rebuild (key 0 never matches).
+                        let key = if lod.differs_from(g.lod) {
+                            0
+                        } else {
+                            g.ribbon_key
+                        };
+                        Some((m, Some((key, g.lod)), lod))
+                    } else {
+                        None
+                    }
                 }
-                Some(_) => None,
             })
             .collect();
         if jobs.is_empty() {
@@ -673,7 +901,7 @@ impl Renderer {
         }
         let built: Vec<Built> = jobs
             .par_iter()
-            .map(|(m, prev)| build_model(m, scene.selection.mask(m.id), *prev, lod))
+            .map(|(m, prev, lod)| build_model(m, scene.selection.mask(m.id), *prev, *lod))
             .collect();
         for b in built {
             self.upload(b, sel_rev);
@@ -832,13 +1060,21 @@ impl Renderer {
                 },
             ],
             fog_color: bg,
+            shadow_mat: Mat4::IDENTITY.to_cols_array_2d(),
+            shadow: [0.0; 4],
+            ray: [0.0; 4],
             mode: [if white { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
+        let bounds_view = bounds.map(|b| Sphere {
+            center: view.transform_point3(b.center),
+            radius: b.radius,
+        });
         FrameSetup {
             view,
             uniform,
             near,
             far,
+            bounds_view,
         }
     }
 
@@ -854,7 +1090,7 @@ impl Renderer {
     ) {
         if self.pick_pipelines.is_none() {
             self.pick_pipelines = Some((
-                ScenePipelines::new(&self.device, &self.layouts, 1, true),
+                ScenePipelines::new(&self.device, &self.layouts, 1, PassMode::Pick),
                 PickTarget::new(&self.device, [1, 1]),
             ));
         }
@@ -908,16 +1144,215 @@ impl Renderer {
         draw_models(&mut pass, pipes, &drawn, None);
     }
 
-    fn write_model_uniforms(&self, scene: &Scene, view: Mat4) {
+    /// Label instances for the shown models; rasterizes new texts into the
+    /// atlas and uploads them.
+    fn prepare_labels(&mut self, scene: &Scene, scale: f32) -> Vec<ModelLabels> {
+        let bg = scene.graphics.background;
+        let luminance =
+            (0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32) / 255.0;
+        let auto = if luminance < 0.5 {
+            [255, 255, 255, 255]
+        } else {
+            [0, 0, 0, 255]
+        };
+        let mut out = Vec::new();
+        for m in scene.models().iter().filter(|m| m.shown) {
+            let st = &m.structure;
+            if st.display.labels.is_empty() {
+                continue;
+            }
+            let mut instances = Vec::with_capacity(st.display.labels.len());
+            for l in st
+                .display
+                .labels
+                .iter()
+                .filter(|l| st.label_visible(l.target))
+            {
+                let px = (l.size * scale).round() as u32;
+                let Some(r) = self.labels.atlas.get(&l.text, px) else {
+                    continue;
+                };
+                let color = l.color.unwrap_or(auto);
+                let light =
+                    0.299 * color[0] as f32 + 0.587 * color[1] as f32 + 0.114 * color[2] as f32
+                        > 140.0;
+                let halo = if light {
+                    [0, 0, 0, 170]
+                } else {
+                    [255, 255, 255, 190]
+                };
+                let a = ATLAS_SIZE as f32;
+                // Lower-left of the text a little right of and above the anchor.
+                let gap = 4.0 * scale;
+                instances.push(LabelInstance {
+                    anchor: st.label_anchor(l.target).to_array(),
+                    offset: [gap, gap],
+                    size: [r.w as f32, r.h as f32],
+                    uv: [
+                        r.x as f32 / a,
+                        r.y as f32 / a,
+                        (r.x + r.w) as f32 / a,
+                        (r.y + r.h) as f32 / a,
+                    ],
+                    color,
+                    halo,
+                });
+            }
+            out.push(ModelLabels {
+                id: m.id,
+                instances,
+            });
+        }
+        // A reset atlas re-rasterized everything still in use into `pending`.
+        self.labels.atlas.cleared = false;
+        for (r, pixels) in self.labels.atlas.take_pending() {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.labels.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: r.x,
+                        y: r.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(r.w),
+                    rows_per_image: Some(r.h),
+                },
+                wgpu::Extent3d {
+                    width: r.w,
+                    height: r.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        out
+    }
+
+    /// Labels on top of the finished image.
+    fn draw_labels(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        labels: &[ModelLabels],
+    ) {
+        let all: Vec<LabelInstance> = labels
+            .iter()
+            .flat_map(|l| l.instances.iter().copied())
+            .collect();
+        if all.is_empty() {
+            return;
+        }
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("labels"),
+                contents: bytemuck::cast_slice(&all),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("labels"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.out_color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.labels.pipeline.pipeline);
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(2, &self.labels.bind_group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        let mut first = 0u32;
+        for l in labels {
+            let n = l.instances.len() as u32;
+            if let Some(gm) = self.models.get(&l.id) {
+                pass.set_bind_group(1, &gm.bind_group, &[]);
+                pass.draw(0..4, first..first + n);
+            }
+            first += n;
+        }
+    }
+
+    /// Orthographic view of the shown models from the key light, as a
+    /// view-space → shadow-clip matrix.
+    fn light_matrix(&self, setup: &FrameSetup) -> Option<Mat4> {
+        let b = setup.bounds_view?;
+        let d = Vec3::from_slice(&setup.uniform.key_dir[..3]).normalize();
+        let r = b.radius.max(1.0);
+        let eye = b.center - d * (2.0 * r);
+        let up = if d.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let look = glam_camera::view::look_to_mat4(eye, d, up);
+        let proj = glam_camera::proj::directx::orthographic(-r, r, -r, r, 0.0, 4.0 * r);
+        Some(proj * look)
+    }
+
+    /// Depth of the shown models seen from the key light.
+    fn encode_shadow(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        setup: &FrameSetup,
+        light: Mat4,
+        drawn: &[&GpuModel],
+    ) {
+        let Some(pipes) = self.shadow.pipelines.as_ref() else {
+            return;
+        };
+        let mut u = setup.uniform;
+        u.proj = light.to_cols_array_2d();
+        u.viewport = [SHADOW_SIZE as f32, SHADOW_SIZE as f32, 0.0, 0.0];
+        u.shadow = [0.0; 4];
+        u.ray = Vec3::from_slice(&setup.uniform.key_dir[..3])
+            .normalize()
+            .extend(1.0)
+            .to_array();
+        self.queue
+            .write_buffer(&self.shadow_frame_buffer, 0, bytemuck::bytes_of(&u));
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow.map_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
+        draw_models(&mut pass, pipes, drawn, None);
+    }
+
+    /// Per-model uniforms for this frame, and the pick slot of each drawn
+    /// model (pick IDs store a 16-bit slot, mapped back through `slots`).
+    fn write_model_uniforms(&mut self, scene: &Scene, view: Mat4) {
+        self.slots.clear();
         for m in scene.models().iter().filter(|m| m.shown) {
             let Some(gm) = self.models.get(&m.id) else {
                 continue;
             };
+            self.slots.push(m.id);
+            let slot = (self.slots.len() as u32).min(u16::MAX as u32);
             let model_view = view * Mat4::from(m.position);
             let u = ModelUniform {
                 model_view: model_view.to_cols_array_2d(),
                 normal_mat: model_view.inverse().transpose().to_cols_array_2d(),
-                id: [m.id.0.min(u16::MAX as u32), 0, 0, 0],
+                id: [slot, 0, 0, 0],
             };
             self.queue
                 .write_buffer(&gm.uniform, 0, bytemuck::bytes_of(&u));
@@ -933,9 +1368,32 @@ impl Renderer {
         scale: f32,
         opts: PassOptions,
     ) -> FrameUniform {
-        self.sync(scene);
+        self.sync(scene, target.size);
+        if scene.graphics.lighting.shadows && self.shadow.pipelines.is_none() {
+            self.shadow.pipelines = Some(ScenePipelines::new(
+                &self.device,
+                &self.layouts,
+                1,
+                PassMode::Shadow,
+            ));
+        }
+        let labels = if opts.white {
+            Vec::new()
+        } else {
+            self.prepare_labels(scene, scale)
+        };
         let start = Instant::now();
-        let setup = self.setup_frame(scene, target.size, opts.white);
+        let mut setup = self.setup_frame(scene, target.size, opts.white);
+        let shadow_mat = if scene.graphics.lighting.shadows {
+            self.light_matrix(&setup)
+        } else {
+            None
+        };
+        if let Some(m) = shadow_mat {
+            setup.uniform.shadow_mat = m.to_cols_array_2d();
+            // Bias in shadow-map depth units (the map spans 4 radii).
+            setup.uniform.shadow = [1.0, 0.0015, 1.0 / SHADOW_SIZE as f32, 0.0];
+        }
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&setup.uniform));
         let g = &scene.graphics;
@@ -978,6 +1436,9 @@ impl Renderer {
             .filter_map(|m| self.models.get(&m.id))
             .collect();
 
+        if let Some(m) = shadow_mat {
+            self.encode_shadow(encoder, &setup, m, &drawn);
+        }
         let mut stats = FrameStats {
             models: drawn.len(),
             rebuild_ms: self.stats.rebuild_ms,
@@ -1101,17 +1562,11 @@ impl Renderer {
             pass.set_bind_group(0, &target.post_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        self.draw_labels(encoder, target, &labels);
         stats.encode_ms = start.elapsed().as_secs_f32() * 1000.0;
         self.stats = stats;
         setup.uniform
     }
-}
-
-struct Readback {
-    buffer: wgpu::Buffer,
-    row: usize,
-    padded: usize,
-    rows: usize,
 }
 
 /// Ribbons first (plain depth lets them reject hidden fragments early),
@@ -1177,7 +1632,7 @@ fn build_model(m: &Model, selected: Option<&[bool]>, prev: Option<(u64, Lod)>, l
     }
 }
 
-fn decode_pick(raw: [u16; 4]) -> Option<Hit> {
+fn decode_pick(raw: [u16; 4], slots: &[ModelId]) -> Option<Hit> {
     let [model, flags, lo, hi] = raw;
     if model == 0 {
         return None;
@@ -1189,7 +1644,7 @@ fn decode_pick(raw: [u16; 4]) -> Option<Hit> {
         _ => return None,
     };
     Some(Hit {
-        model: ModelId(model as u32),
+        model: *slots.get(model as usize - 1)?,
         kind,
         index: lo as u32 | (hi as u32) << 16,
     })
@@ -1261,9 +1716,11 @@ mod tests {
 
     #[test]
     fn pick_decoding() {
-        assert_eq!(decode_pick([0, 0, 0, 0]), None);
-        let h = decode_pick([3, 1 | (3 << 1), 5, 1]).unwrap();
-        assert_eq!(h.model, ModelId(3));
+        let slots = [ModelId::new(1), ModelId::sub(2, 1), ModelId::sub(2, 7)];
+        assert_eq!(decode_pick([0, 0, 0, 0], &slots), None);
+        assert_eq!(decode_pick([9, 2, 0, 0], &slots), None); // stale slot
+        let h = decode_pick([3, 1 | (3 << 1), 5, 1], &slots).unwrap();
+        assert_eq!(h.model, ModelId::sub(2, 7));
         assert_eq!(h.kind, HitKind::Residue);
         assert_eq!(h.index, 5 + 65536);
     }

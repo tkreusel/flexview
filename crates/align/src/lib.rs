@@ -8,3 +8,4 @@ pub mod seqalign;
 pub mod superpose;
 
 pub use matchmaker::{ChainSeq, MatchError, MatchParams, MatchResult, chain_sequences, matchmaker};
+pub use seqalign::SsScoring;

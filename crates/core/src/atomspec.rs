@@ -2,8 +2,12 @@
 //!
 //! ```text
 //! #1  #1-5,8  #2/A  /A,B:10-50  :ALA,GLY  :12@CA,CB  @C*      hierarchy
+//! #1.2  #1.1-5,8  #1,2.3                                     submodels
 //! protein nucleic ligand solvent ions backbone sidechain     keywords
 //! helix strand coil sel all
+//! H  C  Fe  (element symbols, case-sensitive)                 elements
+//! @@bfactor>50  @@element=O  ::number<=20  ::ss_type=1        attributes
+//! #1/A@@bfactor>70                                            combined
 //! ~spec   a & b   a | b   a b (union)   ( ... )               operators
 //! ```
 //!
@@ -13,6 +17,7 @@
 
 use thiserror::Error;
 
+use crate::element::Element;
 use crate::residue::{ResidueKind, SecStruct, is_protein_backbone_atom};
 use crate::scene::{Model, Scene};
 use crate::selection::Selection;
@@ -21,6 +26,8 @@ use crate::selection::Selection;
 pub enum Spec {
     Hier(Hier),
     Keyword(Keyword),
+    Element(Element),
+    Attr(AttrTest),
     Not(Box<Spec>),
     Union(Vec<Spec>),
     Intersect(Vec<Spec>),
@@ -28,10 +35,68 @@ pub enum Spec {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Hier {
-    pub models: Option<Vec<(u32, u32)>>,
+    pub models: Option<ModelSpec>,
     pub chains: Option<Vec<String>>,
     pub residues: Option<Vec<ResItem>>,
     pub atoms: Option<Vec<String>>,
+}
+
+/// Model numbers: top-level ranges and, after a `.`, submodel ranges.
+/// `#1` matches model 1 and all its submodels; `#1.2-3` only submodels 2
+/// and 3 of model 1; `#1,2.3` submodel 3 of models 1 and 2.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelSpec {
+    pub top: Vec<(u32, u32)>,
+    pub sub: Option<Vec<(u32, u32)>>,
+}
+
+impl ModelSpec {
+    pub fn matches(&self, id: crate::scene::ModelId) -> bool {
+        let within = |ranges: &[(u32, u32)], v: u32| ranges.iter().any(|&(a, b)| v >= a && v <= b);
+        within(&self.top, id.top)
+            && self
+                .sub
+                .as_ref()
+                .is_none_or(|sub| id.sub != 0 && within(sub, id.sub))
+    }
+}
+
+/// An attribute test: `@@attr op value` (atoms) or `::attr op value`
+/// (residues).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttrTest {
+    pub attr: Attr,
+    pub op: Cmp,
+    pub value: AttrValue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attr {
+    AtomElement,
+    AtomName,
+    AtomBfactor,
+    AtomOccupancy,
+    ResidueName,
+    ResidueNumber,
+    /// 0 coil, 1 helix, 2 strand (ChimeraX `ss_type`).
+    ResidueSsType,
+    ResidueSsId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttrValue {
+    Number(f32),
+    Text(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -216,12 +281,143 @@ impl Parser {
 }
 
 fn parse_word(w: &str) -> Result<Spec, SpecError> {
+    // An attribute test, possibly after a hierarchy part (#1/A@@bfactor>50).
+    if let Some(at) = [w.find("@@"), w.find("::")].into_iter().flatten().min() {
+        let test = Spec::Attr(parse_attr(&w[at..])?);
+        return Ok(if at == 0 {
+            test
+        } else {
+            Spec::Intersect(vec![Spec::Hier(parse_hier(&w[..at])?), test])
+        });
+    }
     if w.starts_with(['#', '/', ':', '@']) {
         return parse_hier(w).map(Spec::Hier);
     }
-    Keyword::parse(w)
-        .map(Spec::Keyword)
+    if let Some(k) = Keyword::parse(w) {
+        return Ok(Spec::Keyword(k));
+    }
+    element_symbol(w)
+        .map(Spec::Element)
         .ok_or_else(|| SpecError::Unknown(w.to_string()))
+}
+
+/// Element symbols are case-sensitive in specifiers (`C` carbon, `Ca`
+/// calcium; `ca` is nothing), as in ChimeraX.
+fn element_symbol(w: &str) -> Option<Element> {
+    let b = w.as_bytes();
+    let shape_ok = match b {
+        [a] => a.is_ascii_uppercase(),
+        [a, c] => a.is_ascii_uppercase() && c.is_ascii_lowercase(),
+        _ => false,
+    };
+    if !shape_ok {
+        return None;
+    }
+    let el = Element::from_symbol(w);
+    (el != Element::UNKNOWN && el.symbol() == w).then_some(el)
+}
+
+/// `@@bfactor>50`, `::name=ALA`, `@@element!=H`.
+fn parse_attr(w: &str) -> Result<AttrTest, SpecError> {
+    let bad = |what| SpecError::Bad {
+        what,
+        text: w.to_string(),
+    };
+    let (atom_level, body) = if let Some(b) = w.strip_prefix("@@") {
+        (true, b)
+    } else if let Some(b) = w.strip_prefix("::") {
+        (false, b)
+    } else {
+        return Err(bad("attribute test"));
+    };
+    let op_at = body
+        .find(['=', '!', '<', '>'])
+        .ok_or_else(|| bad("attribute test (missing comparison)"))?;
+    let (name, rest) = body.split_at(op_at);
+    let (op, value) = [
+        ("==", Cmp::Eq),
+        ("!=", Cmp::Ne),
+        ("<=", Cmp::Le),
+        (">=", Cmp::Ge),
+        ("=", Cmp::Eq),
+        ("<", Cmp::Lt),
+        (">", Cmp::Gt),
+    ]
+    .into_iter()
+    .find_map(|(text, op)| rest.strip_prefix(text).map(|v| (op, v)))
+    .ok_or_else(|| bad("comparison"))?;
+    let value = value.trim_matches(['"', '\'']);
+    if value.is_empty() {
+        return Err(bad("attribute value"));
+    }
+    let attr = match (atom_level, name.to_ascii_lowercase().as_str()) {
+        (true, "element") => Attr::AtomElement,
+        (true, "name") => Attr::AtomName,
+        (true, "bfactor") => Attr::AtomBfactor,
+        (true, "occupancy") => Attr::AtomOccupancy,
+        (false, "name") => Attr::ResidueName,
+        (false, "number") => Attr::ResidueNumber,
+        (false, "ss_type") => Attr::ResidueSsType,
+        (false, "ss_id") => Attr::ResidueSsId,
+        _ => return Err(bad("attribute name")),
+    };
+    let textual = matches!(attr, Attr::AtomElement | Attr::AtomName | Attr::ResidueName);
+    let value = if textual {
+        if !matches!(op, Cmp::Eq | Cmp::Ne) {
+            return Err(bad("comparison for a name"));
+        }
+        AttrValue::Text(value.to_string())
+    } else {
+        AttrValue::Number(value.parse().map_err(|_| bad("number"))?)
+    };
+    Ok(AttrTest { attr, op, value })
+}
+
+impl AttrTest {
+    fn test_number(&self, x: f32) -> bool {
+        let AttrValue::Number(v) = self.value else {
+            return false;
+        };
+        match self.op {
+            Cmp::Eq => x == v,
+            Cmp::Ne => x != v,
+            Cmp::Lt => x < v,
+            Cmp::Le => x <= v,
+            Cmp::Gt => x > v,
+            Cmp::Ge => x >= v,
+        }
+    }
+
+    fn test_text(&self, x: &str) -> bool {
+        let AttrValue::Text(v) = &self.value else {
+            return false;
+        };
+        let m = wildcard_match(v, x);
+        if self.op == Cmp::Ne { !m } else { m }
+    }
+
+    fn eval(&self, m: &Model) -> Vec<bool> {
+        let s = &m.structure;
+        (0..s.atoms.len())
+            .map(|a| {
+                let r = s.atoms.residue[a] as usize;
+                match self.attr {
+                    Attr::AtomElement => self.test_text(s.atoms.element[a].symbol()),
+                    Attr::AtomName => self.test_text(s.atoms.name[a].as_str()),
+                    Attr::AtomBfactor => self.test_number(s.atoms.bfactor[a]),
+                    Attr::AtomOccupancy => self.test_number(s.atoms.occupancy[a]),
+                    Attr::ResidueName => self.test_text(s.residues.name[r].as_str()),
+                    Attr::ResidueNumber => self.test_number(s.residues.number[r] as f32),
+                    Attr::ResidueSsType => self.test_number(match s.residues.ss[r] {
+                        SecStruct::Coil => 0.0,
+                        SecStruct::Helix => 1.0,
+                        SecStruct::Strand => 2.0,
+                    }),
+                    Attr::ResidueSsId => self.test_number(s.residues.ss_id[r] as f32),
+                }
+            })
+            .collect()
+    }
 }
 
 fn parse_hier(w: &str) -> Result<Hier, SpecError> {
@@ -255,17 +451,23 @@ fn parse_hier(w: &str) -> Result<Hier, SpecError> {
         let items = body.split(',');
         match c {
             '#' => {
-                let mut v = Vec::new();
-                for item in items {
-                    let (a, b) = match item.split_once('-') {
-                        Some((a, b)) => (a, b),
-                        None => (item, item),
-                    };
-                    let a = a.parse().map_err(|_| bad("model number"))?;
-                    let b = b.parse().map_err(|_| bad("model number"))?;
-                    v.push((a, b));
-                }
-                h.models = Some(v);
+                let _ = items;
+                let ranges = |text: &str| -> Result<Vec<(u32, u32)>, SpecError> {
+                    text.split(',')
+                        .map(|item| {
+                            let (a, b) = item.split_once('-').unwrap_or((item, item));
+                            Ok((
+                                a.parse().map_err(|_| bad("model number"))?,
+                                b.parse().map_err(|_| bad("model number"))?,
+                            ))
+                        })
+                        .collect()
+                };
+                let (top, sub) = match body.split_once('.') {
+                    Some((t, s)) => (ranges(t)?, Some(ranges(s)?)),
+                    None => (ranges(body)?, None),
+                };
+                h.models = Some(ModelSpec { top, sub });
             }
             '/' => h.chains = Some(items.map(str::to_string).collect()),
             ':' => {
@@ -338,6 +540,8 @@ impl Spec {
         match self {
             Spec::Hier(h) => h.eval(m),
             Spec::Keyword(k) => keyword_mask(*k, scene, m),
+            Spec::Element(e) => m.structure.atoms.element.iter().map(|x| x == e).collect(),
+            Spec::Attr(t) => t.eval(m),
             Spec::Not(s) => s.eval(scene, m).into_iter().map(|b| !b).collect(),
             Spec::Union(v) => v.iter().fold(vec![false; n], |mut acc, s| {
                 acc.iter_mut()
@@ -360,7 +564,7 @@ impl Hier {
         let s = &m.structure;
         let n = s.atoms.len();
         if let Some(models) = &self.models {
-            if !models.iter().any(|&(a, b)| m.id.0 >= a && m.id.0 <= b) {
+            if !models.matches(m.id) {
                 return vec![false; n];
             }
         }
@@ -439,7 +643,26 @@ mod tests {
         let Spec::Hier(h) = parse("#1-3,5/A,B:10-20,-2,ALA@CA,C*").unwrap() else {
             panic!()
         };
-        assert_eq!(h.models, Some(vec![(1, 3), (5, 5)]));
+        assert_eq!(
+            h.models,
+            Some(ModelSpec {
+                top: vec![(1, 3), (5, 5)],
+                sub: None
+            })
+        );
+        let Spec::Hier(h2) = parse("#1,2.3-4").unwrap() else {
+            panic!()
+        };
+        let m = h2.models.unwrap();
+        use crate::scene::ModelId;
+        assert!(m.matches(ModelId::sub(2, 4)) && m.matches(ModelId::sub(1, 3)));
+        assert!(!m.matches(ModelId::new(1)) && !m.matches(ModelId::sub(1, 5)));
+        let Spec::Hier(h3) = parse("#1").unwrap() else {
+            panic!()
+        };
+        let m = h3.models.unwrap();
+        assert!(m.matches(ModelId::new(1)) && m.matches(ModelId::sub(1, 7)));
+        assert!(parse("#1.").is_err() && parse("#1.x").is_err());
         assert_eq!(h.chains, Some(vec!["A".into(), "B".into()]));
         assert_eq!(
             h.residues,
@@ -474,6 +697,29 @@ mod tests {
         assert!(is_spec_token("(#1"));
         assert!(!is_spec_token("palette"));
         assert!(!is_spec_token("#fff"));
+    }
+
+    #[test]
+    fn elements_and_attributes() {
+        assert_eq!(parse("H"), Ok(Spec::Element(Element::H)));
+        assert_eq!(parse("Fe"), Ok(Spec::Element(Element(26))));
+        // Case-sensitive: lower case and odd shapes are not elements.
+        assert!(parse("h").is_err());
+        assert!(parse("FE").is_err());
+        assert!(parse("Xx").is_err());
+        assert!(is_spec_token("H"));
+        assert!(!is_spec_token("red"));
+        let Spec::Attr(t) = parse("@@bfactor>=50").unwrap() else {
+            panic!()
+        };
+        assert_eq!((t.attr, t.op), (Attr::AtomBfactor, Cmp::Ge));
+        assert_eq!(t.value, AttrValue::Number(50.0));
+        assert!(matches!(parse("::name=ALA"), Ok(Spec::Attr(_))));
+        assert!(matches!(parse("#1/A@@bfactor<30"), Ok(Spec::Intersect(_))));
+        assert!(parse("@@bfactor>x").is_err());
+        assert!(parse("@@nope=1").is_err());
+        assert!(parse("::name>ALA").is_err());
+        assert!(parse("@@bfactor").is_err());
     }
 
     #[test]

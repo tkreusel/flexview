@@ -9,24 +9,44 @@ are marked **Δ**.
 
 | Form | Meaning |
 |---|---|
-| `#1`, `#1-5,8` | models |
+| `#1`, `#1-5,8` | models (`#1` includes its submodels) |
+| `#1.2`, `#1.1-5,8`, `#1,2.3` | submodels (models of multi-model files) |
 | `/A`, `/A,B` | chain IDs (case-sensitive) |
 | `:10`, `:10-50`, `:-3-5`, `:ALA,GLY`, `:HI?` | residue numbers / names (names case-insensitive, `*` `?` wildcards) |
 | `@CA`, `@CA,CB`, `@C*` | atom names (case-insensitive, wildcards) |
 | `#1/A:10-20@CA` | combined, order `# / : @` |
 | `protein nucleic ligand solvent ions backbone sidechain helix strand coil sel all` | keywords |
+| `H`, `C`, `Fe`, `Zn` | element symbols (case-sensitive: `C` carbon, `Ca` calcium) |
+| `@@bfactor>50`, `@@element=O`, `@@name=C*`, `@@occupancy<1` | atom attribute tests |
+| `::name=ALA`, `::number<=20`, `::ss_type=1` (0 coil, 1 helix, 2 strand), `::ss_id=3` | residue attribute tests |
+| `#1/A@@bfactor>70` | hierarchy combined with an attribute test |
 | `~x`, `x & y`, `x \| y`, `x y`, `( )` | not, and, or, union (precedence: `~`, juxtaposition, `&`, `\|`) |
 
-**Δ not yet:** hierarchical model IDs (`#1.2`), element symbols, attribute
-tests (`::name`, `@@bfactor>50`), zones (`@<5`), `#1:10` residue insertion codes.
+Attribute tests compare with `= == != < <= > >=`; names (`element`, `name`)
+allow `= !=` with `*`/`?` wildcards, case-insensitive. `hide H` hides
+hydrogens.
+
+**Δ not yet:** zones (`@<5`), residue insertion codes (`:10A`), model
+attributes (`##name`), more than one attribute test per word.
 
 ## Files
 
-- `open path|glob ...`: opens `.pdb .ent .cif .mmcif`, runs `.cxc` scripts.
+- `open path|glob ...`: opens `.pdb .ent .cif .mmcif` (also gzipped, `.gz`),
+  runs `.cxc` scripts. PDB hybrid-36 residue numbers and atom serials and
+  CONECT bonds are read. Files with several models (PDB `MODEL`, mmCIF
+  `pdbx_PDB_model_num`: NMR ensembles, trajectories) open as submodels
+  `#n.1`, `#n.2`, … in one color; the model panel groups them.
   Several files are parsed in parallel. Globs are relative to the working
   directory. **Δ** Glob matches are sorted naturally (`d_2` before `d_10`).
   The view is fitted when the first models are opened. With more than 10
   files, one summary line is logged.
+- `open 1abc`, `open pdb:1abc`, `open alphafold:P69905` (also `afdb:`):
+  fetch from RCSB (gzipped mmCIF) or AlphaFold DB (current model version,
+  found through its API) and open; several IDs download in parallel. A bare
+  4-character ID is used only when no file of that name exists. Downloads
+  are cached in `~/.flexview/cache` (or `$FLEXVIEW_CACHE`) and reused
+  offline. Models are named by ID (`1abc`, `AlphaFold P69905`). **Δ**
+  ChimeraX caches in `~/Downloads/ChimeraX`; no other databases yet.
 - `close [spec]`: closes models containing any specified atom (all with no spec).
 - `save file.png [width w] [height h] [supersample 3]`: render an image of
   the current view offscreen. A missing width or height keeps the window's
@@ -49,22 +69,58 @@ tests (`::name`, `@@bfactor>50`), zones (`@<5`), `#1:10` residue insertion codes
 
 ## Superposition and layout
 
-- `matchmaker spec to spec [cutoffDistance d|none] [gapOpen 12] [gapExtend 1]`
-  (alias `mm`): every model in the first spec is superposed on the single
-  reference model. Chains are paired best-best by Needleman–Wunsch/BLOSUM-62
-  score on principal atoms (CA). Pruning keeps pairs within 2 Å. Chain and
-  residue restrictions in the specs limit which residues are used
-  (`mm #2-50/B to #1/A`, `mm #2:1-80 to #1`). **Δ** No secondary-structure
-  term yet (ChimeraX uses 30%). Logs a summary with mean/max RMSD for more
-  than 2 models.
+- `matchmaker spec to spec [cutoffDistance d|none] [ssFraction 0.3|false]
+  [gapOpenHelix 18] [gapOpenStrand 18] [gapOpenOther 6] [gapOpen 12]
+  [gapExtend 1]` (alias `mm`): every model in the first spec is superposed
+  on the single reference model. Chains are paired best-best by
+  Needleman–Wunsch score on principal atoms (CA): 70% BLOSUM-62 and 30%
+  secondary-structure match (ChimeraX's matrix: same SS +6, coil–coil +4,
+  helix–strand −9, other −6); gap opening costs 18 inside helices and
+  strands and 6 elsewhere. `ssFraction false` aligns by sequence only with
+  `gapOpen`. Pruning keeps pairs within 2 Å. Chain and residue
+  restrictions in the specs limit which residues are used
+  (`mm #2-50/B to #1/A`, `mm #2:1-80 to #1`). Logs a summary with mean/max
+  RMSD for more than 2 models.
+- `align matchAtoms toAtoms refAtoms [cutoffDistance d|none]`: pair the
+  atoms of both specs in order (models by number, then atom order; counts
+  must match) and move the models of the first spec rigidly onto the
+  second. Logs "RMSD between N atom pairs is X angstroms"; with
+  `cutoffDistance`, pairs farther than d are pruned iteratively as in
+  matchmaker. `to` is accepted for `toAtoms`. **Δ** no `move`/`each`/
+  `matchAtomNames` options.
 - `tile [spec] [columns n] [spacingFactor 1.3] [independentRotation true]`:
   the first model stays fixed and the others go on a grid in the screen
   plane, as in ChimeraX. Dragging then rotates each model about its own
   center.
 - `view [spec]`: fit the view to the spec (or all shown models).
-- `turn [x|y|z|ax,ay,az] [angle]`: rotate the view about a screen axis
-  (x right, y up, z toward you), degrees, default `y 90` as in ChimeraX.
-  **Δ** no `frames`/`models`/`center` options yet.
+- `turn [x|y|z|ax,ay,az] [angle] [frames] [models spec] [center x,y,z|spec]`:
+  rotate by `angle` degrees per frame about a screen axis (x right, y up,
+  z toward you), default `y 90` in one frame, as in ChimeraX. With
+  `models` the models turn instead of the view; `center` is the rotation
+  point (default: the center of rotation).
+- `roll [axis] [angle] [frames] [models spec] [center …]`: like `turn`
+  with 1.5° per frame, until `stop` unless frames are given.
+- `move x|y|z|ax,ay,az distance [frames] [models spec]`: shift by
+  `distance` Å per frame along a screen axis (`move x 10` moves the scene
+  right).
+- `stop`: end turn/move/roll motions.
+- `wait [frames]`: advance running motions by `frames` right away (no
+  number: until all motions with a frame count are done), so scripts and
+  `--nogui` can `turn y 1 90; wait; save a.png`. **Δ** ChimeraX `wait`
+  draws the frames; flexview jumps to the result.
+
+## Secondary structure
+
+Files with HELIX/SHEET records (PDB) or `struct_conf`/`struct_sheet_range`
+(mmCIF) use those; each record is its own helix or strand, so strands that
+touch end to end keep separate arrows. Files without them (typical design
+models) get DSSP on open, as in ChimeraX.
+
+- `dssp [spec] [energyCutoff -0.5] [minHelixLen 3] [minStrandLen 3]
+  [report true|false]`: recompute secondary structure (Kabsch & Sander,
+  ChimeraX's choices: α and 3₁₀ helices count as helix, π helices are
+  ignored, β-bulges join strands). Replaces file records. `report` logs the
+  number of helices and strands per model. About 1 ms per 1000 residues.
 
 ## Coloring
 
@@ -95,21 +151,32 @@ structures with several polymer chains are colored by chain.
   dark outlines where depth jumps by more than `depthJump` of the scene
   depth. Without arguments, logs the current settings. **Δ** On by default
   (ChimeraX starts with them off).
-- `lighting [default|simple|soft|flat|full|gentle] [intensity x]
-  [fillIntensity x] [ambientIntensity x] [multiShadow n] [depthCue true|false]`:
+- `lighting [default|full|simple|soft|flat|gentle] [intensity x]
+  [fillIntensity x] [ambientIntensity x] [multiShadow n] [shadows true|false]
+  [depthCue true|false]`:
   lights fixed to the camera (key, fill, ambient) plus ambient occlusion.
   Without arguments, logs the settings. Presets:
   `default` key 0.7, fill 0.3, ambient 0.95 with occlusion;
+  `full` key 1, fill 0.2, ambient 0.6, occlusion and cast shadows from the
+  key light (2048² shadow map, filtered);
   `simple` key 1, fill 0.5, ambient 0.4, no occlusion (ChimeraX's default look);
   `soft` (= `gentle`) ambient 1.5 with occlusion only;
   `flat` ambient only. **Δ** flexview's default includes ambient occlusion
   (ChimeraX: none until `lighting soft/full`); occlusion is screen-space
   (12 Å radius) rather than ChimeraX's multishadow, so `multiShadow n` only
-  turns it on (n > 0) or off (0); `full` = `default` (no cast shadows yet).
+  turns it on (n > 0) or off (0). `shadows true` adds cast shadows to any
+  preset (one extra depth pass, costs frame time).
   Presets keep the depth-cue setting.
 - `material [default|dull|shiny] [specular x] [exponent x]`: highlights from
   the key light. **Δ** `default` is nearly matte (specular 0.06, exponent
   20; ChimeraX 0.3 and 30); `dull` 0, `shiny` 1.
+
+- `graphics quality [antialias 1|4] [renderScale 0.25–1] [ribbonDivisions n|auto]`:
+  speed/quality. `antialias 1` turns off 4× MSAA; `renderScale 0.5`
+  renders at half resolution and upscales (4K screens on integrated GPUs);
+  `ribbonDivisions n` fixes the spline segments per residue (ChimeraX
+  `graphics quality ribbonDivisions`), `auto` (default) adapts each
+  model's detail to its size on screen. Without options, logs the settings.
 
 ## Mouse
 
@@ -119,6 +186,22 @@ middle-drag moves, scroll zooms. Hovering shows `#1/A LYS 23 CA` (atom) or
 the atom or residue (runs `select …`), Ctrl-Shift-click adds to the
 selection (**Δ** ChimeraX toggles), Ctrl-click on empty space clears it.
 Selected items get a green outline.
+
+## Labels
+
+- `label [spec] [atoms|residues] [text t] [color c|auto] [size px]`:
+  label residues (default, text `ALA 23`) or atoms (atom name), or with a
+  given text. Labels face the viewer, sit just above and right of the atom
+  or the residue's CA, and are drawn on top of everything (ChimeraX
+  `onTop`) with a contrasting halo; `auto` color is black or white against
+  the background. Size in pixels at 100% UI scale (default 18). Labelling
+  again replaces a label. Labels of hidden atoms/residues are not drawn.
+  Labels appear in saved images.
+- `label delete [spec] [atoms|residues]`, `~label [spec] [atoms|residues]`:
+  remove labels (both kinds unless one is named).
+
+**Δ** no attribute substitution in `text`, no `offset`/`bgColor`/`height`
+options, no 2D labels.
 
 ## Selection and misc
 

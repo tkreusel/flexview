@@ -40,6 +40,8 @@ pub struct FlexviewApp {
     startup: Vec<String>,
     show_models: bool,
     show_log: bool,
+    /// Top-level numbers of submodel groups the user expanded.
+    expanded: std::collections::HashSet<u32>,
 }
 
 impl FlexviewApp {
@@ -80,6 +82,7 @@ impl FlexviewApp {
             startup,
             show_models: true,
             show_log: true,
+            expanded: Default::default(),
         }
     }
 
@@ -105,7 +108,7 @@ impl FlexviewApp {
 
     fn open_dialog(&mut self) {
         if let Some(paths) = rfd::FileDialog::new()
-            .add_filter("Structures", &["pdb", "ent", "cif", "mmcif", "cxc"])
+            .add_filter("Structures", &["pdb", "ent", "cif", "mmcif", "gz", "cxc"])
             .pick_files()
         {
             self.execute(&Self::quoted_open(&paths));
@@ -256,6 +259,7 @@ impl FlexviewApp {
                 LightingPreset::Default,
                 "Soft key light + ambient occlusion",
             ),
+            ("Full", LightingPreset::Full, "Default plus cast shadows"),
             (
                 "Soft",
                 LightingPreset::Soft,
@@ -283,6 +287,10 @@ impl FlexviewApp {
         let mut ao = g.lighting.ambient_occlusion;
         if ui.checkbox(&mut ao, "Ambient occlusion").clicked() {
             self.execute(&format!("lighting multiShadow {}", if ao { 64 } else { 0 }));
+        }
+        let mut shadows = g.lighting.shadows;
+        if ui.checkbox(&mut shadows, "Shadows").clicked() {
+            self.execute(&format!("lighting shadows {shadows}"));
         }
         let mut cue = g.lighting.depth_cue;
         if ui.checkbox(&mut cue, "Depth cue").clicked() {
@@ -441,14 +449,47 @@ impl FlexviewApp {
                     .size(12.0),
             );
         }
+        let mut toggle_group = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for m in scene.models() {
-                    let selected = scene.selection.mask(m.id).is_some();
-                    model_row(ui, m, selected, &mut commands);
+                let models = scene.models();
+                let mut i = 0;
+                while i < models.len() {
+                    let m = &models[i];
+                    if m.id.sub == 0 {
+                        let selected = scene.selection.mask(m.id).is_some();
+                        model_row(ui, m, selected, &mut commands);
+                        i += 1;
+                        continue;
+                    }
+                    // Submodels of one number (an ensemble) as a group card.
+                    let top = m.id.top;
+                    let end = models[i..]
+                        .iter()
+                        .position(|x| x.id.top != top)
+                        .map_or(models.len(), |k| i + k);
+                    let members = &models[i..end];
+                    let open = self.expanded.contains(&top);
+                    if group_row(ui, members, open, &mut commands) {
+                        toggle_group = Some(top);
+                    }
+                    if open {
+                        ui.indent(("group", top), |ui| {
+                            for m in members {
+                                let selected = scene.selection.mask(m.id).is_some();
+                                model_row(ui, m, selected, &mut commands);
+                            }
+                        });
+                    }
+                    i = end;
                 }
             });
+        if let Some(top) = toggle_group {
+            if !self.expanded.remove(&top) {
+                self.expanded.insert(top);
+            }
+        }
         for c in commands {
             self.execute(&c);
         }
@@ -721,6 +762,11 @@ impl eframe::App for FlexviewApp {
                 )
                 .show(ui, |ui| self.command_line(ui));
         }
+        // turn/move/roll over frames: one step per drawn frame.
+        if !self.session.scene.motions.is_empty() {
+            self.session.scene.step_motions();
+            ctx.request_repaint();
+        }
         let mut commands = Vec::new();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             commands = self.viewport.show(ui, frame, &mut self.session.scene);
@@ -865,7 +911,7 @@ fn model_row(
         egui::pos2(rect.right() - 20.0, rect.center().y),
         Vec2::splat(22.0),
     );
-    let eye_resp = ui.interact(eye, ui.scope_id().with(("eye", id.0)), Sense::click());
+    let eye_resp = ui.interact(eye, ui.scope_id().with(("eye", id)), Sense::click());
     let eye_color = if eye_resp.hovered() { TEXT } else { TEXT_WEAK };
     if m.shown {
         p.circle(eye.center(), 6.0, ACCENT, Stroke::new(1.5, ACCENT));
@@ -929,6 +975,134 @@ fn model_row(
     }
     resp.context_menu(|ui| model_menu(ui, id, m.shown, commands));
     ui.add_space(4.0);
+}
+
+/// Card for a group of submodels (`#2.1-38`): expand arrow, visibility of
+/// the whole group, name and count. Returns true when the arrow was clicked.
+fn group_row(
+    ui: &mut egui::Ui,
+    members: &[flexview_core::Model],
+    open: bool,
+    commands: &mut Vec<String>,
+) -> bool {
+    let first = &members[0];
+    let top = first.id.top;
+    let shown = members.iter().filter(|m| m.shown).count();
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(7),
+        if resp.hovered() { HOVER } else { RAISED },
+    );
+    let strip = egui::Rect::from_min_size(rect.min + Vec2::new(6.0, 8.0), Vec2::new(4.0, 28.0));
+    p.rect_filled(strip, CornerRadius::same(2), theme::color32(first.color));
+    // Expand arrow.
+    let arrow_c = egui::pos2(strip.right() + 12.0, rect.center().y);
+    let s = 4.5;
+    let pts = if open {
+        vec![
+            arrow_c + Vec2::new(-s, -s * 0.5),
+            arrow_c + Vec2::new(s, -s * 0.5),
+            arrow_c + Vec2::new(0.0, s * 0.7),
+        ]
+    } else {
+        vec![
+            arrow_c + Vec2::new(-s * 0.5, -s),
+            arrow_c + Vec2::new(-s * 0.5, s),
+            arrow_c + Vec2::new(s * 0.7, 0.0),
+        ]
+    };
+    p.add(egui::Shape::convex_polygon(pts, TEXT_WEAK, Stroke::NONE));
+
+    let eye = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 20.0, rect.center().y),
+        Vec2::splat(22.0),
+    );
+    let eye_resp = ui.interact(eye, ui.scope_id().with(("group eye", top)), Sense::click());
+    if shown == members.len() {
+        p.circle(eye.center(), 6.0, ACCENT, Stroke::new(1.5, ACCENT));
+        p.circle_filled(eye.center(), 2.5, theme::BG);
+    } else if shown > 0 {
+        p.circle_stroke(eye.center(), 6.0, Stroke::new(1.5, ACCENT));
+        p.circle_filled(eye.center(), 2.5, ACCENT);
+    } else {
+        p.circle_stroke(eye.center(), 6.0, Stroke::new(1.5, TEXT_WEAK));
+    }
+    let eye_resp = eye_resp.on_hover_text(if shown > 0 {
+        "Hide all models of the group"
+    } else {
+        "Show all models of the group"
+    });
+    if eye_resp.clicked() {
+        let verb = if shown > 0 { "hide" } else { "show" };
+        commands.push(format!("{verb} #{top} models"));
+    }
+
+    let text_x = arrow_c.x + 12.0;
+    let id_text = p.layout_no_wrap(format!("#{top}"), FontId::monospace(12.0), TEXT_FAINT);
+    let id_w = id_text.size().x;
+    p.galley(egui::pos2(text_x, rect.top() + 7.0), id_text, TEXT_FAINT);
+    let max_w = eye.left() - text_x - id_w - 12.0;
+    let name_job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping::truncate_at_width(max_w),
+        ..egui::text::LayoutJob::single_section(
+            first.structure.name.clone(),
+            egui::TextFormat::simple(FontId::proportional(13.5), TEXT),
+        )
+    };
+    let name = ui.fonts_mut(|f| f.layout_job(name_job));
+    p.galley(
+        egui::pos2(text_x + id_w + 6.0, rect.top() + 6.0),
+        name,
+        TEXT,
+    );
+    p.text(
+        egui::pos2(text_x, rect.bottom() - 8.0),
+        egui::Align2::LEFT_BOTTOM,
+        format!(
+            "{} models · {} shown · {} res each",
+            members.len(),
+            shown,
+            first.structure.residues.len()
+        ),
+        FontId::proportional(11.0),
+        TEXT_FAINT,
+    );
+    let resp = resp.on_hover_text("Click: expand · Double-click: view all · Right-click: more");
+    let mut toggle = false;
+    if resp.double_clicked() {
+        commands.push(format!("view #{top}"));
+    } else if resp.clicked() && !eye_resp.hovered() {
+        toggle = true;
+    }
+    resp.context_menu(|ui| {
+        for (label, cmd) in [
+            ("View all", format!("view #{top}")),
+            (
+                "Superpose on first",
+                format!("matchmaker #{top} to {}", first.id),
+            ),
+            ("Show all", format!("show #{top} models")),
+            (
+                "Show first only",
+                format!("hide #{top} models; show {} models", first.id),
+            ),
+            (
+                "Color by pLDDT",
+                format!("color bfactor #{top} palette alphafold"),
+            ),
+            ("Close", format!("close #{top}")),
+        ] {
+            if ui.button(label).clicked() {
+                ui.close();
+                commands.push(cmd);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    toggle
 }
 
 fn model_menu(ui: &mut egui::Ui, id: ModelId, shown: bool, commands: &mut Vec<String>) {

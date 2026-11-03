@@ -40,7 +40,33 @@ camera or model positions directly; everything else is a command.
 5. Any change to structure or display goes through `Scene::get_mut`, which
    bumps `Model::revision`. Position changes go through `Scene::set_position`
    and do not bump it.
-6. Model IDs are the lowest free integer ≥ 1 (ChimeraX behavior).
+6. Model IDs are `ModelId { top, sub }`: top-level numbers are the lowest
+   free integer ≥ 1 (ChimeraX behavior); multi-model files share one top
+   number with submodels 1…n. There is no stored parent model: `#n`
+   matches all submodels of n. The renderer's pick buffer stores a
+   per-frame draw slot, mapped back to the `ModelId` it had at pick time.
+
+## Bonds (`core/src/connectivity.rs`, `templates.rs`)
+
+`Structure::bonds` (sorted pairs) and `bond_order` (1/2) are computed in
+`StructureBuilder::finish`: standard residues (amino acids incl. common
+protonation variants, MSE, RNA/DNA nucleotides) bond by atom name from
+built-in CCD templates (Kekulé orders), independent of geometry; hydrogens
+attach to the nearest heavy atom of their residue; everything else
+(inter-residue links, ligands, unknown names) by covalent radii + 0.4 Å;
+PDB CONECT bonds are added. The distance pass uses the shared uniform grid
+(`core/src/grid.rs`, counting sort, no hashing) in parallel.
+
+## Secondary structure (`core/src/dssp.rs`)
+
+`Residues::ss` (helix/strand/coil) and `Residues::ss_id` (element id, 0 for
+coil) come from file records or from DSSP, which `StructureBuilder::finish`
+runs when the file has none (so `io::read_many` computes it in parallel per
+file). DSSP is linear: backbone H positions from the previous C=O, a uniform
+grid of CA atoms (9 Å cells) for candidate pairs, the two lowest-energy
+acceptors kept per donor (donors in parallel with rayon), then turns,
+bridges, ladders and β-bulges as in Kabsch & Sander. ChimeraX's choices:
+energy cutoff −0.5, minimum helix/strand length 3, α and 3₁₀ → helix.
 
 ## Renderer (M1, `crates/gfx`)
 
@@ -82,8 +108,11 @@ camera or model positions directly; everything else is a command.
   interiors and, mirrored, from strand ends),
   strands smoothed, ChimeraX cross-section sizes. Every residue owns its
   rings, so each vertex has exactly one residue (sharp color boundaries,
-  per-residue picking). LOD (`Lod::for_total_residues`) targets about 300k
-  spline segments for the whole scene.
+  per-residue picking). Detail per model (`Renderer::target_lods`): one
+  segment per ~3 px of residue length on screen (`Lod::for_screen`),
+  capped by a 300k-segment budget over the models in view; a mesh is
+  rebuilt only when the target differs by more than 1.4× (hysteresis).
+  Models out of view keep their mesh.
 - **Picking.** On demand only: when the pointer rests over the view and
   something changed, the scene is drawn once more with `fs_pick` entry
   points into a 1×1 `Rgba16Uint` target, using the projection zoomed onto
@@ -108,6 +137,21 @@ camera or model positions directly; everything else is a command.
   4×4 tile; the post pass averages 4×4 half-res texels with depth-aware
   weights (cancelling the tile pattern) while upsampling and
   multiplies the color by `mix(1, ao, 0.75)`.
+- **Shadows** (`lighting.shadows`): before the scene pass, a depth-only
+  pass renders the shown models into a 2048² shadow map from the key light
+  (orthographic, fitted to the scene's bounding sphere in view space; the
+  frame uniform's `ray` switches the impostor shaders to parallel rays, and
+  ribbons need no fragment shader). Shading looks the point up through
+  `shadow_mat` with a comparison sampler (3×3 PCF) and dims only the key
+  light and its highlight. Passes that do not read the map bind a 1×1
+  stand-in so the frame bind group layout stays the same.
+- **Labels** (`labels.rs`): texts rasterized on the CPU with ab_glyph
+  (egui's Ubuntu font, slightly emboldened) into a shelf-packed 2048² R8
+  atlas keyed by (text, pixel size); new texts are uploaded with
+  `write_texture`, a full atlas starts over. Each frame, labels of shown
+  models become instanced quads (anchor in model frame + pixel offset)
+  drawn after the post pass onto the output with alpha blending, using the
+  model's bind group for its transform.
 - **Benchmark:** `cargo run --release -p flexview --example bench [models] [w] [h]`.
 
 ## SVG export (M2b, `crates/vector` + `gfx/src/svg.rs`)

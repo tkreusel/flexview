@@ -123,6 +123,7 @@ pub fn ribbon_fingerprint(st: &Structure) -> u64 {
     st.atoms.len().hash(&mut h);
     st.display.ribbon_shown.hash(&mut h);
     st.residues.ss.hash(&mut h);
+    st.residues.ss_id.hash(&mut h);
     h.finish()
 }
 

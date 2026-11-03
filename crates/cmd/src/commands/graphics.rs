@@ -22,8 +22,13 @@ pub fn set(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
 
 /// `graphics silhouettes [true|false] [width w] [color c] [depthJump f]`
 pub fn graphics(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if a.eat("quality") {
+        return quality(s, a);
+    }
     if !a.eat("silhouettes") {
-        return Err(CmdError::Usage("expected \"silhouettes\"".into()));
+        return Err(CmdError::Usage(
+            "expected \"silhouettes\" or \"quality\"".into(),
+        ));
     }
     let g = &mut s.scene.graphics;
     let mut changed = false;
@@ -59,6 +64,55 @@ pub fn graphics(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     Ok(())
 }
 
+/// `graphics quality [antialias 1|4] [renderScale f] [ribbonDivisions n|auto]`
+fn quality(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let kw = a.keywords(&["antialias", "renderScale", "ribbonDivisions"])?;
+    let q = &mut s.scene.graphics.quality;
+    let mut changed = false;
+    if let Some(n) = kw.parse::<u32>("antialias")? {
+        if n != 1 && n != 4 {
+            return Err(CmdError::Usage("antialias must be 1 or 4".into()));
+        }
+        q.antialias = n;
+        changed = true;
+    }
+    if let Some(f) = kw.parse::<f32>("renderScale")? {
+        if !(0.25..=1.0).contains(&f) {
+            return Err(CmdError::Usage(
+                "renderScale must be between 0.25 and 1".into(),
+            ));
+        }
+        q.render_scale = f;
+        changed = true;
+    }
+    if let Some(d) = kw.str("ribbonDivisions") {
+        q.ribbon_divisions = if d.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            match d.parse::<u32>() {
+                Ok(n) if (1..=20).contains(&n) => Some(n),
+                _ => {
+                    return Err(CmdError::Usage(
+                        "ribbonDivisions must be 1 to 20 or auto".into(),
+                    ));
+                }
+            }
+        };
+        changed = true;
+    }
+    if !changed {
+        let q = *q;
+        s.log.info(format!(
+            "Antialias {}, render scale {}, ribbon divisions {}",
+            q.antialias,
+            q.render_scale,
+            q.ribbon_divisions
+                .map_or_else(|| "auto".to_string(), |d| d.to_string())
+        ));
+    }
+    Ok(())
+}
+
 /// `lighting [default|simple|soft|flat|full|gentle] [intensity x] [fillIntensity x]
 /// [ambientIntensity x] [multiShadow n] [depthCue true|false]`
 pub fn lighting(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
@@ -74,6 +128,7 @@ pub fn lighting(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         "fillIntensity",
         "ambientIntensity",
         "multiShadow",
+        "shadows",
         "depthCue",
     ])?;
     let l = &mut s.scene.graphics.lighting;
@@ -108,17 +163,22 @@ pub fn lighting(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         l.ambient_occlusion = n > 0;
         changed = true;
     }
+    if let Some(v) = kw.str("shadows") {
+        l.shadows = parse_bool(v)?;
+        changed = true;
+    }
     if let Some(v) = kw.str("depthCue") {
         l.depth_cue = parse_bool(v)?;
         changed = true;
     }
     if !changed {
         let text = format!(
-            "Intensity {}, fill intensity {}, ambient intensity {}, ambient occlusion {}, depth cue {}",
+            "Intensity {}, fill intensity {}, ambient intensity {}, ambient occlusion {}, shadows {}, depth cue {}",
             l.key_intensity,
             l.fill_intensity,
             l.ambient_intensity,
             l.ambient_occlusion,
+            l.shadows,
             l.depth_cue
         );
         s.log.info(text);

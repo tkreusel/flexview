@@ -1,12 +1,15 @@
 //! Command table and shared helpers. One module per command family.
 
+mod align;
 mod color;
 mod display;
 mod files;
 mod graphics;
+mod label;
 mod matchmaker;
 mod misc;
 mod select;
+mod ss;
 mod view;
 
 use flexview_core::atomspec::{Keyword, Spec};
@@ -46,8 +49,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "open",
         &[],
-        "open path|glob ...",
-        "open structure files (.pdb .cif) or command scripts (.cxc)",
+        "open path|glob|pdb:ID|alphafold:UniProt ...",
+        "open structure files (.pdb .cif, .gz), PDB / AlphaFold DB entries, or .cxc scripts",
         files::open,
     ),
     def(
@@ -79,6 +82,20 @@ pub static COMMANDS: &[CommandDef] = &[
         matchmaker::matchmaker,
     ),
     def(
+        "dssp",
+        &[],
+        "dssp [spec] [energyCutoff e] [minHelixLen n] [minStrandLen n] [report true|false]",
+        "compute secondary structure from backbone H-bonds",
+        ss::dssp,
+    ),
+    def(
+        "align",
+        &[],
+        "align matchAtoms toAtoms refAtoms [cutoffDistance d|none]",
+        "superpose atoms paired in order",
+        align::align,
+    ),
+    def(
         "tile",
         &[],
         "tile [spec] [columns n] [spacingFactor f] [independentRotation true|false]",
@@ -95,9 +112,37 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "turn",
         &[],
-        "turn [x|y|z|ax,ay,az] [angle]",
-        "rotate the view about a screen axis (default y, 90 degrees)",
+        "turn [x|y|z|ax,ay,az] [angle] [frames] [models spec] [center x,y,z|spec]",
+        "rotate the view or models about a screen axis (default y, 90 degrees)",
         view::turn,
+    ),
+    def(
+        "roll",
+        &[],
+        "roll [axis] [angle] [frames] [models spec] [center x,y,z|spec]",
+        "rotate continuously (until stop)",
+        view::roll,
+    ),
+    def(
+        "move",
+        &[],
+        "move x|y|z|ax,ay,az distance [frames] [models spec]",
+        "shift the view or models along a screen axis",
+        view::move_,
+    ),
+    def(
+        "stop",
+        &[],
+        "stop",
+        "stop turn/move/roll motion",
+        view::stop,
+    ),
+    def(
+        "wait",
+        &[],
+        "wait [frames]",
+        "advance running motions (until finished)",
+        view::wait,
     ),
     def(
         "color",
@@ -172,14 +217,14 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "graphics",
         &[],
-        "graphics silhouettes [true|false] [width w] [color c] [depthJump f]",
-        "outline edges where depth jumps",
+        "graphics silhouettes [true|false] [width w] [color c] [depthJump f] | graphics quality [antialias 1|4] [renderScale f] [ribbonDivisions n|auto]",
+        "silhouette edges; speed/quality settings",
         graphics::graphics,
     ),
     def(
         "lighting",
         &[],
-        "lighting [default|simple|soft|flat] [intensity x] [fillIntensity x] [ambientIntensity x] [multiShadow n] [depthCue true|false]",
+        "lighting [default|full|simple|soft|flat] [intensity x] [fillIntensity x] [ambientIntensity x] [multiShadow n] [shadows true|false] [depthCue true|false]",
         "lighting presets and intensities",
         graphics::lighting,
     ),
@@ -189,6 +234,20 @@ pub static COMMANDS: &[CommandDef] = &[
         "material [default|dull|shiny] [specular x] [exponent x]",
         "surface reflectivity (highlights)",
         graphics::material,
+    ),
+    def(
+        "label",
+        &[],
+        "label [spec] [atoms|residues] [text t] [color c|auto] [size px] | label delete [spec]",
+        "label residues or atoms",
+        label::label,
+    ),
+    def(
+        "~label",
+        &[],
+        "~label [spec] [atoms|residues]",
+        "remove labels",
+        label::unlabel,
     ),
     def("log", &[], "log clear", "manage the log", misc::log),
     def(
@@ -225,23 +284,38 @@ pub(crate) fn require_models(sel: &Selection) -> Result<Vec<ModelId>, CmdError> 
     Ok(ids)
 }
 
-/// "#1-3,5" style compact list for log messages.
+/// "#1-3,5" style compact list for log messages; submodels as "#2.1-20".
 pub(crate) fn id_list(ids: &[ModelId]) -> String {
-    let mut parts = Vec::new();
-    let mut i = 0;
-    while i < ids.len() {
-        let mut j = i;
-        while j + 1 < ids.len() && ids[j + 1].0 == ids[j].0 + 1 {
-            j += 1;
+    // Group by top-level number, then compress consecutive numbers.
+    let ranges = |nums: &[u32]| {
+        let mut parts = Vec::new();
+        let mut i = 0;
+        while i < nums.len() {
+            let mut j = i;
+            while j + 1 < nums.len() && nums[j + 1] == nums[j] + 1 {
+                j += 1;
+            }
+            parts.push(if i == j {
+                nums[i].to_string()
+            } else {
+                format!("{}-{}", nums[i], nums[j])
+            });
+            i = j + 1;
         }
-        parts.push(if i == j {
-            ids[i].0.to_string()
-        } else {
-            format!("{}-{}", ids[i].0, ids[j].0)
-        });
-        i = j + 1;
+        parts.join(",")
+    };
+    let tops: Vec<u32> = ids.iter().filter(|i| i.sub == 0).map(|i| i.top).collect();
+    let mut groups: Vec<String> = Vec::new();
+    if !tops.is_empty() {
+        groups.push(format!("#{}", ranges(&tops)));
     }
-    format!("#{}", parts.join(","))
+    let mut subs: Vec<ModelId> = ids.iter().copied().filter(|i| i.sub != 0).collect();
+    subs.sort();
+    for chunk in subs.chunk_by(|a, b| a.top == b.top) {
+        let nums: Vec<u32> = chunk.iter().map(|i| i.sub).collect();
+        groups.push(format!("#{}.{}", chunk[0].top, ranges(&nums)));
+    }
+    groups.join(" ")
 }
 
 pub(crate) fn plural(n: usize, word: &str) -> String {
@@ -254,8 +328,11 @@ mod tests {
 
     #[test]
     fn id_lists() {
-        let ids: Vec<ModelId> = [1, 2, 3, 5, 7, 8].into_iter().map(ModelId).collect();
+        let ids: Vec<ModelId> = [1, 2, 3, 5, 7, 8].into_iter().map(ModelId::new).collect();
         assert_eq!(id_list(&ids), "#1-3,5,7-8");
+        let mut ids: Vec<ModelId> = (1..=20).map(|i| ModelId::sub(2, i)).collect();
+        ids.push(ModelId::new(1));
+        assert_eq!(id_list(&ids), "#1 #2.1-20");
     }
 
     #[test]

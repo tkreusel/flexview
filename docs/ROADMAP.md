@@ -91,32 +91,47 @@ Validation
       numbers are about 2× higher). Recoloring 100 models: about 2 ms of
       buffer updates.
 
-## M2: structure features needed for the workflow
+## M2: structure features needed for the workflow ✅ done 2026-11-03
 
-- [ ] DSSP secondary structure when the file has none (design models usually
-      lack HELIX/SHEET); run automatically after open, like ChimeraX
-- [ ] matchmaker secondary-structure score mixing (ChimeraX default 30%,
-      helix/strand gap-open 18, other 6); needs DSSP
-- [ ] Multi-model files (NMR, trajectories) as submodels `#1.1`, `#1.2`;
-      hierarchical model IDs in atomspec
-- [ ] `align` command (explicit atom pairs, `cutoffDistance`)
-- [ ] `open` by PDB ID (fetch from RCSB, cache in user dir) and AlphaFold DB
-- [ ] gzip-compressed files (`.pdb.gz`, `.cif.gz`)
-- [ ] hybrid-36 numbering in PDB files
-- [ ] CCD templates for standard residues (bond orders, robust bonding
-      for poor geometry); CONECT records
-- [ ] Hydrogens: `hide H`, element specifiers (`@@element=C` or bare symbols)
-- [ ] `label` (residue/atom labels; needs text rendering in gfx)
-- [ ] Separate strands that touch end to end (per-strand IDs from
-      struct_sheet_range / DSSP), so each gets its own arrow like ChimeraX
-      (9rsa /A:105-113 and 114-119 currently merge into one strand)
+Opening 100 copies of 3fx2 (release, warm file cache): about 160 ms with
+or without HELIX/SHEET records, so DSSP on open costs no measurable time.
+
+- [x] DSSP secondary structure when the file has none (design models usually
+      lack HELIX/SHEET); run automatically after open, like ChimeraX; `dssp`
+      command. 9 Å CA grid, two best acceptors per donor, parallel donors:
+      0.75 ms per 1029-residue design (vs 10.7 ms to build it), 37 ms for
+      100 designs, 126 ms for 103k residues
+- [x] matchmaker secondary-structure score mixing (ChimeraX default 30%,
+      helix/strand gap-open 18, other 6); `ssFraction`, `gapOpenHelix` etc.
+- [x] Multi-model files (NMR, trajectories) as submodels `#1.1`, `#1.2`;
+      hierarchical model IDs in atomspec (`#1.2-5`, `#1,2.3`); grouped,
+      collapsible cards in the model panel
+- [x] `align` command (explicit atom pairs, `cutoffDistance`)
+- [x] `open` by PDB ID (fetch from RCSB, cache in user dir) and AlphaFold DB
+      (`open 1abc`, `pdb:`, `alphafold:`; ureq + rustls)
+- [x] gzip-compressed files (`.pdb.gz`, `.cif.gz`)
+- [x] hybrid-36 numbering in PDB files (residue numbers, atom serials)
+- [x] CCD templates for standard residues (bond orders, robust bonding
+      for poor geometry); CONECT records. Bond detection now uses a sorted
+      grid and runs in parallel
+- [x] Hydrogens: `hide H`, element specifiers (bare symbols, case-sensitive)
+      and attribute tests (`@@element=C`, `@@bfactor>50`, `::number<10`,
+      `::ss_type=1`)
+- [x] `label` (residue/atom labels): text rasterized with ab_glyph into an
+      atlas, screen-facing quads on top with a halo; in saved images too
+- [x] Separate strands that touch end to end (per-element `ss_id` from
+      HELIX/SHEET records or DSSP), so each gets its own arrow like ChimeraX
 
 Renderer follow-ups (from M1)
-- [ ] Cast shadows (`lighting full`, `lighting shadows true`)
-- [ ] Screen-space ribbon LOD (rebuild per model when its on-screen size
-      changes a lot); today LOD depends only on the total residue count
-- [ ] Integrated GPUs: optional MSAA off / render scale for 4K screens
-- [ ] `turn` options (`frames`, `models`, `center`), `move`, `roll`
+- [x] Cast shadows (`lighting full`, `lighting shadows true`): key-light
+      shadow map, orthographic depth pass with impostors ray-cast along
+      parallel rays, 3×3 PCF
+- [x] Screen-space ribbon LOD (per model from pixels per residue, with
+      hysteresis; budget over the models in view); `graphics quality
+      ribbonDivisions`
+- [x] Integrated GPUs: `graphics quality antialias 1` / `renderScale`
+- [x] `turn` options (`frames`, `models`, `center`), `move`, `roll`,
+      `stop`, `wait`
 
 ## M2b: SVG vector export (built in parallel with M2)
 
