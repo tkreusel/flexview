@@ -28,7 +28,7 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     for p in &structures {
         if Format::from_path(p).is_none() {
             return Err(CmdError::Failed(format!(
-                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif .cxc)",
+                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, also .gz, and .cxc)",
                 p.display()
             )));
         }

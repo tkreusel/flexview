@@ -41,6 +41,17 @@ camera or model positions directly; everything else is a command.
    and do not bump it.
 6. Model IDs are the lowest free integer ≥ 1 (ChimeraX behavior).
 
+## Bonds (`core/src/connectivity.rs`, `templates.rs`)
+
+`Structure::bonds` (sorted pairs) and `bond_order` (1/2) are computed in
+`StructureBuilder::finish`: standard residues (amino acids incl. common
+protonation variants, MSE, RNA/DNA nucleotides) bond by atom name from
+built-in CCD templates (Kekulé orders), independent of geometry; hydrogens
+attach to the nearest heavy atom of their residue; everything else
+(inter-residue links, ligands, unknown names) by covalent radii + 0.4 Å;
+PDB CONECT bonds are added. The distance pass uses the shared uniform grid
+(`core/src/grid.rs`, counting sort, no hashing) in parallel.
+
 ## Secondary structure (`core/src/dssp.rs`)
 
 `Residues::ss` (helix/strand/coil) and `Residues::ss_id` (element id, 0 for

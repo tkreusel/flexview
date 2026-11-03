@@ -12,6 +12,7 @@
 use glam::Vec3;
 use rayon::prelude::*;
 
+use crate::grid::Grid;
 use crate::residue::{ResidueKind, SecStruct};
 use crate::structure::Structure;
 
@@ -78,7 +79,7 @@ pub fn compute(st: &Structure, params: &DsspParams) -> DsspResult {
         return result;
     }
     let cas: Vec<Vec3> = bb.iter().map(|b| b.ca).collect();
-    let grid = Grid::new(&cas);
+    let grid = Grid::new(&cas, MAX_CA_DISTANCE);
     let acc = hbonds(&bb, &grid, params.energy_cutoff);
     // hb(i, j): C=O of i accepts from N-H of j.
     let hb = |i: usize, j: usize| -> bool { acc[j].iter().any(|&(a, _)| a as usize == i) };
@@ -245,98 +246,6 @@ fn energy(don: &Backbone, acc: &Backbone) -> f32 {
     }
     let e = 0.084 * 332.0 * (1.0 / r_on + 1.0 / r_ch - 1.0 / r_oh - 1.0 / r_cn);
     e.max(-9.9)
-}
-
-/// Uniform grid over CA positions for neighbor queries within 9 Å.
-struct Grid {
-    origin: Vec3,
-    cell: f32,
-    dims: [usize; 3],
-    /// Residues sorted by cell; `start[c]..start[c + 1]` are in cell `c`.
-    start: Vec<u32>,
-    items: Vec<u32>,
-}
-
-impl Grid {
-    fn new(points: &[Vec3]) -> Grid {
-        let mut lo = Vec3::splat(f32::INFINITY);
-        let mut hi = Vec3::splat(f32::NEG_INFINITY);
-        for p in points {
-            lo = lo.min(*p);
-            hi = hi.max(*p);
-        }
-        // Cells of at least 9 Å, and no more cells than 4 per residue.
-        let mut cell = MAX_CA_DISTANCE;
-        let dims = loop {
-            let d = ((hi - lo) / cell).floor() + Vec3::ONE;
-            let dims = [d.x as usize, d.y as usize, d.z as usize];
-            if dims[0] * dims[1] * dims[2] <= 4 * points.len().max(1) {
-                break dims;
-            }
-            cell *= 1.5;
-        };
-        let index = |p: Vec3| {
-            let c = ((p - lo) / cell).floor();
-            let c = [
-                (c.x as usize).min(dims[0] - 1),
-                (c.y as usize).min(dims[1] - 1),
-                (c.z as usize).min(dims[2] - 1),
-            ];
-            (c[2] * dims[1] + c[1]) * dims[0] + c[0]
-        };
-        let ncells = dims[0] * dims[1] * dims[2];
-        let mut start = vec![0u32; ncells + 1];
-        let cells: Vec<usize> = points.iter().map(|p| index(*p)).collect();
-        for &c in &cells {
-            start[c + 1] += 1;
-        }
-        for c in 0..ncells {
-            start[c + 1] += start[c];
-        }
-        let mut fill = start.clone();
-        let mut items = vec![0u32; points.len()];
-        for (i, &c) in cells.iter().enumerate() {
-            items[fill[c] as usize] = i as u32;
-            fill[c] += 1;
-        }
-        Grid {
-            origin: lo,
-            cell,
-            dims,
-            start,
-            items,
-        }
-    }
-
-    /// Calls `f(j)` for every point in the 27 cells around `p` (a superset
-    /// of the points within 9 Å).
-    fn for_near(&self, p: Vec3, mut f: impl FnMut(usize)) {
-        let c = ((p - self.origin) / self.cell).floor();
-        let c = [c.x as isize, c.y as isize, c.z as isize];
-        for dz in -1..=1 {
-            let z = c[2] + dz;
-            if z < 0 || z >= self.dims[2] as isize {
-                continue;
-            }
-            for dy in -1..=1 {
-                let y = c[1] + dy;
-                if y < 0 || y >= self.dims[1] as isize {
-                    continue;
-                }
-                for dx in -1..=1 {
-                    let x = c[0] + dx;
-                    if x < 0 || x >= self.dims[0] as isize {
-                        continue;
-                    }
-                    let cell = (z as usize * self.dims[1] + y as usize) * self.dims[0] + x as usize;
-                    for &j in &self.items[self.start[cell] as usize..self.start[cell + 1] as usize]
-                    {
-                        f(j as usize);
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// For each donor residue, its two lowest-energy acceptors below `cutoff`.

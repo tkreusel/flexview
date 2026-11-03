@@ -11,6 +11,7 @@ publish.workspace = true
 flexview-core.workspace = true
 glam.workspace = true
 rayon.workspace = true
+flate2 = "1"
 thiserror.workspace = true
 
 [lints]

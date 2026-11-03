@@ -22,7 +22,9 @@ tests (`::name`, `@@bfactor>50`), zones (`@<5`), `#1:10` residue insertion codes
 
 ## Files
 
-- `open path|glob ...`: opens `.pdb .ent .cif .mmcif`, runs `.cxc` scripts.
+- `open path|glob ...`: opens `.pdb .ent .cif .mmcif` (also gzipped, `.gz`),
+  runs `.cxc` scripts. PDB hybrid-36 residue numbers and atom serials and
+  CONECT bonds are read.
   Several files are parsed in parallel. Globs are relative to the working
   directory. **Δ** Glob matches are sorted naturally (`d_2` before `d_10`).
   The view is fitted when the first models are opened. With more than 10

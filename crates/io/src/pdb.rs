@@ -1,9 +1,11 @@
 //! PDB format reader (fixed columns).
 //!
-//! Reads ATOM/HETATM, HELIX, SHEET, MODEL/ENDMDL. Only the first MODEL is
-//! read. For alternate locations the first alt-loc character seen is kept.
-//! Not handled yet: hybrid-36 numbering (>9999 residues / >99999 atoms),
-//! CONECT records (bonds come from distances).
+//! Reads ATOM/HETATM, HELIX, SHEET, CONECT, MODEL/ENDMDL. Only the first
+//! MODEL is read. For alternate locations the first alt-loc character seen
+//! is kept. Residue numbers and atom serials may use hybrid-36 (used by
+//! large structures beyond 9999 residues / 99999 atoms).
+
+use std::collections::HashMap;
 
 use flexview_core::glam::Vec3;
 use flexview_core::{AtomRecord, Element, SecStruct, StructureBuilder};
@@ -24,6 +26,9 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
     let mut warnings = Vec::new();
     let mut alt_keep: Option<u8> = None;
     let mut models_seen = 0;
+    // Atom serial → atom index, for CONECT.
+    let mut serials: HashMap<i32, u32> = HashMap::new();
+    let mut conect: Vec<(i32, i32)> = Vec::new();
 
     for (lineno, line) in text.lines().enumerate() {
         let record = col(line, 0, 6);
@@ -64,14 +69,13 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
                 let raw_name = col(line, 12, 16);
                 let atom_name = raw_name.trim();
                 let element = element_of(col(line, 76, 78), raw_name);
-                let residue_number: i32 =
-                    col(line, 22, 26)
-                        .trim()
-                        .parse()
-                        .map_err(|_| IoError::Parse {
-                            line: lineno + 1,
-                            msg: format!("bad residue number \"{}\"", col(line, 22, 26).trim()),
-                        })?;
+                let residue_number = hybrid36(col(line, 22, 26)).ok_or_else(|| IoError::Parse {
+                    line: lineno + 1,
+                    msg: format!("bad residue number \"{}\"", col(line, 22, 26).trim()),
+                })?;
+                if let Some(serial) = hybrid36(col(line, 6, 11)) {
+                    serials.insert(serial, b.atom_count() as u32);
+                }
                 b.add_atom(AtomRecord {
                     chain_id: col(line, 21, 22).trim(),
                     residue_name: col(line, 17, 20).trim(),
@@ -84,6 +88,15 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
                     occupancy,
                     hetero: record == "HETATM",
                 });
+            }
+            "CONECT" => {
+                if let Some(from) = hybrid36(col(line, 6, 11)) {
+                    for start in [11, 16, 21, 26] {
+                        if let Some(to) = hybrid36(col(line, start, start + 5)) {
+                            conect.push((from, to));
+                        }
+                    }
+                }
             }
             "HELIX " => {
                 if let (Ok(a), Ok(e)) = (
@@ -107,11 +120,55 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
     if b.atom_count() == 0 {
         return Err(IoError::NoAtoms);
     }
+    for (from, to) in conect {
+        if let (Some(&a), Some(&c)) = (serials.get(&from), serials.get(&to)) {
+            b.add_bond(a, c);
+        }
+    }
     warnings.dedup();
     Ok(Parsed {
         structure: b.finish(),
         warnings,
     })
+}
+
+/// Decimal or hybrid-36 number in a fixed-width field: after the decimal
+/// range, `A000`… counts on in base 36 with upper-case letters, then
+/// `a000`… with lower-case (PDB convention for > 9999 residues and
+/// > 99999 atoms). `None` for blank or malformed fields.
+pub fn hybrid36(field: &str) -> Option<i32> {
+    let s = field.trim();
+    let first = *s.as_bytes().first()?;
+    if first == b'-' || first.is_ascii_digit() {
+        return s.parse().ok();
+    }
+    let width = field.len() as u32;
+    let digit = |c: u8, upper: bool| -> Option<i64> {
+        match c {
+            b'0'..=b'9' => Some((c - b'0') as i64),
+            b'A'..=b'Z' if upper => Some((c - b'A') as i64 + 10),
+            b'a'..=b'z' if !upper => Some((c - b'a') as i64 + 10),
+            _ => None,
+        }
+    };
+    // Hybrid-36 fields use the full width (no padding).
+    if s.len() as u32 != width {
+        return None;
+    }
+    let upper = first.is_ascii_uppercase();
+    if !upper && !first.is_ascii_lowercase() {
+        return None;
+    }
+    let mut v: i64 = 0;
+    for &c in s.as_bytes() {
+        v = v * 36 + digit(c, upper)?;
+    }
+    let p36 = 36i64.pow(width - 1);
+    let mut n = v - 10 * p36 + 10i64.pow(width);
+    if !upper {
+        n += 26 * p36;
+    }
+    i32::try_from(n).ok()
 }
 
 /// Element from columns 77-78, falling back to the atom name: in PDB files
@@ -158,6 +215,37 @@ mod tests {
         assert_eq!(element_of("", "HG21"), Element::H);
         assert_eq!(element_of("FE", "FE  "), Element(26));
         assert_eq!(element_of(" N", " N  "), Element::N);
+    }
+
+    #[test]
+    fn hybrid36_numbers() {
+        assert_eq!(hybrid36("   1"), Some(1));
+        assert_eq!(hybrid36("9999"), Some(9999));
+        assert_eq!(hybrid36("  -5"), Some(-5));
+        assert_eq!(hybrid36("A000"), Some(10000));
+        assert_eq!(hybrid36("A001"), Some(10001));
+        assert_eq!(hybrid36("ZZZZ"), Some(10000 + 26 * 36i32.pow(3) - 1));
+        assert_eq!(hybrid36("a000"), Some(10000 + 26 * 36i32.pow(3)));
+        assert_eq!(hybrid36("A0000"), Some(100000));
+        assert_eq!(hybrid36("99999"), Some(99999));
+        assert_eq!(hybrid36("    "), None);
+        assert_eq!(hybrid36("  A0"), None); // hybrid-36 is never padded
+        assert_eq!(hybrid36("A!00"), None);
+    }
+
+    #[test]
+    fn conect_and_hybrid36_residues() {
+        // Two far-apart atoms bonded only by CONECT; residue A001 = 10001.
+        let text = "\
+HETATM    1  C1  LIG A9999       0.000   0.000   0.000  1.00  0.00           C
+HETATM    2  C2  LIG AA001       5.000   0.000   0.000  1.00  0.00           C
+CONECT    1    2
+END
+";
+        let s = parse(text, "t").unwrap().structure;
+        assert_eq!(s.residues.number, vec![9999, 10001]);
+        assert_eq!(s.bonds, vec![[0, 1]]);
+        assert_eq!(s.bond_order, vec![1]);
     }
 
     #[test]

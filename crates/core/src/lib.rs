@@ -9,11 +9,13 @@ pub mod color;
 pub mod connectivity;
 pub mod dssp;
 pub mod element;
+mod grid;
 pub mod name;
 pub mod residue;
 pub mod scene;
 pub mod selection;
 pub mod structure;
+pub mod templates;
 
 pub use camera::Camera;
 pub use color::{Palette, Rgba};

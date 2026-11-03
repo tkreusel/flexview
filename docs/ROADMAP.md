@@ -104,10 +104,11 @@ Validation
       hierarchical model IDs in atomspec
 - [ ] `align` command (explicit atom pairs, `cutoffDistance`)
 - [ ] `open` by PDB ID (fetch from RCSB, cache in user dir) and AlphaFold DB
-- [ ] gzip-compressed files (`.pdb.gz`, `.cif.gz`)
-- [ ] hybrid-36 numbering in PDB files
-- [ ] CCD templates for standard residues (bond orders, robust bonding
-      for poor geometry); CONECT records
+- [x] gzip-compressed files (`.pdb.gz`, `.cif.gz`)
+- [x] hybrid-36 numbering in PDB files (residue numbers, atom serials)
+- [x] CCD templates for standard residues (bond orders, robust bonding
+      for poor geometry); CONECT records. Bond detection now uses a sorted
+      grid and runs in parallel
 - [ ] Hydrogens: `hide H`, element specifiers (`@@element=C` or bare symbols)
 - [ ] `label` (residue/atom labels; needs text rendering in gfx)
 - [x] Separate strands that touch end to end (per-element `ss_id` from

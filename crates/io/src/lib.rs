@@ -17,7 +17,9 @@ use thiserror::Error;
 pub enum IoError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error("unrecognized file format for \"{0}\" (expected .pdb, .ent, .cif or .mmcif)")]
+    #[error(
+        "unrecognized file format for \"{0}\" (expected .pdb, .ent, .cif or .mmcif, optionally .gz)"
+    )]
     UnknownFormat(String),
     #[error("line {line}: {msg}")]
     Parse { line: usize, msg: String },
@@ -39,7 +41,13 @@ pub enum Format {
 }
 
 impl Format {
+    /// Format from the file name; a trailing `.gz` is looked through.
     pub fn from_path(path: &Path) -> Option<Format> {
+        let path = if is_gzip(path) {
+            Path::new(path.file_stem()?)
+        } else {
+            path
+        };
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
             "pdb" | "ent" | "pdb1" => Some(Format::Pdb),
@@ -56,11 +64,30 @@ pub fn parse(text: &str, format: Format, name: &str) -> Result<Parsed, IoError> 
     }
 }
 
-/// Read one file; the structure is named after the file name.
+pub fn is_gzip(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
+}
+
+/// File contents as text, decompressing `.gz` files.
+pub fn read_text(path: &Path) -> Result<String, IoError> {
+    if is_gzip(path) {
+        use std::io::Read;
+        let file = std::fs::File::open(path)?;
+        let mut text = String::new();
+        flate2::read::MultiGzDecoder::new(std::io::BufReader::new(file))
+            .read_to_string(&mut text)?;
+        Ok(text)
+    } else {
+        Ok(std::fs::read_to_string(path)?)
+    }
+}
+
+/// Read one file (`.gz` allowed); the structure is named after the file name.
 pub fn read_path(path: &Path) -> Result<Parsed, IoError> {
     let format = Format::from_path(path)
         .ok_or_else(|| IoError::UnknownFormat(path.display().to_string()))?;
-    let text = std::fs::read_to_string(path)?;
+    let text = read_text(path)?;
     let name = path
         .file_name()
         .map_or_else(|| "unnamed".into(), |n| n.to_string_lossy());

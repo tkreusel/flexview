@@ -105,7 +105,7 @@ impl FlexviewApp {
 
     fn open_dialog(&mut self) {
         if let Some(paths) = rfd::FileDialog::new()
-            .add_filter("Structures", &["pdb", "ent", "cif", "mmcif", "cxc"])
+            .add_filter("Structures", &["pdb", "ent", "cif", "mmcif", "gz", "cxc"])
             .pick_files()
         {
             self.execute(&Self::quoted_open(&paths));

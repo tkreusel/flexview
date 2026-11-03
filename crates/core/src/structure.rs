@@ -146,8 +146,11 @@ pub struct Structure {
     pub atoms: Atoms,
     pub residues: Residues,
     pub chains: Chains,
-    /// Atom index pairs, `a < b`.
+    /// Atom index pairs, `a < b`, sorted.
     pub bonds: Vec<[u32; 2]>,
+    /// Per bond: 1 single, 2 double (from residue templates; distance and
+    /// CONECT bonds are single).
+    pub bond_order: Vec<u8>,
     pub display: Display,
     /// True if the file provided secondary structure (HELIX/SHEET records or
     /// struct_conf/struct_sheet_range). Otherwise it must be computed (DSSP).
@@ -302,6 +305,7 @@ pub struct AtomRecord<'a> {
 pub struct StructureBuilder {
     s: Structure,
     ss_ranges: Vec<(SecStruct, Name, i32, i32)>,
+    explicit_bonds: Vec<[u32; 2]>,
 }
 
 impl StructureBuilder {
@@ -312,7 +316,14 @@ impl StructureBuilder {
                 ..Default::default()
             },
             ss_ranges: Vec::new(),
+            explicit_bonds: Vec::new(),
         }
+    }
+
+    /// A bond given by the file (PDB CONECT), by atom index in order of
+    /// [`StructureBuilder::add_atom`] calls.
+    pub fn add_bond(&mut self, a: u32, b: u32) {
+        self.explicit_bonds.push([a, b]);
     }
 
     pub fn atom_count(&self) -> usize {
@@ -402,7 +413,7 @@ impl StructureBuilder {
             crate::dssp::assign(s, &crate::dssp::DsspParams::default());
         }
 
-        s.bonds = compute_bonds(&s.atoms);
+        (s.bonds, s.bond_order) = compute_bonds(s, &self.explicit_bonds);
         s.apply_default_display(crate::color::model_color(0));
         self.s
     }

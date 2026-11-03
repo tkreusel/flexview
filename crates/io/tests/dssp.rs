@@ -128,6 +128,9 @@ fn is_fast_on_large_structures() {
     let t = Instant::now();
     let r = compute(&st, &DsspParams::default());
     let dssp = t.elapsed();
+    let t = Instant::now();
+    let _ = flexview_core::connectivity::compute_bonds(&st, &[]);
+    eprintln!("bonds alone: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     eprintln!(
         "{} residues: finish {:.0} ms, DSSP {:.0} ms, {} helices, {} strands",
         st.residues.len(),
