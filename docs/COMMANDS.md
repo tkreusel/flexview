@@ -155,6 +155,13 @@ structures with several polymer chains are colored by chain.
   the key light. **Δ** `default` is nearly matte (specular 0.06, exponent
   20; ChimeraX 0.3 and 30); `dull` 0, `shiny` 1.
 
+- `graphics quality [antialias 1|4] [renderScale 0.25–1] [ribbonDivisions n|auto]`:
+  speed/quality. `antialias 1` turns off 4× MSAA; `renderScale 0.5`
+  renders at half resolution and upscales (4K screens on integrated GPUs);
+  `ribbonDivisions n` fixes the spline segments per residue (ChimeraX
+  `graphics quality ribbonDivisions`), `auto` (default) adapts each
+  model's detail to its size on screen. Without options, logs the settings.
+
 ## Mouse
 
 Left-drag rotates (each model about its own center after `tile`), right- or

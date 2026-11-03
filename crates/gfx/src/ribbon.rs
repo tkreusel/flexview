@@ -65,6 +65,41 @@ pub struct Lod {
 }
 
 impl Lod {
+    /// Detail for a model whose residues span `px_per_residue` pixels on
+    /// screen: a spline segment every ~3 pixels, round sections with more
+    /// sides when the 2 Å wide helix ribbon is large on screen.
+    pub fn for_screen(px_per_residue: f32) -> Lod {
+        let ribbon_px = px_per_residue * 2.0 / 3.8;
+        Lod {
+            divisions: (px_per_residue / 3.0).round().clamp(2.0, 12.0) as u32,
+            sides: if ribbon_px >= 16.0 {
+                12
+            } else if ribbon_px >= 6.0 {
+                8
+            } else {
+                6
+            },
+        }
+    }
+
+    /// The lower detail of the two in each respect.
+    pub fn min(self, other: Lod) -> Lod {
+        Lod {
+            divisions: self.divisions.min(other.divisions),
+            sides: self.sides.min(other.sides),
+        }
+    }
+
+    /// Different enough from `current` to be worth rebuilding the mesh
+    /// (hysteresis, so zooming a little does not rebuild).
+    pub fn differs_from(self, current: Lod) -> bool {
+        let (a, b) = (self.divisions as f32, current.divisions as f32);
+        let divisions = a > b * 1.4 || a < b / 1.4;
+        // Sides 6 / 8 / 12: one step alone is not worth a rebuild.
+        let sides = self.sides.abs_diff(current.sides) > 4;
+        divisions || sides
+    }
+
     /// About 300k spline segments in total: 12 per residue up to 25k
     /// residues, 2 per residue (and hexagonal tubes) at 100 tiled designs
     /// of 1000 residues, where a residue covers only a pixel or two.
@@ -856,6 +891,16 @@ mod tests {
             .structure;
         let mesh = build(&st, Lod::for_total_residues(st.residues.len()));
         check(&mesh);
+    }
+
+    #[test]
+    fn screen_lod() {
+        let tiny = Lod::for_screen(1.0);
+        let big = Lod::for_screen(80.0);
+        assert_eq!((tiny.divisions, tiny.sides), (2, 6));
+        assert_eq!((big.divisions, big.sides), (12, 12));
+        assert!(!Lod::for_screen(30.0).differs_from(Lod::for_screen(33.0)));
+        assert!(big.differs_from(tiny));
     }
 
     #[test]

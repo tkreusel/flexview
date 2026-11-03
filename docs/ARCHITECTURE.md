@@ -107,8 +107,11 @@ energy cutoff −0.5, minimum helix/strand length 3, α and 3₁₀ → helix.
   interiors and, mirrored, from strand ends),
   strands smoothed, ChimeraX cross-section sizes. Every residue owns its
   rings, so each vertex has exactly one residue (sharp color boundaries,
-  per-residue picking). LOD (`Lod::for_total_residues`) targets about 300k
-  spline segments for the whole scene.
+  per-residue picking). Detail per model (`Renderer::target_lods`): one
+  segment per ~3 px of residue length on screen (`Lod::for_screen`),
+  capped by a 300k-segment budget over the models in view; a mesh is
+  rebuilt only when the target differs by more than 1.4× (hysteresis).
+  Models out of view keep their mesh.
 - **Picking.** On demand only: when the pointer rests over the view and
   something changed, the scene is drawn once more with `fs_pick` entry
   points into a 1×1 `Rgba16Uint` target, using the projection zoomed onto

@@ -542,6 +542,25 @@ fn graphics_settings() {
     assert!(run(&mut s, "lighting fillIntensity -1").is_err());
     assert!(run(&mut s, "lighting bogus").is_err());
 
+    run(
+        &mut s,
+        "graphics quality antialias 1 renderScale 0.5 ribbonDivisions 6",
+    )
+    .unwrap();
+    let q = s.scene.graphics.quality;
+    assert_eq!(
+        (q.antialias, q.render_scale, q.ribbon_divisions),
+        (1, 0.5, Some(6))
+    );
+    run(
+        &mut s,
+        "graphics quality ribbonDivisions auto; graphics quality",
+    )
+    .unwrap();
+    assert!(s.log.text().contains("ribbon divisions auto"));
+    assert!(run(&mut s, "graphics quality antialias 2").is_err());
+    assert!(run(&mut s, "graphics quality renderScale 3").is_err());
+
     run(&mut s, "material shiny").unwrap();
     assert_eq!(s.scene.graphics.material.specular, 1.0);
     run(&mut s, "material dull exponent 10; material").unwrap();

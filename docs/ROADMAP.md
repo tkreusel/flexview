@@ -121,9 +121,10 @@ Validation
 
 Renderer follow-ups (from M1)
 - [ ] Cast shadows (`lighting full`, `lighting shadows true`)
-- [ ] Screen-space ribbon LOD (rebuild per model when its on-screen size
-      changes a lot); today LOD depends only on the total residue count
-- [ ] Integrated GPUs: optional MSAA off / render scale for 4K screens
+- [x] Screen-space ribbon LOD (per model from pixels per residue, with
+      hysteresis; budget over the models in view); `graphics quality
+      ribbonDivisions`
+- [x] Integrated GPUs: `graphics quality antialias 1` / `renderScale`
 - [x] `turn` options (`frames`, `models`, `center`), `move`, `roll`,
       `stop`, `wait`
 

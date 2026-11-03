@@ -24,7 +24,7 @@ use crate::labels::{ATLAS_SIZE, LabelInstance, TextAtlas};
 use crate::ribbon::{self, Lod, RibbonMesh};
 use crate::{GfxError, Hit, HitKind};
 
-/// MSAA sample count of the interactive view.
+/// MSAA sample count of offscreen images without supersampling.
 const VIEW_SAMPLES: u32 = 4;
 /// How much ambient occlusion darkens (0..1) and over what distance (Å).
 const AO_STRENGTH: f32 = 0.75;
@@ -299,9 +299,18 @@ impl Renderer {
         pick: Option<[u32; 2]>,
     ) -> &wgpu::TextureView {
         let size = [size[0].max(1), size[1].max(1)];
-        if self.view.as_ref().is_none_or(|t| t.size != size) {
-            self.pipelines(VIEW_SAMPLES);
-            let target = Target::new(&self.device, &self.pipelines[&VIEW_SAMPLES], size);
+        let samples = if scene.graphics.quality.antialias > 1 {
+            4
+        } else {
+            1
+        };
+        if self
+            .view
+            .as_ref()
+            .is_none_or(|t| t.size != size || t.samples != samples)
+        {
+            self.pipelines(samples);
+            let target = Target::new(&self.device, &self.pipelines[&samples], size);
             self.view = Some(target);
             self.view_generation += 1;
         }
@@ -498,27 +507,91 @@ impl Renderer {
     }
 
     /// Bring GPU buffers up to date with the scene (shown models only).
-    fn sync(&mut self, scene: &Scene) {
+    /// Ribbon detail per shown model: from its size on screen, limited by a
+    /// segment budget over the models in view, or fixed by
+    /// `graphics quality ribbonDivisions`. `None` for models out of view.
+    fn target_lods(scene: &Scene, size: [u32; 2]) -> Vec<(ModelId, Option<Lod>)> {
+        let mut cam = scene.camera;
+        cam.aspect = size[0] as f32 / size[1].max(1) as f32;
+        let view = cam.view_matrix();
+        let tan = (cam.fov_y * 0.5).tan();
+        let mut out = Vec::new();
+        let mut visible_residues = 0;
+        let mut px_per_residue = Vec::new();
+        for m in scene.models().iter().filter(|m| m.shown) {
+            let Some(b) = m.bounds() else {
+                out.push((m.id, None));
+                px_per_residue.push(0.0);
+                continue;
+            };
+            let c = view.transform_point3(b.center);
+            let depth = -c.z;
+            // Beyond the edges of the view (with the sphere's margin)?
+            let half_h = depth.max(1e-3) * tan;
+            let half_w = half_h * cam.aspect;
+            let visible = depth + b.radius > 0.0
+                && c.x.abs() <= half_w + b.radius
+                && c.y.abs() <= half_h + b.radius;
+            let pixel = 2.0 * depth.max(b.radius * 0.5).max(1.0) * tan / size[1].max(1) as f32;
+            px_per_residue.push(3.8 / pixel);
+            if visible {
+                visible_residues += m.structure.residues.len();
+                out.push((m.id, Some(Lod::for_total_residues(0))));
+            } else {
+                out.push((m.id, None));
+            }
+        }
+        let budget = Lod::for_total_residues(visible_residues);
+        let fixed = scene.graphics.quality.ribbon_divisions;
+        for ((_, lod), px) in out.iter_mut().zip(px_per_residue) {
+            if let Some(l) = lod {
+                *l = match fixed {
+                    Some(d) => Lod {
+                        divisions: d.clamp(1, 20),
+                        sides: 12,
+                    },
+                    None => Lod::for_screen(px).min(budget),
+                };
+            }
+        }
+        out
+    }
+
+    fn sync(&mut self, scene: &Scene, size: [u32; 2]) {
         let start = Instant::now();
         self.models.retain(|id, _| scene.get(*id).is_some());
         let sel_rev = scene.selection.revision();
+        let targets = Self::target_lods(scene, size);
         let total: usize = scene
             .models()
             .iter()
             .filter(|m| m.shown)
             .map(|m| m.structure.residues.len())
             .sum();
-        let lod = Lod::for_total_residues(total);
-        let jobs: Vec<(&Model, Option<(u64, Lod)>)> = scene
+        // Models never built and out of view start at the overall budget.
+        let fallback = Lod::for_total_residues(total);
+        let jobs: Vec<(&Model, Option<(u64, Lod)>, Lod)> = scene
             .models()
             .iter()
             .filter(|m| m.shown)
-            .filter_map(|m| match self.models.get(&m.id) {
-                None => Some((m, None)),
-                Some(g) if g.revision != m.revision || g.selection_rev != sel_rev => {
-                    Some((m, Some((g.ribbon_key, g.lod))))
+            .zip(targets.iter().map(|t| t.1))
+            .filter_map(|(m, target)| match self.models.get(&m.id) {
+                None => Some((m, None, target.unwrap_or(fallback))),
+                Some(g) => {
+                    let lod = target.unwrap_or(g.lod);
+                    let changed = g.revision != m.revision || g.selection_rev != sel_rev;
+                    if changed || lod.differs_from(g.lod) {
+                        // A new LOD forces the mesh rebuild (key 0 never matches).
+                        let key = if lod.differs_from(g.lod) {
+                            0
+                        } else {
+                            g.ribbon_key
+                        };
+                        Some((m, Some((key, g.lod)), lod))
+                    } else {
+                        None
+                    }
                 }
-                Some(_) => None,
             })
             .collect();
         if jobs.is_empty() {
@@ -527,7 +600,7 @@ impl Renderer {
         }
         let built: Vec<Built> = jobs
             .par_iter()
-            .map(|(m, prev)| build_model(m, scene.selection.mask(m.id), *prev, lod))
+            .map(|(m, prev, lod)| build_model(m, scene.selection.mask(m.id), *prev, *lod))
             .collect();
         for b in built {
             self.upload(b, sel_rev);
@@ -906,7 +979,7 @@ impl Renderer {
         scene: &Scene,
         scale: f32,
     ) -> FrameUniform {
-        self.sync(scene);
+        self.sync(scene, target.size);
         let labels = self.prepare_labels(scene, scale);
         let start = Instant::now();
         let setup = self.setup_frame(scene, target.size);

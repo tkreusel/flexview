@@ -217,8 +217,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "graphics",
         &[],
-        "graphics silhouettes [true|false] [width w] [color c] [depthJump f]",
-        "outline edges where depth jumps",
+        "graphics silhouettes [true|false] [width w] [color c] [depthJump f] | graphics quality [antialias 1|4] [renderScale f] [ribbonDivisions n|auto]",
+        "silhouette edges; speed/quality settings",
         graphics::graphics,
     ),
     def(

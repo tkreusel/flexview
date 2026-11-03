@@ -88,6 +88,29 @@ pub struct Graphics {
     pub silhouette_depth_jump: f32,
     pub lighting: Lighting,
     pub material: Material,
+    pub quality: Quality,
+}
+
+/// Speed/quality trade-offs (`graphics quality`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quality {
+    /// MSAA samples of the interactive view: 4, or 1 for slow GPUs.
+    pub antialias: u32,
+    /// Render the view at this fraction of the window resolution (≤ 1,
+    /// upscaled for display), for 4K screens on integrated GPUs.
+    pub render_scale: f32,
+    /// Fixed ribbon segments per residue; `None` adapts to on-screen size.
+    pub ribbon_divisions: Option<u32>,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Quality {
+            antialias: 4,
+            render_scale: 1.0,
+            ribbon_divisions: None,
+        }
+    }
 }
 
 impl Default for Graphics {
@@ -102,6 +125,7 @@ impl Default for Graphics {
             silhouette_depth_jump: 0.03,
             lighting: Lighting::preset(LightingPreset::Default),
             material: Material::preset(MaterialPreset::Default),
+            quality: Quality::default(),
         }
     }
 }

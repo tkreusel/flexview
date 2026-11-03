@@ -57,7 +57,9 @@ impl Viewport {
     ) -> Vec<String> {
         let mut commands = Vec::new();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let ppp = ui.ctx().pixels_per_point();
+        // Pixels rendered per point: UI scale times `graphics quality
+        // renderScale` (lower on slow GPUs; the texture is upscaled).
+        let ppp = ui.ctx().pixels_per_point() * scene.graphics.quality.render_scale;
         let size_px = [
             ((rect.width() * ppp).round() as u32).max(1),
             ((rect.height() * ppp).round() as u32).max(1),
@@ -119,7 +121,7 @@ impl Viewport {
                     egui_renderer.update_egui_texture_from_wgpu_texture(
                         &rs.device,
                         view,
-                        wgpu::FilterMode::Nearest,
+                        wgpu::FilterMode::Linear,
                         id,
                     );
                     self.texture = Some((id, generation));
@@ -128,7 +130,7 @@ impl Viewport {
                     let id = egui_renderer.register_native_texture(
                         &rs.device,
                         view,
-                        wgpu::FilterMode::Nearest,
+                        wgpu::FilterMode::Linear,
                     );
                     self.texture = Some((id, generation));
                 }
