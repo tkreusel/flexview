@@ -85,7 +85,7 @@ helices too flat, and pointed to ChimeraX's nicer presets and Mol* as the
 target. Both get their look from matte materials and ambient occlusion
 (Mol*: roughness 1, SSAO on by default; ChimeraX: `lighting soft/full`
 multishadow). flexview now defaults to specular 0.06, a softer key light,
-screen-space AO, and cartoon sizes helix 2.0 × 0.8 (ChimeraX 2.0 × 0.4),
+screen-space AO, and cartoon sizes helix 2.0 × 0.8 (ChimeraX 2.0 × 0.4; reverted below),
 strand thickness 0.5, coil radius 0.25. `lighting simple` + `material
 default specular 0.3 exponent 30` restore ChimeraX's default. AO uses a
 separate half-resolution linear-depth pass because sampling the MSAA
@@ -99,3 +99,10 @@ rounded triangle (midway between CAs it sits 1.7 Å from the axis instead of
 rotates the radial vector about a local axis between consecutive CAs
 (cylindrical interpolation), so helices are round from every direction.
 Short helices (< 4 residues) keep the spline.
+
+## 2026-11-03: Thin helices again (ChimeraX thickness)
+
+With the round, axis-following helix path in place, the 0.8 Å thick
+helices looked "sausagey". The user prefers thin ribbon helices as in
+ChimeraX, PyMOL and Mol*, so helices are back to 2.0 × 0.4 Å. The earlier
+"too flat" impression came from the polygonal path, not the thickness.

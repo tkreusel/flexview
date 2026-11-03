@@ -5,12 +5,13 @@
 //! from the carbonyl C=O direction, which lies in the sheet plane for
 //! strands and along the axis for helices, so strands come out flat and
 //! helices as the familiar twisted ribbon. Cross-section sizes (half sizes
-//! in Å) are ChimeraX's widths with thicker helices, strands and coils, for
-//! a rounder, less paper-like look (ChimeraX: 1.0 × 0.2, coil 0.2, arrow 2.0):
+//! in Å) follow ChimeraX for helices; strands and coils are a little thicker
+//! and arrowheads a little smaller (ChimeraX: strand 1.0 × 0.2, coil 0.2,
+//! arrow 2.0):
 //!
 //! | class   | shape            | half width × half thickness |
 //! |---------|------------------|-----------------------------|
-//! | helix   | ellipse          | 1.0 × 0.4                   |
+//! | helix   | ellipse          | 1.0 × 0.2                   |
 //! | strand  | rectangle, arrow | 1.0 × 0.25, arrow 1.7 → 0.25|
 //! | coil    | circle           | 0.25                        |
 //!
@@ -24,7 +25,7 @@ use flexview_core::structure::NONE;
 use flexview_core::{ResidueKind, SecStruct, Structure};
 
 const COIL: (f32, f32) = (0.25, 0.25);
-const HELIX: (f32, f32) = (1.0, 0.4);
+const HELIX: (f32, f32) = (1.0, 0.2);
 const STRAND: (f32, f32) = (1.0, 0.25);
 const ARROW_BASE: f32 = 1.7;
 const ARROW_TIP: f32 = 0.25;
