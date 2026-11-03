@@ -40,9 +40,16 @@ Plans: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Status
 
-M0 (foundation) and M1 (GPU renderer) are done: ribbons, sticks, spheres,
-ChimeraX lighting with silhouettes, hover/ctrl-click picking and image
-export. Next is M2: DSSP secondary structure (design models without
-HELIX/SHEET records currently show as plain tubes), multi-model files,
-fetching by PDB ID. Renderer benchmark:
+M0 (foundation), M1 (GPU renderer) and M2 (structure features) are done:
+
+- ribbons, sticks, spheres, matte lighting with ambient occlusion,
+  silhouettes and optional shadows (`lighting full`); labels; image export
+- DSSP secondary structure for files without HELIX/SHEET records (design
+  models), secondary-structure-aware `matchmaker`, `align`
+- NMR ensembles / multi-model files as submodels (`#1.3`), gzip files,
+  `open 1abc` / `open alphafold:P69905` with a local cache
+- element and attribute specifiers (`hide H`, `@@bfactor>70`)
+- `turn`/`move`/`roll`, `graphics quality` for slower GPUs
+
+Next is M3 (design-review conveniences). Renderer benchmark:
 `cargo run --release -p flexview --example bench`.

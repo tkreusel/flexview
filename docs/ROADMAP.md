@@ -91,7 +91,10 @@ Validation
       numbers are about 2× higher). Recoloring 100 models: about 2 ms of
       buffer updates.
 
-## M2: structure features needed for the workflow
+## M2: structure features needed for the workflow ✅ done 2026-11-03
+
+Opening 100 copies of 3fx2 (release, warm file cache): about 160 ms with
+or without HELIX/SHEET records, so DSSP on open costs no measurable time.
 
 - [x] DSSP secondary structure when the file has none (design models usually
       lack HELIX/SHEET); run automatically after open, like ChimeraX; `dssp`
