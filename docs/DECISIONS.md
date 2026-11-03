@@ -122,3 +122,15 @@ With the round, axis-following helix path in place, the 0.8 Å thick
 helices looked "sausagey". The user prefers thin ribbon helices as in
 ChimeraX, PyMOL and Mol*, so helices are back to 2.0 × 0.4 Å. The earlier
 "too flat" impression came from the polygonal path, not the thickness.
+
+## 2026-11-03: Sessions reference files instead of embedding them
+
+ChimeraX sessions embed every atom. flexview's design-review sessions hold
+up to hundreds of models whose files sit next to the session anyway, so a
+`.fvs` stores each model's source file and model index, and only state
+that commands change: positions, display arrays (run-length encoded, so a
+whole-model color is one run), secondary structure, labels, camera,
+graphics and aliases. Opening re-reads the files in parallel, which is as
+fast as opening them. The cost: a session breaks if its files are deleted
+or edited (an atom count check catches edits). JSON via `serde_json`,
+written by hand rather than with derive macros, keeps `core` free of serde.

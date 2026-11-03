@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use std::collections::HashMap;
 
+use flexview_core::ModelSource;
 use flexview_io::fetch::{Source, fetch, parse_source};
 use flexview_io::{Format, read_many};
 use rayon::prelude::*;
@@ -56,13 +57,22 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         paths[*i] = path;
     }
 
-    let (scripts, structures): (Vec<PathBuf>, Vec<PathBuf>) = paths
-        .into_iter()
-        .partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cxc")));
+    let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let (sessions, paths): (Vec<PathBuf>, Vec<PathBuf>) =
+        paths.into_iter().partition(|p| has_ext(p, "fvs"));
+    let (scripts, structures): (Vec<PathBuf>, Vec<PathBuf>) =
+        paths.into_iter().partition(|p| has_ext(p, "cxc"));
+    if sessions.len() > 1 {
+        return Err(CmdError::Failed("open one session at a time".into()));
+    }
+    // A session replaces everything; files given with it are added after.
+    if let Some(p) = sessions.first() {
+        crate::session_file::restore(s, p)?;
+    }
     for p in &structures {
         if Format::from_path(p).is_none() {
             return Err(CmdError::Failed(format!(
-                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, also .gz, and .cxc)",
+                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, also .gz, .cxc and .fvs)",
                 p.display()
             )));
         }
@@ -117,6 +127,14 @@ fn open_structures(
                 let name = st.name.clone();
                 let warnings = parsed.warnings.clone();
                 let new_ids = s.scene.add_models(parsed.into_models());
+                for (index, id) in new_ids.iter().enumerate() {
+                    if let Some(m) = s.scene.get_mut(*id) {
+                        m.source = Some(ModelSource {
+                            path: path.clone(),
+                            index,
+                        });
+                    }
+                }
                 if detail {
                     if n_models > 1 {
                         s.log.info(format!(
@@ -262,9 +280,13 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let svg = match ext.as_deref() {
         Some("png") => false,
         Some("svg") => true,
+        Some("fvs") => {
+            a.finish()?;
+            return crate::session_file::save(s, &path);
+        }
         _ => {
             return Err(CmdError::Failed(
-                "only .png and .svg images can be saved so far".into(),
+                "can save .png and .svg images and .fvs sessions".into(),
             ));
         }
     };

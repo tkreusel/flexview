@@ -14,6 +14,7 @@
 pub mod args;
 mod commands;
 pub mod log;
+mod session_file;
 
 use std::path::{Path, PathBuf};
 

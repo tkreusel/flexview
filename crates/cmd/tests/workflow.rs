@@ -708,3 +708,80 @@ fn cxc_scripts_run_commands() {
     assert!(s.log.text().contains("Superposed 2 models") || s.log.text().contains("RMSD"));
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn session_round_trip() {
+    let dir = design_dir("session");
+    let mut s = session();
+    s.cwd = dir.clone();
+    run(
+        &mut s,
+        "open design_1.pdb design_2.pdb design_10.pdb; close #2; mm #3 to #1; \
+         color #1 red; hide #3 models; show #1:10-12; style #1:10 sphere; label #1:11; \
+         cartoon hide #1:1-3; set bgColor white; lighting full; alias zz view #1; turn y 40",
+    )
+    .unwrap();
+    struct Snap {
+        ids: Vec<ModelId>,
+        shown: Vec<bool>,
+        positions: Vec<Affine3A>,
+        colors: Vec<[u8; 4]>,
+        atom_shown: Vec<bool>,
+        ribbon: Vec<bool>,
+        labels: usize,
+        rmsd: Option<(ModelId, f32)>,
+        rotation: Quat,
+    }
+    let snap = |s: &Session| {
+        let ms = s.scene.models();
+        Snap {
+            ids: ms.iter().map(|m| m.id).collect(),
+            shown: ms.iter().map(|m| m.shown).collect(),
+            positions: ms.iter().map(|m| m.position).collect(),
+            colors: ms[0].structure.display.atom_color.clone(),
+            atom_shown: ms[0].structure.display.atom_shown.clone(),
+            ribbon: ms[0].structure.display.ribbon_shown.clone(),
+            labels: ms[0].structure.display.labels.len(),
+            rmsd: ms[1].rmsd,
+            rotation: s.scene.camera.rotation,
+        }
+    };
+    let before = snap(&s);
+    run(&mut s, "save state.fvs").unwrap();
+    run(
+        &mut s,
+        "close; alias delete all; set bgColor black; lighting default",
+    )
+    .unwrap();
+    assert!(s.scene.is_empty());
+
+    // Move the folder: models are found relative to the session file.
+    let moved = dir.with_extension("moved");
+    let _ = std::fs::remove_dir_all(&moved);
+    std::fs::rename(&dir, &moved).unwrap();
+    s.cwd = moved.clone();
+    run(&mut s, "open state.fvs").unwrap();
+    let after = snap(&s);
+    assert_eq!(after.ids, vec![ModelId::new(1), ModelId::new(3)]);
+    assert_eq!(after.ids, before.ids);
+    assert_eq!(after.shown, before.shown);
+    assert_eq!(after.positions, before.positions);
+    assert_eq!(after.colors, before.colors);
+    assert_eq!(after.atom_shown, before.atom_shown);
+    assert_eq!(after.ribbon, before.ribbon);
+    assert_eq!(after.labels, before.labels);
+    assert!(after.labels > 0);
+    assert_eq!(after.rmsd, before.rmsd);
+    assert!(after.rotation.abs_diff_eq(before.rotation, 1e-6));
+    assert_eq!(s.scene.graphics.background, [255, 255, 255, 255]);
+    assert!(s.scene.graphics.lighting.shadows);
+    assert!(s.aliases.contains_key("zz"));
+    assert!(s.log.text().contains("Opened session"));
+    // Newly opened models get a fresh number after the restored ones.
+    run(&mut s, "open design_2.pdb").unwrap();
+    assert_eq!(s.scene.ids().len(), 3);
+
+    std::fs::write(moved.join("bad.fvs"), "{}").unwrap();
+    assert!(run(&mut s, "open bad.fvs").is_err());
+    let _ = std::fs::remove_dir_all(&moved);
+}

@@ -25,7 +25,8 @@ pub use element::Element;
 pub use name::Name;
 pub use residue::{ResidueKind, SecStruct};
 pub use scene::{
-    Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, Quality, Scene,
+    Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, ModelSource,
+    Quality, Scene,
 };
 pub use selection::Selection;
 pub use structure::{

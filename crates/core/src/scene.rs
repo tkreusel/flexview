@@ -53,9 +53,19 @@ pub struct Model {
     /// Pruned RMSD (Å) of the last `matchmaker`/`align` that moved this
     /// model, and the reference model.
     pub rmsd: Option<(ModelId, f32)>,
+    /// File the model was read from, for sessions (`None` if built in code).
+    pub source: Option<ModelSource>,
     /// Bounding sphere in the structure's own frame; reset by
     /// `Scene::get_mut` in case coordinates change.
     local_bounds: OnceLock<Option<Sphere>>,
+}
+
+/// Where a model came from: a file and the model's index within it
+/// (0 for single-model files; NMR models count from 0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelSource {
+    pub path: std::path::PathBuf,
+    pub index: usize,
 }
 
 impl Model {
@@ -308,6 +318,17 @@ impl Scene {
             .collect()
     }
 
+    /// Add a structure under a given id (restoring a session). Returns
+    /// false, adding nothing, if the id is taken.
+    pub fn add_with_id(&mut self, id: ModelId, structure: Structure, color: Rgba) -> bool {
+        if self.get(id).is_some() {
+            return false;
+        }
+        self.added += 1;
+        self.insert(id, structure, color);
+        true
+    }
+
     fn insert(&mut self, id: ModelId, mut structure: Structure, color: Rgba) {
         structure.apply_default_display(color);
         self.revision += 1;
@@ -319,6 +340,7 @@ impl Scene {
             color,
             revision: self.revision,
             rmsd: None,
+            source: None,
             local_bounds: OnceLock::new(),
         };
         let at = self.models.partition_point(|m| m.id < id);

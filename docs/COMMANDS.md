@@ -65,6 +65,17 @@ attributes (`##name`), more than one attribute test per word.
   render (`supersample`) under vector outlines. Depth cue and specular
   highlights are not exported. Large images are traced at a lower scale to
   bound memory (logged). The log line gives size, path count and time.
+- `save file.fvs` / `open file.fvs`: **Δ** flexview session (ChimeraX
+  `.cxs` is not readable). Saves the model list (source file and model
+  number within it), ids, names, positions, shown state, colors, display
+  styles, cartoon visibility, secondary structure, labels, last RMSD, the
+  camera, graphics/lighting/material settings and aliases. Coordinates are
+  not stored: opening re-reads the files (in parallel), so a session is a
+  few kB even for 100 designs. Opening replaces all models. Paths are
+  absolute, plus relative to the session file for files below its folder,
+  so a project folder can be moved as a whole. Models not opened from a
+  file are skipped (logged); a file whose atom count changed opens with
+  default display (logged).
 - `cd [dir]`: change or print the working directory.
 
 ## Superposition and layout

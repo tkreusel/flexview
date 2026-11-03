@@ -54,7 +54,7 @@ pub static COMMANDS: &[CommandDef] = &[
         "open",
         &[],
         "open path|glob|pdb:ID|alphafold:UniProt ...",
-        "open structure files (.pdb .cif, .gz), PDB / AlphaFold DB entries, or .cxc scripts",
+        "open structure files (.pdb .cif, .gz), PDB / AlphaFold DB entries, .cxc scripts or .fvs sessions",
         files::open,
     ),
     def(
@@ -67,8 +67,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "save",
         &[],
-        "save file.png|file.svg [width w] [height h] [supersample n] [traceScale 3] [bands 3] [style banded|flat|raster]",
-        "save an image (PNG, or SVG vector graphics)",
+        "save file.png|file.svg|file.fvs [width w] [height h] [supersample n] [traceScale 3] [bands 3] [style banded|flat|raster]",
+        "save an image (PNG, SVG vector graphics) or a session (.fvs)",
         files::save,
     ),
     def(

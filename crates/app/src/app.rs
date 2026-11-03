@@ -139,7 +139,11 @@ impl FlexviewApp {
 
     fn open_dialog(&mut self) {
         if let Some(paths) = rfd::FileDialog::new()
-            .add_filter("Structures", &["pdb", "ent", "cif", "mmcif", "gz", "cxc"])
+            .add_filter(
+                "Structures, scripts, sessions",
+                &["pdb", "ent", "cif", "mmcif", "gz", "cxc", "fvs"],
+            )
+            .add_filter("flexview session", &["fvs"])
             .pick_files()
         {
             self.execute(&Self::quoted_open(&paths));
@@ -149,10 +153,16 @@ impl FlexviewApp {
     fn save_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("PNG image", &["png"])
+            .add_filter("SVG vector image", &["svg"])
+            .add_filter("flexview session", &["fvs"])
             .set_file_name("image.png")
             .save_file()
         {
-            self.execute(&format!("save \"{}\" supersample 3", path.display()));
+            let session = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("fvs"));
+            let options = if session { "" } else { " supersample 3" };
+            self.execute(&format!("save \"{}\"{options}", path.display()));
         }
     }
 
