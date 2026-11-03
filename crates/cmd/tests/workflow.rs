@@ -922,6 +922,38 @@ fn alphafold_pae_finds_file_and_colors_domains() {
 }
 
 #[test]
+fn pwd_ls_cd() {
+    let dir = design_dir("ls");
+    std::fs::create_dir_all(dir.join("runs")).unwrap();
+    std::fs::write(dir.join("notes.txt"), "x").unwrap();
+    let mut s = session();
+    run(
+        &mut s,
+        &format!("cd \"{}\"; log clear; pwd; ls", dir.display()),
+    )
+    .unwrap();
+    let log = s.log.text();
+    assert!(log.contains(&format!("Current working directory is: {}", dir.display())));
+    assert!(log.contains("1 folder, 4 files (3 structures)"), "{log}");
+    // Folders first, then natural order.
+    let at = |name: &str| log.find(name).unwrap();
+    assert!(at("runs/") < at("design_1.pdb"));
+    assert!(at("design_2.pdb") < at("design_10.pdb"));
+    run(&mut s, "log clear; ls design_*.pdb").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("design_*.pdb: 0 folders, 3 files (3 structures)")
+    );
+    assert!(!s.log.text().contains("notes.txt"));
+    // `cd ..` resolves the parent instead of keeping "..".
+    run(&mut s, "cd runs; cd ..; log clear; pwd").unwrap();
+    assert_eq!(s.cwd, dir);
+    assert!(run(&mut s, "ls nowhere").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn for_loops() {
     let dir = design_dir("for");
     let mut s = session();

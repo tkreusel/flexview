@@ -413,11 +413,104 @@ pub fn cd(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             )));
         }
         // Not canonicalize(): on Windows it yields verbatim (\\?\C:\...) paths
-        // that glob cannot handle.
-        s.cwd = p;
+        // that glob cannot handle. Resolve `.` and `..` by hand instead.
+        s.cwd = normalize(&p);
     }
     s.log
         .info(format!("Current working directory is: {}", s.cwd.display()));
+    Ok(())
+}
+
+/// `C:\x\designs\..\.\runs` → `C:\x\runs`, without touching the disk.
+fn normalize(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
+                    out.push(c);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `pwd` (ChimeraX): show the working directory.
+pub fn pwd(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    a.finish()?;
+    s.log
+        .info(format!("Current working directory is: {}", s.cwd.display()));
+    Ok(())
+}
+
+/// Longest listing; the rest is counted.
+const LS_LIMIT: usize = 200;
+
+/// `ls [folder|glob]`: folders (with `/`) then files, in natural order,
+/// with a count line; structure files are counted separately.
+pub fn ls(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let target = a.take();
+    a.finish()?;
+    let (title, mut entries): (String, Vec<(bool, String)>) = match target.as_deref() {
+        Some(t) if t.contains(['*', '?', '[']) => {
+            let files = expand(s, t)?;
+            let names = files
+                .iter()
+                .map(|p| {
+                    let name = p.strip_prefix(&s.cwd).unwrap_or(p).display().to_string();
+                    (p.is_dir(), name)
+                })
+                .collect();
+            (t.to_string(), names)
+        }
+        other => {
+            let dir = other.map_or_else(|| s.cwd.clone(), |d| s.resolve_path(d));
+            let read = std::fs::read_dir(&dir)
+                .map_err(|e| CmdError::Failed(format!("{}: {e}", dir.display())))?;
+            let names = read
+                .filter_map(|e| e.ok())
+                .map(|e| {
+                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                    (is_dir, e.file_name().to_string_lossy().to_string())
+                })
+                .collect();
+            (normalize(&dir).display().to_string(), names)
+        }
+    };
+    entries.sort_by(|(da, a), (db, b)| db.cmp(da).then_with(|| natural_cmp(a, b)));
+    let folders = entries.iter().filter(|(d, _)| *d).count();
+    let files = entries.len() - folders;
+    let structures = entries
+        .iter()
+        .filter(|(d, n)| !d && Format::from_path(Path::new(n)).is_some())
+        .count();
+    let mut lines = vec![format!(
+        "{title}: {}, {}{}",
+        plural(folders, "folder"),
+        plural(files, "file"),
+        if structures > 0 {
+            format!(" ({structures} structures)")
+        } else {
+            String::new()
+        }
+    )];
+    for (is_dir, name) in entries.iter().take(LS_LIMIT) {
+        lines.push(if *is_dir {
+            format!("  {name}/")
+        } else {
+            format!("  {name}")
+        });
+    }
+    if entries.len() > LS_LIMIT {
+        lines.push(format!("  … and {} more", entries.len() - LS_LIMIT));
+    }
+    s.log.info(lines.join("\n"));
     Ok(())
 }
 

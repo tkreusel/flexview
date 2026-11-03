@@ -82,6 +82,14 @@ pub static COMMANDS: &[CommandDef] = &[
         "change or show the working directory",
         files::cd,
     ),
+    def("pwd", &[], "pwd", "show the working directory", files::pwd),
+    def(
+        "ls",
+        &[],
+        "ls [folder|pattern]",
+        "list files and folders (working directory by default)",
+        files::ls,
+    ),
     def(
         "matchmaker",
         &["mm"],

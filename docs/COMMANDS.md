@@ -79,7 +79,14 @@ attributes (`##name`), more than one attribute test per word.
   so a project folder can be moved as a whole. Models not opened from a
   file are skipped (logged); a file whose atom count changed opens with
   default display (logged).
-- `cd [dir]`: change or print the working directory.
+- `cd [dir]`: change or print the working directory. `..` and `.` are
+  resolved (`cd ..` goes to the parent).
+- `pwd` (ChimeraX): print the working directory.
+- `ls [folder|pattern]`: **Δ** (not in ChimeraX) list a folder (default:
+  the working directory) or the files matching a pattern (`ls runs/*.pdb`):
+  folders first with `/`, then files in natural order, after a count line
+  (`3 folders, 120 files (98 structures)`). Long listings stop after 200
+  names.
 
 ## Superposition and layout
 
