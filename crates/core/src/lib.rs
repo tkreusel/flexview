@@ -13,6 +13,7 @@ mod grid;
 pub mod metrics;
 pub mod motion;
 pub mod name;
+pub mod pae;
 pub mod residue;
 pub mod scene;
 pub mod selection;

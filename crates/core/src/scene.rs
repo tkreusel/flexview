@@ -55,6 +55,8 @@ pub struct Model {
     pub rmsd: Option<(ModelId, f32)>,
     /// File the model was read from, for sessions (`None` if built in code).
     pub source: Option<ModelSource>,
+    /// Predicted aligned error (`alphafold pae`).
+    pub pae: Option<std::sync::Arc<crate::pae::Pae>>,
     /// Bounding sphere in the structure's own frame; reset by
     /// `Scene::get_mut` in case coordinates change.
     local_bounds: OnceLock<Option<Sphere>>,
@@ -341,6 +343,7 @@ impl Scene {
             revision: self.revision,
             rmsd: None,
             source: None,
+            pae: None,
             local_bounds: OnceLock::new(),
         };
         let at = self.models.partition_point(|m| m.id < id);
@@ -383,6 +386,13 @@ impl Scene {
     pub fn set_shown(&mut self, id: ModelId, shown: bool) {
         if let Ok(i) = self.models.binary_search_by_key(&id, |m| m.id) {
             self.models[i].shown = shown;
+        }
+    }
+
+    /// Attach or remove predicted aligned error (no buffer rebuild needed).
+    pub fn set_pae(&mut self, id: ModelId, pae: Option<std::sync::Arc<crate::pae::Pae>>) {
+        if let Ok(i) = self.models.binary_search_by_key(&id, |m| m.id) {
+            self.models[i].pae = pae;
         }
     }
 

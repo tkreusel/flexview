@@ -273,6 +273,38 @@ one row per polymer chain:
   the log. **Copy** does the same, or copies all rows as FASTA when nothing
   is selected.
 
+### Predicted aligned error (PAE)
+
+- `alphafold pae [spec] [file path.json] [plot true|false]
+  [colorDomains true|false] [minSize 10] [connectMaxPae 5] [cluster 0.5]`
+  (ChimeraX): read PAE for the models and show the plot (default unless
+  `colorDomains`). Formats: AlphaFold DB (all versions), ColabFold
+  `*_scores_*.json`, AlphaFold 3 / AlphaFold Server (`*_full_data_*.json`,
+  `*_confidences.json`; ligand atoms are rows of their own). The matrix
+  size must match the model's polymer residues (plus ligand atoms).
+  **Δ** Without `file`, flexview looks next to the model file:
+  ColabFold `x_unrelaxed_rank_001_….pdb` → `x_scores_rank_001_….json`,
+  AFDB `AF-…-model_v4.cif` → `AF-…-predicted_aligned_error_v4.json`,
+  `fold_x_model_0.cif` → `fold_x_full_data_0.json`, `x_model.cif` →
+  `x_confidences.json`, or `x.json`; models opened with
+  `open alphafold:ID` download their PAE from AlphaFold DB (cached). So
+  `alphafold pae #1-50 colorDomains true` works on a whole design folder
+  (files read in parallel). **Δ** no `.npy`/`.pkl` files, `palette`,
+  `range`, `dividerLines` options.
+- `colorDomains true`: cluster residues into domains as ChimeraX does
+  (pairs with PAE below `connectMaxPae` Å are connected with weight 1/PAE,
+  greedy modularity at resolution `cluster`; higher = more, smaller
+  domains) and color domains of at least `minSize` residues. **Δ** fixed
+  distinct colors instead of random ones, and other residues turn light
+  gray instead of keeping their color.
+- The plot window (also View ▸ PAE plot, `ui tool show pae`): 0 Å dark
+  green to 30 Å white (ChimeraX colors), lines between chains, a menu of
+  models with PAE, **Color domains** / **Color pLDDT** buttons. Hover shows
+  `/A GLY 23 /A LYS 40 = 3.2` (column residue, row residue, PAE) and rings
+  the column residue in 3D. Drag a box to select its residues: one range
+  on the diagonal, both ranges off it (ChimeraX). PAE is kept in sessions
+  (the JSON is re-read).
+
 ## Aliases, presets, startup
 
 - `alias name wordlist…`: define a command (ChimeraX). The definition is the

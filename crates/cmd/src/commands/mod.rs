@@ -1,6 +1,7 @@
 //! Command table and shared helpers. One module per command family.
 
 mod align;
+mod alphafold;
 mod color;
 mod display;
 mod files;
@@ -267,6 +268,13 @@ pub static COMMANDS: &[CommandDef] = &[
         "info models [spec] | info sequence [spec]",
         "list models with length, mean pLDDT and RMSD, or print sequences",
         series::info,
+    ),
+    def(
+        "alphafold",
+        &[],
+        "alphafold pae [spec] [file path] [plot true|false] [colorDomains true|false] [minSize 10] [connectMaxPae 5] [cluster 0.5]",
+        "predicted aligned error: plot, color domains",
+        alphafold::alphafold,
     ),
     def(
         "watch",

@@ -162,7 +162,7 @@ what is visible, not with triangle count). See DECISIONS.md.
       tracing are single-threaded in places)
 - [ ] Later: labels as `<text>`, surfaces and maps through the same path
 
-## M3: design-review conveniences
+## M3: design-review conveniences ✅ done 2026-11-03
 
 - [x] Fast flipping: `mseries` (ChimeraX) plus `mseries next|previous`,
       PageDown/PageUp and toolbar buttons, showing one model at a time
@@ -171,7 +171,14 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [x] Watch a directory and auto-open new files (pipeline output):
       `watch folder [pattern] [alignTo spec]`, polled by the app, opens
       files once their size stops changing
-- [ ] PAE viewer for AlphaFold/ColabFold JSON
+- [x] PAE viewer for AlphaFold/ColabFold/AF3 JSON: `alphafold pae`, plot
+      window (ChimeraX colors, chain dividers, model menu, hover readout,
+      drag to select, 3D ring), `colorDomains` (greedy modularity as
+      ChimeraX), PAE file found next to the model, AlphaFold DB download,
+      kept in sessions
+- [x] Found on the way: Ctrl+C sequence copy, `info sequence`, block
+      selection in the sequence viewer; `Model::source` (file and model
+      index) for sessions
 - [x] Sequence viewer for the open models: rows filter (shown/selected/
       all), residue-number columns, differences to the first row, motif
       search, overview strip, block selection, Ctrl+C copy (plain/FASTA),

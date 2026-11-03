@@ -45,6 +45,10 @@ camera or model positions directly; everything else is a command.
    number with submodels 1…n. There is no stored parent model: `#n`
    matches all submodels of n. The renderer's pick buffer stores a
    per-frame draw slot, mapped back to the `ModelId` it had at pick time.
+7. Model data that is not display state lives on `Model` and is changed
+   without bumping the revision: `shown` (`Scene::set_shown`), `rmsd`
+   (last superposition), `source` (file and model index, for sessions) and
+   `pae` (`Arc<Pae>`, rows = polymer residues, then ligand atoms).
 
 ## Bonds (`core/src/connectivity.rs`, `templates.rs`)
 

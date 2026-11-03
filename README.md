@@ -43,7 +43,8 @@ Plans: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Status
 
-M0 (foundation), M1 (GPU renderer) and M2 (structure features) are done:
+M0 (foundation), M1 (GPU renderer), M2 (structure features) and M3
+(design-review conveniences) are done:
 
 - ribbons, sticks, spheres, matte lighting with ambient occlusion,
   silhouettes and optional shadows (`lighting full`); labels; image export
@@ -53,6 +54,11 @@ M0 (foundation), M1 (GPU renderer) and M2 (structure features) are done:
   `open 1abc` / `open alphafold:P69905` with a local cache
 - element and attribute specifiers (`hide H`, `@@bfactor>70`)
 - `turn`/`move`/`roll`, `graphics quality` for slower GPUs
+- flipping through designs (`mseries next`, PageDown), a sortable metrics
+  table (length, pLDDT, RMSD), `watch` a folder for new models
+- sequence viewer (copy with Ctrl+C), PAE plot and domain coloring
+  (`alphafold pae`), sessions (`save x.fvs`), aliases, presets, startup
+  script
 
-Next is M3 (design-review conveniences). Renderer benchmark:
+Next is M4 (Python scripting). Renderer benchmark:
 `cargo run --release -p flexview --example bench`.

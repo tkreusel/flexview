@@ -128,6 +128,7 @@ fn model_json(m: &flexview_core::Model, dir: &Path) -> Option<Value> {
         "ribbon_shown": rle(&d.ribbon_shown, |b| json!(b)),
         "ribbon_color": rle(&d.ribbon_color, color_value),
         "labels": labels,
+        "pae": m.pae.as_ref().and_then(|p| p.file.as_ref()).map(|f| f.to_string_lossy()),
     }))
 }
 
@@ -329,6 +330,17 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
                 r[2].as_f64()? as f32,
             ))
         });
+        if let Some(file) = m["pae"].as_str() {
+            let st = &s.scene.get(id).expect("just added").structure;
+            match flexview_io::pae::read_pae(Path::new(file))
+                .map_err(|e| e.to_string())
+                .and_then(|x| {
+                    flexview_core::pae::Pae::new(x.n, x.values, st, Some(PathBuf::from(file)))
+                }) {
+                Ok(pae) => s.scene.set_pae(id, Some(std::sync::Arc::new(pae))),
+                Err(e) => problems.push(format!("{id}: PAE {file}: {e}")),
+            }
+        }
         if let Some(p) = floats(&m["position"]).filter(|p| p.len() == 12) {
             let pos = Affine3A::from_cols_array(&p.try_into().expect("12 floats"));
             s.scene.set_position(id, pos);

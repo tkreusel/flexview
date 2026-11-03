@@ -29,6 +29,7 @@ pub struct FlexviewApp {
     session: Session,
     viewport: Viewport,
     sequence: crate::sequence::SequenceView,
+    pae_plot: crate::pae_plot::PaePlot,
     input: String,
     history: Vec<String>,
     /// Position while browsing history with Up/Down; `None` = editing new input.
@@ -103,6 +104,7 @@ impl FlexviewApp {
             table_view: false,
             show_sequence: false,
             sequence: Default::default(),
+            pae_plot: Default::default(),
             show_pae: false,
             sort_key: SortKey::Id,
             sort_ascending: true,
@@ -117,6 +119,10 @@ impl FlexviewApp {
         for e in std::mem::take(&mut self.session.effects) {
             match e {
                 Effect::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Effect::PaePlot(id) => {
+                    self.pae_plot.model = Some(id);
+                    self.show_pae = true;
+                }
                 Effect::ModelTable(table) => {
                     self.table_view = table;
                     self.show_models = true;
@@ -444,6 +450,7 @@ impl FlexviewApp {
             ui.checkbox(&mut self.show_models, "Models panel");
             ui.checkbox(&mut self.show_log, "Log panel");
             ui.checkbox(&mut self.show_sequence, "Sequence panel");
+            ui.checkbox(&mut self.show_pae, "PAE plot");
             ui.separator();
             let g = self.session.scene.graphics;
             let mut sil = g.silhouettes;
@@ -1038,6 +1045,23 @@ impl eframe::App for FlexviewApp {
         } else {
             self.sequence.hovered = None;
         }
+        if self.show_pae {
+            let mut open = true;
+            let mut commands = Vec::new();
+            egui::Window::new("Predicted aligned error")
+                .open(&mut open)
+                .default_size([460.0, 520.0])
+                .resizable(true)
+                .show(&ctx, |ui| {
+                    commands = self.pae_plot.show(ui, &self.session.scene);
+                });
+            self.show_pae = open;
+            for c in commands {
+                self.execute(&c);
+            }
+        } else {
+            self.pae_plot.hovered = None;
+        }
         // Ctrl+C with residues selected copies their sequence, unless a
         // text field has focus or the pointer is over the log (text copy).
         let copy_pressed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
@@ -1064,9 +1088,10 @@ impl eframe::App for FlexviewApp {
         }
         let mut commands = Vec::new();
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            commands =
-                self.viewport
-                    .show(ui, frame, &mut self.session.scene, self.sequence.hovered);
+            let marked = self.pae_plot.hovered.or(self.sequence.hovered);
+            commands = self
+                .viewport
+                .show(ui, frame, &mut self.session.scene, marked);
         });
         for c in commands {
             self.execute(&c);

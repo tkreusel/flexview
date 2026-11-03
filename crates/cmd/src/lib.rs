@@ -135,6 +135,8 @@ pub enum Effect {
     },
     /// Model panel as metrics table (`ui models table`) or cards.
     ModelTable(bool),
+    /// Show the PAE plot of a model (`alphafold pae`).
+    PaePlot(flexview_core::ModelId),
 }
 
 /// Panels the app can show (`ui tool`).

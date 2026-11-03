@@ -95,7 +95,7 @@ pub fn cached(source: &Source, cache: &Path) -> Option<PathBuf> {
                 .filter(|p| {
                     p.file_name()
                         .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with(&prefix))
+                        .is_some_and(|n| n.starts_with(&prefix) && !n.ends_with(".json"))
                 })
                 .collect();
             found.sort(); // highest model version last
@@ -166,6 +166,46 @@ pub fn fetch(source: &Source, cache: &Path) -> Result<(PathBuf, bool), IoError> 
             Ok((dest, true))
         }
     }
+}
+
+/// Local path of the AlphaFold DB predicted aligned error JSON for a
+/// UniProt ID, downloading it if it is not cached. Returns the path and
+/// whether it was downloaded.
+pub fn fetch_afdb_pae(id: &str, cache: &Path) -> Result<(PathBuf, bool), IoError> {
+    let dir = cache.join("alphafold");
+    let prefix = format!("AF-{id}-F1-predicted_aligned_error");
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let mut found: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".json"))
+            })
+            .collect();
+        found.sort();
+        if let Some(p) = found.pop() {
+            return Ok((p, false));
+        }
+    }
+    let agent = agent();
+    let api = format!("{AFDB_API}/{id}");
+    let json = agent
+        .get(&api)
+        .call()
+        .map_err(|e| fetch_err(format!("no AlphaFold DB entry for {id} ({e})")))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| fetch_err(format!("{api}: {e}")))?;
+    let url = json_string(&json, "paeDocUrl")
+        .ok_or_else(|| fetch_err(format!("no AlphaFold DB PAE for {id}")))?;
+    let file = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("predicted_aligned_error.json");
+    let dest = dir.join(file);
+    download(&agent, &url, &dest)?;
+    Ok((dest, true))
 }
 
 /// First string value of `"key"` in a JSON text (enough for the AlphaFold

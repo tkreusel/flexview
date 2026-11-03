@@ -6,6 +6,7 @@
 
 pub mod fetch;
 pub mod mmcif;
+pub mod pae;
 pub mod pdb;
 
 use std::path::{Path, PathBuf};

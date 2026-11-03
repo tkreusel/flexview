@@ -845,3 +845,78 @@ fn info_sequence_prints_plain_or_fasta() {
     );
     assert!(run(&mut s, "info sequence #1@zz").is_err());
 }
+
+#[test]
+fn alphafold_pae_finds_file_and_colors_domains() {
+    let dir = std::env::temp_dir().join(format!("flexview-pae-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(testdata().join("1a0m.pdb"), dir.join("design.pdb")).unwrap();
+    let mut s = session();
+    s.cwd = dir.clone();
+    run(&mut s, "open design.pdb").unwrap();
+    assert!(run(&mut s, "alphafold pae #1").is_err(), "no PAE file yet");
+
+    // Two confident chains, uncertain between them (ColabFold layout).
+    let st = &s.scene.get(ModelId::new(1)).unwrap().structure;
+    let chains: Vec<u32> = (0..st.residues.len())
+        .filter(|&r| st.residues.kind[r].is_polymer())
+        .map(|r| st.residues.chain[r])
+        .collect();
+    let n = chains.len();
+    let rows: Vec<String> = (0..n)
+        .map(|i| {
+            let row: Vec<String> = (0..n)
+                .map(|j| if chains[i] == chains[j] { "1.5" } else { "22" }.to_string())
+                .collect();
+            format!("[{}]", row.join(","))
+        })
+        .collect();
+    std::fs::write(
+        dir.join("design.json"),
+        format!(
+            "{{\"max_pae\": 31.75, \"pae\": [{}], \"ptm\": 0.8}}",
+            rows.join(",")
+        ),
+    )
+    .unwrap();
+
+    s.effects.clear();
+    run(&mut s, "alphafold pae #1").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains(&format!("Opened PAE design.json for #1 ({n}×{n})"))
+    );
+    assert!(matches!(s.effects.as_slice(), [Effect::PaePlot(id)] if *id == ModelId::new(1)));
+
+    s.effects.clear();
+    run(&mut s, "alphafold pae #1 colorDomains true minSize 5").unwrap();
+    assert!(s.effects.is_empty(), "colorDomains alone does not plot");
+    assert!(
+        s.log
+            .text()
+            .contains("#1: 2 PAE domains of at least 5 residues")
+    );
+    let st = &s.scene.get(ModelId::new(1)).unwrap().structure;
+    let color_of_chain = |c: u32| {
+        let r = (0..st.residues.len())
+            .find(|&r| st.residues.chain[r] == c && st.residues.kind[r].is_polymer())
+            .unwrap();
+        st.display.ribbon_color[r]
+    };
+    assert_ne!(color_of_chain(0), color_of_chain(1));
+
+    // Sessions keep the PAE.
+    run(&mut s, "save pae.fvs; close; open pae.fvs").unwrap();
+    assert!(s.scene.get(ModelId::new(1)).unwrap().pae.is_some());
+
+    // A matrix of the wrong size is refused.
+    std::fs::write(dir.join("small.json"), r#"{"pae": [[0, 1], [1, 0]]}"#).unwrap();
+    let err = run(&mut s, "alphafold pae #1 file small.json").unwrap_err();
+    assert!(
+        err.to_string().contains("does not match PAE matrix size 2"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

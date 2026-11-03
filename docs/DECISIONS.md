@@ -134,3 +134,18 @@ graphics and aliases. Opening re-reads the files in parallel, which is as
 fast as opening them. The cost: a session breaks if its files are deleted
 or edited (an atom count check catches edits). JSON via `serde_json`,
 written by hand rather than with derive macros, keeps `core` free of serde.
+
+## 2026-11-03: PAE reading and domain clustering
+
+PAE JSON is read by a small scanner straight into `Vec<f32>` instead of
+through `serde_json::Value`: a 2700-residue matrix has 7 million numbers,
+which as JSON values would take hundreds of MB. Domains use the same
+method as ChimeraX (greedy modularity, Clauset–Newman–Moore, on 1/PAE
+edges below `connectMaxPae`, resolution `cluster`), implemented on a dense
+weight matrix with a lazy max-heap of all pair gains: a merge only changes
+the survivor's pairs. 50 ms for 1000 residues, 0.7 s for 2700. Ties may
+break differently from networkx, so a borderline residue can land in
+another domain. Domain colors come from a fixed palette of distinct colors
+and residues outside domains turn light gray (ChimeraX: random colors,
+others unchanged), so re-coloring after a parameter change never leaves
+stale colors.
