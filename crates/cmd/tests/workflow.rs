@@ -785,3 +785,49 @@ fn session_round_trip() {
     assert!(run(&mut s, "open bad.fvs").is_err());
     let _ = std::fs::remove_dir_all(&moved);
 }
+
+#[test]
+fn watch_opens_new_files() {
+    use flexview_cmd::watch::poll;
+    let dir = std::env::temp_dir().join(format!("flexview-watch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdb = testdata().join("1a0m.pdb");
+    std::fs::copy(&pdb, dir.join("old.pdb")).unwrap();
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb").unwrap();
+    run(&mut s, &format!("watch \"{}\" alignTo #1", dir.display())).unwrap();
+    assert!(!poll(&mut s, true), "files already there are skipped");
+
+    std::fs::copy(&pdb, dir.join("design_2.pdb")).unwrap();
+    std::fs::write(dir.join("notes.txt"), "not a structure").unwrap();
+    // First sighting: wait for the file to stop changing.
+    assert!(!poll(&mut s, true));
+    assert!(poll(&mut s, true));
+    assert_eq!(s.scene.ids().len(), 2);
+    let log = s.log.text();
+    assert!(log.contains("Opened design_2.pdb as #2"), "{log}");
+    assert!(
+        s.scene.get(ModelId::new(2)).unwrap().rmsd.is_some(),
+        "aligned to #1"
+    );
+    assert!(!poll(&mut s, true), "opened only once");
+
+    run(&mut s, "watch stop").unwrap();
+    std::fs::copy(&pdb, dir.join("design_3.pdb")).unwrap();
+    poll(&mut s, true);
+    poll(&mut s, true);
+    assert_eq!(s.scene.ids().len(), 2);
+
+    // existing true opens what is there; pattern filters by file name.
+    run(
+        &mut s,
+        &format!("watch \"{}\" existing true pattern design_*", dir.display()),
+    )
+    .unwrap();
+    assert!(poll(&mut s, true));
+    assert_eq!(s.scene.ids().len(), 4);
+    assert!(run(&mut s, "watch stop nowhere").is_err());
+    assert!(run(&mut s, "watch no_such_folder").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -15,6 +15,7 @@ pub mod args;
 mod commands;
 pub mod log;
 mod session_file;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +38,8 @@ pub struct Session {
     pub config_dir: PathBuf,
     /// `alias name wordlist` definitions.
     pub aliases: std::collections::BTreeMap<String, String>,
+    /// Folders `watch` opens new files from (polled by the app).
+    pub watches: Vec<watch::Watch>,
     pub effects: Vec<Effect>,
     /// Renders images for `save`; installed by the app (window or headless).
     pub image_saver: Option<Box<dyn ImageSaver>>,
@@ -97,6 +100,7 @@ impl Session {
             fetch_cache: flexview_io::fetch::default_cache_dir(),
             config_dir: default_config_dir(),
             aliases: Default::default(),
+            watches: Vec::new(),
             effects: Vec::new(),
             image_saver: None,
         }

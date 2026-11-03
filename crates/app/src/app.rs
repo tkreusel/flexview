@@ -989,6 +989,11 @@ impl eframe::App for FlexviewApp {
                 )
                 .show(ui, |ui| self.command_line(ui));
         }
+        // Folders being watched: open files that appeared (`watch`).
+        if !self.session.watches.is_empty() {
+            flexview_cmd::watch::poll(&mut self.session, false);
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         // turn/move/roll over frames: one step per drawn frame.
         if !self.session.scene.motions.is_empty() {
             self.session.scene.step_motions();

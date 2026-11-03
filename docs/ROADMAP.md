@@ -168,7 +168,9 @@ what is visible, not with triangle count). See DECISIONS.md.
       PageDown/PageUp and toolbar buttons, showing one model at a time
 - [x] Per-model metrics table (pLDDT mean, RMSD to reference after mm, length)
       sortable in the model panel; click to view; `info models`
-- [ ] Watch a directory and auto-open new files (pipeline output)
+- [x] Watch a directory and auto-open new files (pipeline output):
+      `watch folder [pattern] [alignTo spec]`, polled by the app, opens
+      files once their size stops changing
 - [ ] PAE viewer for AlphaFold/ColabFold JSON
 - [ ] Sequence viewer for the open models
 - [x] Sessions (`save x.fvs` / `open x.fvs`: JSON with the file list,

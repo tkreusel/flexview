@@ -12,6 +12,7 @@ mod select;
 mod series;
 mod user;
 
+pub(crate) use files::natural_cmp;
 pub(crate) use user::{alias_line, expand_alias};
 mod ss;
 mod view;
@@ -266,6 +267,13 @@ pub static COMMANDS: &[CommandDef] = &[
         "info models [spec]",
         "list models with length, mean pLDDT and RMSD",
         series::info,
+    ),
+    def(
+        "watch",
+        &[],
+        "watch folder [pattern glob] [alignTo spec] [existing true|false] [interval 1] | watch stop [folder]",
+        "open new structure files as they appear in a folder",
+        crate::watch::watch,
     ),
     def(
         "alias",

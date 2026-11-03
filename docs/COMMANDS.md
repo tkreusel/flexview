@@ -216,6 +216,18 @@ options, no 2D labels.
 
 ## Reviewing many models
 
+- `watch folder [pattern glob] [alignTo spec] [existing false]
+  [interval 1]`: **Δ** (flexview only) open structure files as they appear
+  in a folder, e.g. while a design pipeline writes them. The folder is
+  listed every `interval` seconds; a file opens once its size and time are
+  unchanged between two listings, so it is not read half-written (new
+  files appear 1–2 intervals after they are finished). `pattern` matches
+  file names (`design_*.pdb`; default: all structure formats).
+  `alignTo #1` superposes each new model onto #1 (matchmaker). Files
+  already there are skipped unless `existing true`. Only the GUI polls;
+  `--nogui` ignores watches. `watch` lists watched folders,
+  `watch stop [folder]` stops one or all.
+
 - `mseries spec [step 1] [pauseFrames 10] [loop 1]` (ChimeraX): play through
   the models, showing one at a time. `mseries next [spec]` /
   `mseries previous [spec]` (**Δ** flexview): show the model after/before
