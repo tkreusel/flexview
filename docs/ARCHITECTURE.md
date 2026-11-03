@@ -41,6 +41,17 @@ camera or model positions directly; everything else is a command.
    and do not bump it.
 6. Model IDs are the lowest free integer ≥ 1 (ChimeraX behavior).
 
+## Secondary structure (`core/src/dssp.rs`)
+
+`Residues::ss` (helix/strand/coil) and `Residues::ss_id` (element id, 0 for
+coil) come from file records or from DSSP, which `StructureBuilder::finish`
+runs when the file has none (so `io::read_many` computes it in parallel per
+file). DSSP is linear: backbone H positions from the previous C=O, a uniform
+grid of CA atoms (9 Å cells) for candidate pairs, the two lowest-energy
+acceptors kept per donor (donors in parallel with rayon), then turns,
+bridges, ladders and β-bulges as in Kabsch & Sander. ChimeraX's choices:
+energy cutoff −0.5, minimum helix/strand length 3, α and 3₁₀ → helix.
+
 ## Renderer (M1, `crates/gfx`)
 
 - **Device sharing.** The app passes eframe's wgpu `Device`/`Queue` to

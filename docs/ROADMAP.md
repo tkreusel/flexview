@@ -93,10 +93,13 @@ Validation
 
 ## M2: structure features needed for the workflow
 
-- [ ] DSSP secondary structure when the file has none (design models usually
-      lack HELIX/SHEET); run automatically after open, like ChimeraX
-- [ ] matchmaker secondary-structure score mixing (ChimeraX default 30%,
-      helix/strand gap-open 18, other 6); needs DSSP
+- [x] DSSP secondary structure when the file has none (design models usually
+      lack HELIX/SHEET); run automatically after open, like ChimeraX; `dssp`
+      command. 9 Å CA grid, two best acceptors per donor, parallel donors:
+      0.75 ms per 1029-residue design (vs 10.7 ms to build it), 37 ms for
+      100 designs, 126 ms for 103k residues
+- [x] matchmaker secondary-structure score mixing (ChimeraX default 30%,
+      helix/strand gap-open 18, other 6); `ssFraction`, `gapOpenHelix` etc.
 - [ ] Multi-model files (NMR, trajectories) as submodels `#1.1`, `#1.2`;
       hierarchical model IDs in atomspec
 - [ ] `align` command (explicit atom pairs, `cutoffDistance`)
@@ -107,9 +110,8 @@ Validation
       for poor geometry); CONECT records
 - [ ] Hydrogens: `hide H`, element specifiers (`@@element=C` or bare symbols)
 - [ ] `label` (residue/atom labels; needs text rendering in gfx)
-- [ ] Separate strands that touch end to end (per-strand IDs from
-      struct_sheet_range / DSSP), so each gets its own arrow like ChimeraX
-      (9rsa /A:105-113 and 114-119 currently merge into one strand)
+- [x] Separate strands that touch end to end (per-element `ss_id` from
+      HELIX/SHEET records or DSSP), so each gets its own arrow like ChimeraX
 
 Renderer follow-ups (from M1)
 - [ ] Cast shadows (`lighting full`, `lighting shadows true`)

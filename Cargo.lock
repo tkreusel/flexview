@@ -1150,6 +1150,7 @@ name = "flexview-core"
 version = "0.1.0"
 dependencies = [
  "glam 0.34.2",
+ "rayon",
  "thiserror 2.0.21",
 ]
 

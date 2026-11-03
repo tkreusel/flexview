@@ -37,14 +37,18 @@ tests (`::name`, `@@bfactor>50`), zones (`@<5`), `#1:10` residue insertion codes
 
 ## Superposition and layout
 
-- `matchmaker spec to spec [cutoffDistance d|none] [gapOpen 12] [gapExtend 1]`
-  (alias `mm`): every model in the first spec is superposed on the single
-  reference model. Chains are paired best-best by Needleman–Wunsch/BLOSUM-62
-  score on principal atoms (CA). Pruning keeps pairs within 2 Å. Chain and
-  residue restrictions in the specs limit which residues are used
-  (`mm #2-50/B to #1/A`, `mm #2:1-80 to #1`). **Δ** No secondary-structure
-  term yet (ChimeraX uses 30%). Logs a summary with mean/max RMSD for more
-  than 2 models.
+- `matchmaker spec to spec [cutoffDistance d|none] [ssFraction 0.3|false]
+  [gapOpenHelix 18] [gapOpenStrand 18] [gapOpenOther 6] [gapOpen 12]
+  [gapExtend 1]` (alias `mm`): every model in the first spec is superposed
+  on the single reference model. Chains are paired best-best by
+  Needleman–Wunsch score on principal atoms (CA): 70% BLOSUM-62 and 30%
+  secondary-structure match (ChimeraX's matrix: same SS +6, coil–coil +4,
+  helix–strand −9, other −6); gap opening costs 18 inside helices and
+  strands and 6 elsewhere. `ssFraction false` aligns by sequence only with
+  `gapOpen`. Pruning keeps pairs within 2 Å. Chain and residue
+  restrictions in the specs limit which residues are used
+  (`mm #2-50/B to #1/A`, `mm #2:1-80 to #1`). Logs a summary with mean/max
+  RMSD for more than 2 models.
 - `tile [spec] [columns n] [spacingFactor 1.3] [independentRotation true]`:
   the first model stays fixed and the others go on a grid in the screen
   plane, as in ChimeraX. Dragging then rotates each model about its own
@@ -53,6 +57,19 @@ tests (`::name`, `@@bfactor>50`), zones (`@<5`), `#1:10` residue insertion codes
 - `turn [x|y|z|ax,ay,az] [angle]`: rotate the view about a screen axis
   (x right, y up, z toward you), degrees, default `y 90` as in ChimeraX.
   **Δ** no `frames`/`models`/`center` options yet.
+
+## Secondary structure
+
+Files with HELIX/SHEET records (PDB) or `struct_conf`/`struct_sheet_range`
+(mmCIF) use those; each record is its own helix or strand, so strands that
+touch end to end keep separate arrows. Files without them (typical design
+models) get DSSP on open, as in ChimeraX.
+
+- `dssp [spec] [energyCutoff -0.5] [minHelixLen 3] [minStrandLen 3]
+  [report true|false]`: recompute secondary structure (Kabsch & Sander,
+  ChimeraX's choices: α and 3₁₀ helices count as helix, π helices are
+  ignored, β-bulges join strands). Replaces file records. `report` logs the
+  number of helices and strands per model. About 1 ms per 1000 residues.
 
 ## Coloring
 

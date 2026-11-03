@@ -68,6 +68,10 @@ pub struct Residues {
     pub atom_start: Vec<u32>,
     pub kind: Vec<ResidueKind>,
     pub ss: Vec<SecStruct>,
+    /// Secondary-structure element: 0 for coil, otherwise an id shared by
+    /// the residues of one helix or strand. Adjacent strands with different
+    /// ids get separate arrows.
+    pub ss_id: Vec<u32>,
     /// Atom used for ribbons, traces and alignment: CA (protein), C4' or P
     /// (nucleic). [`NONE`] for other residues.
     pub principal: Vec<u32>,
@@ -369,6 +373,7 @@ impl StructureBuilder {
         }
 
         s.residues.ss = vec![SecStruct::Coil; n_res];
+        s.residues.ss_id = vec![0; n_res];
         s.ss_from_file = !self.ss_ranges.is_empty();
         if !self.ss_ranges.is_empty() {
             let mut by_key: std::collections::HashMap<(Name, i32), Vec<usize>> =
@@ -382,13 +387,19 @@ impl StructureBuilder {
                         .push(r);
                 }
             }
-            for (ss, chain, first, last) in &self.ss_ranges {
+            // Each HELIX / SHEET strand record is its own element.
+            for (k, (ss, chain, first, last)) in self.ss_ranges.iter().enumerate() {
                 for n in *first..=*last {
                     for &r in by_key.get(&(*chain, n)).map_or(&[][..], |v| v) {
                         s.residues.ss[r] = *ss;
+                        s.residues.ss_id[r] = k as u32 + 1;
                     }
                 }
             }
+        } else {
+            // No secondary structure in the file (typical for design
+            // models): compute it, as ChimeraX does.
+            crate::dssp::assign(s, &crate::dssp::DsspParams::default());
         }
 
         s.bonds = compute_bonds(&s.atoms);

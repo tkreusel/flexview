@@ -153,6 +153,10 @@ struct Segment {
     class: Vec<Class>,
     points: Vec<Vec3>,
     guides: Vec<Vec3>,
+    /// Secondary-structure element id per residue (`Residues::ss_id`):
+    /// neighboring residues belong to the same helix or strand only if
+    /// class and element match.
+    elem: Vec<u32>,
     /// Point on the local helix axis for residues in helices of 4 or more
     /// residues: between two such residues the path turns around the axis
     /// (see [`Segment::eval`]).
@@ -179,6 +183,8 @@ impl Segment {
                 _ => Class::Coil,
             })
             .collect();
+        let elem: Vec<u32> = residues.iter().map(|&r| st.residues.ss_id[r]).collect();
+        let same = |a: usize, b: usize| class[a] == class[b] && elem[a] == elem[b];
         let raw: Vec<Vec3> = residues
             .iter()
             .map(|&r| st.atoms.coord[st.residues.principal[r] as usize])
@@ -186,11 +192,7 @@ impl Segment {
 
         // Straighten the pleat out of strands, as ChimeraX does.
         let interior = |i: usize| {
-            i > 0
-                && i + 1 < n
-                && class[i - 1] == Class::Strand
-                && class[i] == Class::Strand
-                && class[i + 1] == Class::Strand
+            i > 0 && i + 1 < n && class[i] == Class::Strand && same(i - 1, i) && same(i, i + 1)
         };
         let mut points = raw.clone();
         for i in (0..n).filter(|&i| interior(i)) {
@@ -249,17 +251,25 @@ impl Segment {
         let raw_guides = guides.clone();
         for i in 1..n.saturating_sub(1) {
             if class[i] == Class::Strand {
-                let g = raw_guides[i - 1] + raw_guides[i] * 2.0 + raw_guides[i + 1];
+                let side = |k: usize| {
+                    if same(k, i) {
+                        raw_guides[k]
+                    } else {
+                        Vec3::ZERO
+                    }
+                };
+                let g = side(i - 1) + raw_guides[i] * 2.0 + side(i + 1);
                 if let Some(g) = g.try_normalize() {
                     guides[i] = g;
                 }
             }
         }
 
-        let axis = helix_axis(&class, &points);
+        let axis = helix_axis(&class, &elem, &points);
         Segment {
             residues: residues.to_vec(),
             class,
+            elem,
             points,
             guides,
             axis,
@@ -349,6 +359,18 @@ impl Segment {
         a0.lerp(a1, u) + dir * len + axial
     }
 
+    /// Residues `a` and `b` are in the same helix or strand (or both coil).
+    fn same(&self, a: usize, b: usize) -> bool {
+        self.class[a] == self.class[b] && self.elem[a] == self.elem[b]
+    }
+
+    /// The tube is cut (and capped) between neighbors `a` and `b`: where the
+    /// cross-section shape changes, and between two different strands, so
+    /// each strand ends in its own arrow.
+    fn breaks(&self, a: usize, b: usize) -> bool {
+        self.shape(a) != self.shape(b) || (self.shape(a) == Shape::Square && !self.same(a, b))
+    }
+
     fn shape(&self, i: usize) -> Shape {
         if self.class[i] == Class::Strand {
             Shape::Square
@@ -364,7 +386,7 @@ impl Segment {
             Class::Coil => COIL,
             Class::Nucleic => NUCLEIC,
             Class::Strand => {
-                let last = i + 1 == n || self.class[i + 1] != Class::Strand;
+                let last = i + 1 == n || !self.same(i, i + 1);
                 if last {
                     let f = (t - (i as f32 - 0.5)).clamp(0.0, 1.0);
                     (ARROW_BASE + (ARROW_TIP - ARROW_BASE) * f, STRAND.1)
@@ -374,11 +396,11 @@ impl Segment {
             }
             Class::Helix => {
                 let mut s = i;
-                while s > 0 && self.class[s - 1] == Class::Helix {
+                while s > 0 && self.same(s - 1, i) {
                     s -= 1;
                 }
                 let mut e = i;
-                while e + 1 < n && self.class[e + 1] == Class::Helix {
+                while e + 1 < n && self.same(e + 1, i) {
                     e += 1;
                 }
                 let d = (t - (s as f32 - 0.5)).min(e as f32 + 0.5 - t);
@@ -422,14 +444,14 @@ impl Segment {
                 }
                 prev_ring = Some(ring);
                 if k == 0 {
-                    let starts_piece = i == 0 || self.shape(i - 1) != shape;
+                    let starts_piece = i == 0 || self.breaks(i - 1, i);
                     if starts_piece {
                         push_cap(mesh, shape, lod.sides, pos, nrm, bin, -tan, a, b, residue);
                     }
                 }
                 frame = (pos, nrm, bin, tan);
             }
-            let ends_piece = i + 1 == n || self.shape(i + 1) != shape;
+            let ends_piece = i + 1 == n || self.breaks(i, i + 1);
             if ends_piece {
                 let (pos, nrm, bin, tan) = frame;
                 let (a, b) = self.size(i, t1);
@@ -445,7 +467,7 @@ const HELIX_RADIUS: f32 = 2.3;
 /// Local axis points for helices of at least 4 residues. For an interior
 /// residue the axis lies along the bisector of the directions to its two
 /// neighbors; end residues extrapolate, and the result is smoothed.
-fn helix_axis(class: &[Class], points: &[Vec3]) -> Vec<Option<Vec3>> {
+fn helix_axis(class: &[Class], elem: &[u32], points: &[Vec3]) -> Vec<Option<Vec3>> {
     let n = points.len();
     let mut axis = vec![None; n];
     let mut s = 0;
@@ -455,7 +477,7 @@ fn helix_axis(class: &[Class], points: &[Vec3]) -> Vec<Option<Vec3>> {
             continue;
         }
         let mut e = s;
-        while e + 1 < n && class[e + 1] == Class::Helix {
+        while e + 1 < n && class[e + 1] == Class::Helix && elem[e + 1] == elem[s] {
             e += 1;
         }
         if e - s + 1 >= 4 {
@@ -808,6 +830,22 @@ mod tests {
             "arrow not wide in the sheet plane: {dz}"
         );
         assert!(dy < 0.5, "arrow turned out of the sheet plane: {dy}");
+    }
+
+    #[test]
+    fn adjacent_strands_get_separate_arrows() {
+        // Residues 1-8 strand, split into two elements (as 9rsa /A:105-113
+        // and 114-119 from different sheets): the first ends in an arrow,
+        // the second starts at full width.
+        let mut st = strand(10, 1);
+        st.residues.ss_id = vec![1, 1, 1, 1, 2, 2, 2, 2, 2, 2];
+        let run: Vec<usize> = (0..10).collect();
+        let seg = Segment::new(&st, &run);
+        assert!((seg.size(3, 3.5).0 - ARROW_TIP).abs() < 1e-4);
+        assert!((seg.size(3, 2.6).0 - ARROW_BASE).abs() < 0.2);
+        assert_eq!(seg.size(4, 3.5).0, STRAND.0);
+        assert!(seg.breaks(3, 4) && !seg.breaks(4, 5));
+        check(&build(&st, Lod::for_total_residues(10)));
     }
 
     #[test]

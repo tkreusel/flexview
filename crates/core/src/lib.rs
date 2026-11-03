@@ -7,6 +7,7 @@ pub mod atomspec;
 pub mod camera;
 pub mod color;
 pub mod connectivity;
+pub mod dssp;
 pub mod element;
 pub mod name;
 pub mod residue;

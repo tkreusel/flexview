@@ -112,6 +112,22 @@ fn main() {
     s.scene.camera.aspect = width as f32 / height as f32;
     run(&mut s, "tile; color bfactor palette alphafold").expect("tile");
 
+    // Secondary structure: DSSP over all models (parallel), compared with
+    // building one design from atoms (parsing excluded).
+    let t = Instant::now();
+    run(&mut s, "dssp").expect("dssp");
+    let dssp_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let rebuilt = design();
+    let build_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let one = flexview_core::dssp::compute(&rebuilt, &Default::default());
+    let one_ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "DSSP: {dssp_ms:.1} ms for {models} models in parallel; one design {one_ms:.2} ms ({} helices, {} strands) vs {build_ms:.1} ms to build it",
+        one.helices, one.strands
+    );
+
     let mut r = Renderer::headless().expect("GPU");
     println!("adapter: {}", r.adapter_info());
     let t = Instant::now();

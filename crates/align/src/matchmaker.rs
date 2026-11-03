@@ -13,7 +13,12 @@ use flexview_core::structure::NONE;
 use flexview_core::{Model, ResidueKind};
 use thiserror::Error;
 
-use crate::seqalign::{Blosum62, GapPenalties, NucleicScoring, Scoring, needleman_wunsch};
+use flexview_core::SecStruct;
+
+use crate::seqalign::{
+    Blosum62, GapPenalties, NucleicScoring, SS_HELIX, SS_OTHER, SS_STRAND, Scoring, SsScoring,
+    needleman_wunsch_ss,
+};
 use crate::superpose::{superpose, superpose_pruned};
 
 #[derive(Clone, Debug)]
@@ -22,6 +27,8 @@ pub struct ChainSeq {
     pub kind: ResidueKind,
     pub residues: Vec<usize>,
     pub seq: Vec<u8>,
+    /// Secondary structure per residue (`SS_HELIX` / `SS_STRAND` / `SS_OTHER`).
+    pub ss: Vec<u8>,
     /// Scene coordinates of each residue's principal atom.
     pub coords: Vec<Vec3>,
 }
@@ -38,6 +45,7 @@ pub fn chain_sequences(model: &Model, mask: Option<&[bool]>) -> Vec<ChainSeq> {
             kind: ResidueKind::Other,
             residues: Vec::new(),
             seq: Vec::new(),
+            ss: Vec::new(),
             coords: Vec::new(),
         };
         for r in s.chains.residues(c) {
@@ -48,6 +56,11 @@ pub fn chain_sequences(model: &Model, mask: Option<&[bool]>) -> Vec<ChainSeq> {
             cs.kind = s.residues.kind[r];
             cs.residues.push(r);
             cs.seq.push(s.residues.letter(r));
+            cs.ss.push(match s.residues.ss[r] {
+                SecStruct::Helix => SS_HELIX,
+                SecStruct::Strand => SS_STRAND,
+                SecStruct::Coil => SS_OTHER,
+            });
             cs.coords.push(model.scene_coord(p as usize));
         }
         if cs.residues.len() >= 3 {
@@ -60,6 +73,9 @@ pub fn chain_sequences(model: &Model, mask: Option<&[bool]>) -> Vec<ChainSeq> {
 #[derive(Clone, Copy, Debug)]
 pub struct MatchParams {
     pub gaps: GapPenalties,
+    /// Secondary-structure mixing for proteins (ChimeraX default on);
+    /// `None` aligns by sequence only with `gaps.open`.
+    pub ss: Option<SsScoring>,
     /// Iterative pruning cutoff in Å; `None` superposes all pairs once.
     pub cutoff: Option<f32>,
 }
@@ -68,6 +84,7 @@ impl Default for MatchParams {
     fn default() -> Self {
         MatchParams {
             gaps: GapPenalties::default(),
+            ss: Some(SsScoring::default()),
             cutoff: Some(2.0),
         }
     }
@@ -77,7 +94,7 @@ impl Default for MatchParams {
 pub struct MatchResult {
     pub reference_chain: String,
     pub mobile_chain: String,
-    pub score: i32,
+    pub score: f32,
     /// Maps mobile scene coordinates onto the reference.
     pub transform: Affine3A,
     pub pairs: usize,
@@ -120,7 +137,12 @@ pub fn matchmaker(
             } else {
                 &protein
             };
-            let al = needleman_wunsch(&r.seq, &m.seq, scoring, params.gaps);
+            let ss = params
+                .ss
+                .as_ref()
+                .filter(|_| r.kind == ResidueKind::Protein)
+                .map(|p| (&r.ss[..], &m.ss[..], p));
+            let al = needleman_wunsch_ss(&r.seq, &m.seq, ss, scoring, params.gaps);
             if best
                 .as_ref()
                 .is_none_or(|(_, _, b): &(_, _, crate::seqalign::Alignment)| al.score > b.score)

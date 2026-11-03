@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use flexview_cmd::{Effect, ImageRequest, ImageSaver, Session, run};
 use flexview_core::glam::{Affine3A, Quat, Vec3};
-use flexview_core::{ModelId, Palette};
+use flexview_core::{ModelId, Palette, SecStruct};
 
 fn testdata() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
@@ -87,6 +87,33 @@ fn matchmaker_chain_restriction_and_errors() {
     );
     assert!(run(&mut s, "matchmaker #2 to #1-2").is_err()); // two references
     assert!(run(&mut s, "matchmaker #2 #1").is_err()); // missing "to"
+}
+
+#[test]
+fn matchmaker_secondary_structure_options() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 3fx2.pdb").unwrap();
+    // Default mixes in secondary structure: scores are fractional.
+    run(&mut s, "mm #2 to #1").unwrap();
+    let ss_score: f32 = score_from_log(&s);
+    run(&mut s, "mm #2 to #1 ssFraction false").unwrap();
+    let seq_score = score_from_log(&s);
+    assert_ne!(ss_score, seq_score);
+    run(
+        &mut s,
+        "mm #2 to #1 ssFraction 0.5 gapOpenHelix 20 gapOpenStrand 20 gapOpenOther 5",
+    )
+    .unwrap();
+    assert!(s.log.text().contains("RMSD between"));
+    assert!(run(&mut s, "mm #2 to #1 ssFraction 2").is_err());
+    assert!(run(&mut s, "mm #2 to #1 ssFraction maybe").is_err());
+}
+
+/// The last "sequence alignment score = X" in the log.
+fn score_from_log(s: &Session) -> f32 {
+    let text = s.log.text();
+    let tail = text.rsplit("sequence alignment score = ").next().unwrap();
+    tail.split_whitespace().next().unwrap().parse().unwrap()
 }
 
 #[test]
@@ -175,6 +202,36 @@ impl ImageSaver for Recorder {
         self.0.borrow_mut().push((path.to_path_buf(), req.clone()));
         Ok(())
     }
+}
+
+#[test]
+fn dssp_recomputes_secondary_structure() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 1a0m.pdb").unwrap();
+    let before = s.scene.models()[0].revision;
+    assert!(s.scene.models()[0].structure.ss_from_file);
+    run(&mut s, "dssp #1 report true").unwrap();
+    let m = &s.scene.models()[0];
+    assert!(m.revision > before, "ribbons must rebuild");
+    assert!(!m.structure.ss_from_file);
+    assert!(s.log.text().contains("#1: "));
+    assert!(s.log.text().contains("helices"));
+    // Stricter H-bond cutoff never finds more helix residues.
+    let count = |s: &Session| {
+        s.scene.models()[0]
+            .structure
+            .residues
+            .ss
+            .iter()
+            .filter(|&&x| x == SecStruct::Helix)
+            .count()
+    };
+    let normal = count(&s);
+    run(&mut s, "dssp #1 energyCutoff -2.5 minHelixLen 5").unwrap();
+    assert!(count(&s) <= normal);
+    run(&mut s, "dssp").unwrap();
+    assert!(run(&mut s, "dssp #9").is_err());
+    assert!(run(&mut s, "dssp minHelixLen x").is_err());
 }
 
 #[test]

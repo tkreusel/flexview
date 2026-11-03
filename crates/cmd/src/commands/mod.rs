@@ -7,6 +7,7 @@ mod graphics;
 mod matchmaker;
 mod misc;
 mod select;
+mod ss;
 mod view;
 
 use flexview_core::atomspec::{Keyword, Spec};
@@ -77,6 +78,13 @@ pub static COMMANDS: &[CommandDef] = &[
         "matchmaker spec to spec [cutoffDistance d|none] [gapOpen n] [gapExtend n]",
         "superpose models by sequence alignment",
         matchmaker::matchmaker,
+    ),
+    def(
+        "dssp",
+        &[],
+        "dssp [spec] [energyCutoff e] [minHelixLen n] [minStrandLen n] [report true|false]",
+        "compute secondary structure from backbone H-bonds",
+        ss::dssp,
     ),
     def(
         "tile",
