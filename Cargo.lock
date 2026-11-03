@@ -1165,7 +1165,9 @@ dependencies = [
 name = "flexview-gfx"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "bytemuck",
+ "epaint_default_fonts",
  "flexview-core",
  "flexview-io",
  "naga",

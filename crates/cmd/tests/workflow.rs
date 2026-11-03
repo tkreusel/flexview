@@ -401,6 +401,43 @@ fn open_by_id_uses_the_cache() {
 }
 
 #[test]
+fn labels_on_residues_and_atoms() {
+    use flexview_core::LabelTarget;
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb").unwrap();
+    run(
+        &mut s,
+        "label :10-12; label :11@CA atoms; label :12 text 'site' color red size 30",
+    )
+    .unwrap();
+    let labels = |s: &Session| s.scene.models()[0].structure.display.labels.clone();
+    let l = labels(&s);
+    assert_eq!(l.len(), 4); // residues 10, 11, 12 (relabelled) + one atom
+    let st = &s.scene.models()[0].structure;
+    let r10 = (0..st.residues.len())
+        .find(|&r| st.residues.number[r] == 10)
+        .unwrap();
+    assert!(
+        l.iter()
+            .any(|x| x.target == LabelTarget::Residue(r10 as u32) && x.text == "SER 10")
+    );
+    assert!(
+        l.iter()
+            .any(|x| matches!(x.target, LabelTarget::Atom(_)) && x.text == "CA")
+    );
+    let site = l.iter().find(|x| x.text == "site").unwrap();
+    assert_eq!((site.color, site.size), (Some([255, 0, 0, 255]), 30.0));
+    run(&mut s, "~label :11 atoms").unwrap();
+    assert_eq!(labels(&s).len(), 3);
+    run(&mut s, "label delete :10").unwrap();
+    assert_eq!(labels(&s).len(), 2);
+    run(&mut s, "~label").unwrap();
+    assert!(labels(&s).is_empty());
+    assert!(run(&mut s, "label :10 size 0").is_err());
+    assert!(run(&mut s, "label :10 color nope").is_err());
+}
+
+#[test]
 fn turn_rotates_the_view() {
     let mut s = session();
     let cam = s.scene.camera;

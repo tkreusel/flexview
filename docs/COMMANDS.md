@@ -152,6 +152,22 @@ the atom or residue (runs `select …`), Ctrl-Shift-click adds to the
 selection (**Δ** ChimeraX toggles), Ctrl-click on empty space clears it.
 Selected items get a green outline.
 
+## Labels
+
+- `label [spec] [atoms|residues] [text t] [color c|auto] [size px]`:
+  label residues (default, text `ALA 23`) or atoms (atom name), or with a
+  given text. Labels face the viewer, sit just above and right of the atom
+  or the residue's CA, and are drawn on top of everything (ChimeraX
+  `onTop`) with a contrasting halo; `auto` color is black or white against
+  the background. Size in pixels at 100% UI scale (default 18). Labelling
+  again replaces a label. Labels of hidden atoms/residues are not drawn.
+  Labels appear in saved images.
+- `label delete [spec] [atoms|residues]`, `~label [spec] [atoms|residues]`:
+  remove labels (both kinds unless one is named).
+
+**Δ** no attribute substitution in `text`, no `offset`/`bgColor`/`height`
+options, no 2D labels.
+
 ## Selection and misc
 
 - `select [spec]`, `select add|subtract spec`, `select clear`, `~select [spec]`

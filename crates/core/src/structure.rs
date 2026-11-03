@@ -132,6 +132,80 @@ pub struct Display {
     pub ribbon_shown: Vec<bool>,
     /// Per residue.
     pub ribbon_color: Vec<Rgba>,
+    /// Text labels (ChimeraX `label`), at most one per atom or residue.
+    pub labels: Vec<Label>,
+}
+
+/// What a label is attached to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LabelTarget {
+    Atom(u32),
+    Residue(u32),
+}
+
+/// A text label drawn on top of the scene, facing the viewer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    pub target: LabelTarget,
+    pub text: String,
+    /// `None`: black or white, whichever contrasts with the background.
+    pub color: Option<Rgba>,
+    /// Text height in pixels at 100% UI scale.
+    pub size: f32,
+}
+
+impl Structure {
+    /// Default label text: `ALA 23` for residues, the atom name for atoms
+    /// (ChimeraX defaults).
+    pub fn default_label_text(&self, target: LabelTarget) -> String {
+        match target {
+            LabelTarget::Atom(a) => self.atoms.name[a as usize].as_str().to_string(),
+            LabelTarget::Residue(r) => {
+                let r = r as usize;
+                let ins = self.residues.insertion[r];
+                let mut text = format!(
+                    "{} {}",
+                    self.residues.name[r].as_str(),
+                    self.residues.number[r]
+                );
+                if ins != b' ' {
+                    text.push(ins as char);
+                }
+                text
+            }
+        }
+    }
+
+    /// Whether a label's target is displayed (labels of hidden atoms and
+    /// residues are not drawn, as in ChimeraX).
+    pub fn label_visible(&self, target: LabelTarget) -> bool {
+        let d = &self.display;
+        match target {
+            LabelTarget::Atom(a) => d.atom_shown[a as usize],
+            LabelTarget::Residue(r) => {
+                let r = r as usize;
+                d.ribbon_shown[r] || self.residues.atoms(r).any(|a| d.atom_shown[a])
+            }
+        }
+    }
+
+    /// Where a label sits, in the structure's own frame: the atom, or the
+    /// residue's principal atom (CA), else the residue's first atom.
+    pub fn label_anchor(&self, target: LabelTarget) -> Vec3 {
+        match target {
+            LabelTarget::Atom(a) => self.atoms.coord[a as usize],
+            LabelTarget::Residue(r) => {
+                let r = r as usize;
+                let p = self.residues.principal[r];
+                let a = if p == NONE {
+                    self.residues.atom_start[r] as usize
+                } else {
+                    p as usize
+                };
+                self.atoms.coord[a]
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -486,5 +560,9 @@ mod tests {
         assert_eq!(s.residues.letter(1), b'A');
         assert!(s.display.ribbon_shown[0]);
         assert!(!s.display.atom_shown[7]);
+        // Labels: hidden water residue 3 is not visible; residue 0 is.
+        assert!(s.label_visible(LabelTarget::Residue(0)));
+        assert!(!s.label_visible(LabelTarget::Residue(2)));
+        assert_eq!(s.default_label_text(LabelTarget::Residue(1)), "ALA 2");
     }
 }

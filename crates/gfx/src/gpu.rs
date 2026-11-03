@@ -20,6 +20,7 @@ const CYLINDER: &str = include_str!("shaders/cylinder.wgsl");
 const RIBBON: &str = include_str!("shaders/ribbon.wgsl");
 const POST: &str = include_str!("shaders/post.wgsl");
 const SSAO: &str = include_str!("shaders/ssao.wgsl");
+const LABEL: &str = include_str!("shaders/label.wgsl");
 /// Ambient occlusion target: unoccluded fraction, view depth (half size).
 pub const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// Half-resolution view depth read by the occlusion pass.
@@ -61,6 +62,7 @@ pub fn all_shader_sources() -> Vec<(&'static str, String)> {
         ("ribbon", scene_shader_source(RIBBON)),
         ("post msaa", post_shader_source(4)),
         ("post single", post_shader_source(1)),
+        ("label", scene_shader_source(LABEL)),
         ("ssao msaa", ssao_shader_source(4)),
         ("ssao single", ssao_shader_source(1)),
     ]
@@ -142,6 +144,90 @@ impl Layouts {
             ],
         });
         Layouts { frame, model }
+    }
+}
+
+/// Labels: drawn onto the finished (single-sample, sRGB) image with alpha
+/// blending and no depth test.
+pub struct LabelPipeline {
+    pub pipeline: wgpu::RenderPipeline,
+    pub atlas_layout: wgpu::BindGroupLayout,
+}
+
+impl LabelPipeline {
+    pub fn new(device: &wgpu::Device, layouts: &Layouts) -> LabelPipeline {
+        let fs = wgpu::ShaderStages::FRAGMENT;
+        let atlas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("label atlas"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: fs,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: fs,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("label"),
+            bind_group_layouts: &[
+                Some(&layouts.frame),
+                Some(&layouts.model),
+                Some(&atlas_layout),
+            ],
+            immediate_size: 0,
+        });
+        let m = module(device, "label", scene_shader_source(LABEL));
+        let attrs = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4,
+            4 => Unorm8x4, 5 => Unorm8x4
+        ];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("label"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &m,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<crate::labels::LabelInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &m,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: OUTPUT_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        LabelPipeline {
+            pipeline,
+            atlas_layout,
+        }
     }
 }
 

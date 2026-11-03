@@ -26,6 +26,8 @@ pub use scene::{
     Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, Scene,
 };
 pub use selection::Selection;
-pub use structure::{AtomRecord, AtomStyle, Sphere, Structure, StructureBuilder};
+pub use structure::{
+    AtomRecord, AtomStyle, Label, LabelTarget, Sphere, Structure, StructureBuilder,
+};
 
 pub use glam;

@@ -5,6 +5,7 @@ mod color;
 mod display;
 mod files;
 mod graphics;
+mod label;
 mod matchmaker;
 mod misc;
 mod select;
@@ -205,6 +206,20 @@ pub static COMMANDS: &[CommandDef] = &[
         "material [default|dull|shiny] [specular x] [exponent x]",
         "surface reflectivity (highlights)",
         graphics::material,
+    ),
+    def(
+        "label",
+        &[],
+        "label [spec] [atoms|residues] [text t] [color c|auto] [size px] | label delete [spec]",
+        "label residues or atoms",
+        label::label,
+    ),
+    def(
+        "~label",
+        &[],
+        "~label [spec] [atoms|residues]",
+        "remove labels",
+        label::unlabel,
     ),
     def("log", &[], "log clear", "manage the log", misc::log),
     def(

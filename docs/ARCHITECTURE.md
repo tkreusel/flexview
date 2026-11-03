@@ -133,6 +133,13 @@ energy cutoff −0.5, minimum helix/strand length 3, α and 3₁₀ → helix.
   4×4 tile; the post pass averages 4×4 half-res texels with depth-aware
   weights (cancelling the tile pattern) while upsampling and
   multiplies the color by `mix(1, ao, 0.75)`.
+- **Labels** (`labels.rs`): texts rasterized on the CPU with ab_glyph
+  (egui's Ubuntu font, slightly emboldened) into a shelf-packed 2048² R8
+  atlas keyed by (text, pixel size); new texts are uploaded with
+  `write_texture`, a full atlas starts over. Each frame, labels of shown
+  models become instanced quads (anchor in model frame + pixel offset)
+  drawn after the post pass onto the output with alpha blending, using the
+  model's bind group for its transform.
 - **Benchmark:** `cargo run --release -p flexview --example bench [models] [w] [h]`.
 
 ## Python design (M4)

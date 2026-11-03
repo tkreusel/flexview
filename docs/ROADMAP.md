@@ -114,7 +114,8 @@ Validation
 - [x] Hydrogens: `hide H`, element specifiers (bare symbols, case-sensitive)
       and attribute tests (`@@element=C`, `@@bfactor>50`, `::number<10`,
       `::ss_type=1`)
-- [ ] `label` (residue/atom labels; needs text rendering in gfx)
+- [x] `label` (residue/atom labels): text rasterized with ab_glyph into an
+      atlas, screen-facing quads on top with a halo; in saved images too
 - [x] Separate strands that touch end to end (per-element `ss_id` from
       HELIX/SHEET records or DSSP), so each gets its own arrow like ChimeraX
 

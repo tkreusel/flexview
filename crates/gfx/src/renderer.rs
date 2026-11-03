@@ -14,12 +14,13 @@ use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
 use crate::gpu::{
-    FrameUniform, Layouts, ModelUniform, PickTarget, Pipelines, PostUniform, ScenePipelines,
-    SsaoUniform, Target,
+    FrameUniform, LabelPipeline, Layouts, ModelUniform, PickTarget, Pipelines, PostUniform,
+    ScenePipelines, SsaoUniform, Target,
 };
 use crate::instances::{
     CylinderInstance, SphereInstance, build_atoms, residue_colors, ribbon_fingerprint,
 };
+use crate::labels::{ATLAS_SIZE, LabelInstance, TextAtlas};
 use crate::ribbon::{self, Lod, RibbonMesh};
 use crate::{GfxError, Hit, HitKind};
 
@@ -97,6 +98,7 @@ pub struct Renderer {
     pick_frame_buffer: wgpu::Buffer,
     pick_frame_bind_group: wgpu::BindGroup,
     pick_pipelines: Option<(ScenePipelines, PickTarget)>,
+    labels: LabelResources,
     models: HashMap<ModelId, GpuModel>,
     view: Option<Target>,
     view_generation: u64,
@@ -105,6 +107,67 @@ pub struct Renderer {
     slots: Vec<ModelId>,
     stats: FrameStats,
     adapter_info: String,
+}
+
+/// Label pipeline, text atlas and its texture.
+struct LabelResources {
+    pipeline: LabelPipeline,
+    atlas: TextAtlas,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+impl LabelResources {
+    fn new(device: &wgpu::Device, layouts: &Layouts) -> LabelResources {
+        let pipeline = LabelPipeline::new(device, layouts);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("label atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("label atlas"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let view = texture.create_view(&Default::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("label atlas"),
+            layout: &pipeline.atlas_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        LabelResources {
+            pipeline,
+            atlas: TextAtlas::default(),
+            texture,
+            bind_group,
+        }
+    }
+}
+
+/// Label instances of one model for this frame.
+struct ModelLabels {
+    id: ModelId,
+    instances: Vec<LabelInstance>,
 }
 
 /// Camera-derived values for one frame.
@@ -119,6 +182,7 @@ impl Renderer {
     /// Use an existing device (eframe's), so the 3D view and the UI share it.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, adapter_info: String) -> Renderer {
         let layouts = Layouts::new(&device);
+        let labels = LabelResources::new(&device, &layouts);
         let frame_uniform = |label| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -159,6 +223,7 @@ impl Renderer {
             pick_frame_buffer,
             pick_frame_bind_group,
             pick_pipelines: None,
+            labels,
             models: HashMap::new(),
             view: None,
             view_generation: 0,
@@ -692,6 +757,147 @@ impl Renderer {
         draw_models(&mut pass, pipes, &drawn, None);
     }
 
+    /// Label instances for the shown models; rasterizes new texts into the
+    /// atlas and uploads them.
+    fn prepare_labels(&mut self, scene: &Scene, scale: f32) -> Vec<ModelLabels> {
+        let bg = scene.graphics.background;
+        let luminance =
+            (0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32) / 255.0;
+        let auto = if luminance < 0.5 {
+            [255, 255, 255, 255]
+        } else {
+            [0, 0, 0, 255]
+        };
+        let mut out = Vec::new();
+        for m in scene.models().iter().filter(|m| m.shown) {
+            let st = &m.structure;
+            if st.display.labels.is_empty() {
+                continue;
+            }
+            let mut instances = Vec::with_capacity(st.display.labels.len());
+            for l in st
+                .display
+                .labels
+                .iter()
+                .filter(|l| st.label_visible(l.target))
+            {
+                let px = (l.size * scale).round() as u32;
+                let Some(r) = self.labels.atlas.get(&l.text, px) else {
+                    continue;
+                };
+                let color = l.color.unwrap_or(auto);
+                let light =
+                    0.299 * color[0] as f32 + 0.587 * color[1] as f32 + 0.114 * color[2] as f32
+                        > 140.0;
+                let halo = if light {
+                    [0, 0, 0, 170]
+                } else {
+                    [255, 255, 255, 190]
+                };
+                let a = ATLAS_SIZE as f32;
+                // Lower-left of the text a little right of and above the anchor.
+                let gap = 4.0 * scale;
+                instances.push(LabelInstance {
+                    anchor: st.label_anchor(l.target).to_array(),
+                    offset: [gap, gap],
+                    size: [r.w as f32, r.h as f32],
+                    uv: [
+                        r.x as f32 / a,
+                        r.y as f32 / a,
+                        (r.x + r.w) as f32 / a,
+                        (r.y + r.h) as f32 / a,
+                    ],
+                    color,
+                    halo,
+                });
+            }
+            out.push(ModelLabels {
+                id: m.id,
+                instances,
+            });
+        }
+        // A reset atlas re-rasterized everything still in use into `pending`.
+        self.labels.atlas.cleared = false;
+        for (r, pixels) in self.labels.atlas.take_pending() {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.labels.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: r.x,
+                        y: r.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(r.w),
+                    rows_per_image: Some(r.h),
+                },
+                wgpu::Extent3d {
+                    width: r.w,
+                    height: r.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        out
+    }
+
+    /// Labels on top of the finished image.
+    fn draw_labels(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        labels: &[ModelLabels],
+    ) {
+        let all: Vec<LabelInstance> = labels
+            .iter()
+            .flat_map(|l| l.instances.iter().copied())
+            .collect();
+        if all.is_empty() {
+            return;
+        }
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("labels"),
+                contents: bytemuck::cast_slice(&all),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("labels"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.out_color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.labels.pipeline.pipeline);
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(2, &self.labels.bind_group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        let mut first = 0u32;
+        for l in labels {
+            let n = l.instances.len() as u32;
+            if let Some(gm) = self.models.get(&l.id) {
+                pass.set_bind_group(1, &gm.bind_group, &[]);
+                pass.draw(0..4, first..first + n);
+            }
+            first += n;
+        }
+    }
+
     /// Scene pass and post pass into `target`. Returns the frame uniform.
     fn encode(
         &mut self,
@@ -701,6 +907,7 @@ impl Renderer {
         scale: f32,
     ) -> FrameUniform {
         self.sync(scene);
+        let labels = self.prepare_labels(scene, scale);
         let start = Instant::now();
         let setup = self.setup_frame(scene, target.size);
         self.queue
@@ -872,6 +1079,7 @@ impl Renderer {
             pass.set_bind_group(0, &target.post_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        self.draw_labels(encoder, target, &labels);
         stats.encode_ms = start.elapsed().as_secs_f32() * 1000.0;
         self.stats = stats;
         setup.uniform
