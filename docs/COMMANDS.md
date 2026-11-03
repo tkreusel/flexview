@@ -62,6 +62,13 @@ attributes (`##name`), more than one attribute test per word.
   restrictions in the specs limit which residues are used
   (`mm #2-50/B to #1/A`, `mm #2:1-80 to #1`). Logs a summary with mean/max
   RMSD for more than 2 models.
+- `align matchAtoms toAtoms refAtoms [cutoffDistance d|none]`: pair the
+  atoms of both specs in order (models by number, then atom order; counts
+  must match) and move the models of the first spec rigidly onto the
+  second. Logs "RMSD between N atom pairs is X angstroms"; with
+  `cutoffDistance`, pairs farther than d are pruned iteratively as in
+  matchmaker. `to` is accepted for `toAtoms`. **Δ** no `move`/`each`/
+  `matchAtomNames` options.
 - `tile [spec] [columns n] [spacingFactor 1.3] [independentRotation true]`:
   the first model stays fixed and the others go on a grid in the screen
   plane, as in ChimeraX. Dragging then rotates each model about its own

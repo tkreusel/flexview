@@ -103,7 +103,7 @@ Validation
 - [x] Multi-model files (NMR, trajectories) as submodels `#1.1`, `#1.2`;
       hierarchical model IDs in atomspec (`#1.2-5`, `#1,2.3`); grouped,
       collapsible cards in the model panel
-- [ ] `align` command (explicit atom pairs, `cutoffDistance`)
+- [x] `align` command (explicit atom pairs, `cutoffDistance`)
 - [ ] `open` by PDB ID (fetch from RCSB, cache in user dir) and AlphaFold DB
 - [x] gzip-compressed files (`.pdb.gz`, `.cif.gz`)
 - [x] hybrid-36 numbering in PDB files (residue numbers, atom serials)

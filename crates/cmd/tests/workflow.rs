@@ -77,6 +77,33 @@ fn matchmaker_undoes_a_displacement() {
 }
 
 #[test]
+fn align_pairs_atoms_in_order() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.cif").unwrap();
+    let moved =
+        Affine3A::from_rotation_translation(Quat::from_rotation_z(0.8), Vec3::new(5.0, 9.0, -3.0));
+    s.scene.set_position(ModelId::new(2), moved);
+    run(&mut s, "align #2@CA toAtoms #1@CA").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("RMSD between 32 atom pairs is 0.000 angstroms"),
+        "{}",
+        s.log.text()
+    );
+    let (m1, m2) = (
+        s.scene.get(ModelId::new(1)).unwrap(),
+        s.scene.get(ModelId::new(2)).unwrap(),
+    );
+    assert!(m1.scene_coord(10).distance(m2.scene_coord(10)) < 1e-2);
+    // Pruning: one chain against itself plus a displaced copy pairs badly.
+    run(&mut s, "align #2/A@CA toAtoms #1/A@CA cutoffDistance 2").unwrap();
+    assert!(s.log.text().contains("pruned atom pairs"));
+    assert!(run(&mut s, "align #2@CA toAtoms #1@CB").is_err()); // counts differ
+    assert!(run(&mut s, "align #2@CA #1@CA").is_err()); // missing toAtoms
+}
+
+#[test]
 fn matchmaker_chain_restriction_and_errors() {
     let mut s = session();
     run(&mut s, "open 1a0m.pdb 1a0m.cif").unwrap();

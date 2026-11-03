@@ -1,5 +1,6 @@
 //! Command table and shared helpers. One module per command family.
 
+mod align;
 mod color;
 mod display;
 mod files;
@@ -85,6 +86,13 @@ pub static COMMANDS: &[CommandDef] = &[
         "dssp [spec] [energyCutoff e] [minHelixLen n] [minStrandLen n] [report true|false]",
         "compute secondary structure from backbone H-bonds",
         ss::dssp,
+    ),
+    def(
+        "align",
+        &[],
+        "align matchAtoms toAtoms refAtoms [cutoffDistance d|none]",
+        "superpose atoms paired in order",
+        align::align,
     ),
     def(
         "tile",
