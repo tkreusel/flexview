@@ -40,6 +40,16 @@ const MATCH: Color32 = Color32::from_rgb(255, 214, 90);
 /// than this (index columns instead).
 const MAX_SPAN: i64 = 100_000;
 
+/// The selection a drag would make, shown live in 3D while dragging (the
+/// app applies it without logging; release runs the `select` command).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragPreview {
+    /// Atom spec of the dragged residues.
+    pub spec: String,
+    /// Shift held: add to the selection from before the drag.
+    pub add: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RowFilter {
     #[default]
@@ -98,6 +108,8 @@ pub struct SequenceView {
     pub hovered: Option<(ModelId, u32)>,
     /// (row, column) where a drag started.
     drag_from: Option<(usize, usize)>,
+    /// Selection of the drag in progress.
+    pub preview: Option<DragPreview>,
     /// Visible part of the content last frame, for the overview strip.
     last_viewport: Option<Rect>,
     scroll_to_x: Option<f32>,
@@ -415,6 +427,7 @@ impl SequenceView {
         let differences = self.differences;
         let mut hovered = None;
         let mut drag_from = self.drag_from;
+        let mut preview = self.preview.take();
         let mut last_viewport = self.last_viewport;
         area.show_viewport(ui, |ui, viewport| {
             last_viewport = Some(viewport);
@@ -603,6 +616,20 @@ impl SequenceView {
                     })
                     .collect()
             };
+            // Live selection while dragging (kept when the pointer leaves).
+            if let (Some(start), true) = (drag_from, response.dragged()) {
+                if let Some(end) = pointer_cell {
+                    let specs = block(start, end);
+                    if !specs.is_empty() {
+                        preview = Some(DragPreview {
+                            spec: specs.join(" | "),
+                            add: shift,
+                        });
+                    }
+                }
+            } else {
+                preview = None;
+            }
             if response.drag_stopped() {
                 let end = response.interact_pointer_pos().and_then(cell_at);
                 if let (Some(start), Some(end)) = (drag_from.take(), end) {
@@ -662,7 +689,9 @@ impl SequenceView {
         });
         self.last_viewport = last_viewport;
         self.drag_from = drag_from;
-        self.hovered = hovered;
+        // While dragging, the growing selection shows in 3D, not a ring.
+        self.hovered = if drag_from.is_some() { None } else { hovered };
+        self.preview = preview;
         (commands, copy)
     }
 

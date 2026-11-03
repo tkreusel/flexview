@@ -38,6 +38,8 @@ pub struct PaePlot {
     pub hovered: Option<(ModelId, u32)>,
     /// Matrix (row, column) where a drag started.
     drag_from: Option<(usize, usize)>,
+    /// Selection of the drag in progress (applied live by the app).
+    pub preview: Option<crate::sequence::DragPreview>,
 }
 
 fn row_name(st: &Structure, pae: &Pae, i: usize) -> String {
@@ -120,6 +122,7 @@ impl PaePlot {
     pub fn show(&mut self, ui: &mut egui::Ui, scene: &Scene) -> Vec<String> {
         let mut commands = Vec::new();
         self.hovered = None;
+        let previous = self.preview.take();
         let with_pae: Vec<ModelId> = scene
             .models()
             .iter()
@@ -226,7 +229,25 @@ impl PaePlot {
         if let (Some((i0, j0)), Some((i1, j1))) = (self.drag_from, current) {
             let (c1, c2) = (j0.min(j1), j0.max(j1));
             let (r1, r2) = (i0.min(i1), i0.max(i1));
+            // Off the diagonal: both ranges; on it: one covering range.
+            let off_diagonal = c2 < r1 || r2 < c1;
+            let ranges = if off_diagonal {
+                vec![(c1, c2), (r1, r2)]
+            } else {
+                vec![(c1.min(r1), c2.max(r2))]
+            };
+            let specs: Vec<String> = ranges
+                .into_iter()
+                .flat_map(|(lo, hi)| rows_spec(id, st, &pae, lo, hi))
+                .collect();
             if response.dragged() {
+                self.hovered = None;
+                self.preview = (!specs.is_empty())
+                    .then(|| crate::sequence::DragPreview {
+                        spec: specs.join(" | "),
+                        add: false,
+                    })
+                    .or(previous);
                 let b = Rect::from_min_max(
                     Pos2::new(rect.left() + at(c1), rect.top() + at(r1)),
                     Pos2::new(rect.left() + at(c2 + 1), rect.top() + at(r2 + 1)),
@@ -240,17 +261,6 @@ impl PaePlot {
             }
             if response.drag_stopped() {
                 self.drag_from = None;
-                // Off the diagonal: both ranges; on it: one covering range.
-                let off_diagonal = c2 < r1 || r2 < c1;
-                let ranges = if off_diagonal {
-                    vec![(c1, c2), (r1, r2)]
-                } else {
-                    vec![(c1.min(r1), c2.max(r2))]
-                };
-                let specs: Vec<String> = ranges
-                    .into_iter()
-                    .flat_map(|(lo, hi)| rows_spec(id, st, &pae, lo, hi))
-                    .collect();
                 if !specs.is_empty() {
                     commands.push(format!("select {}", specs.join(" | ")));
                 }

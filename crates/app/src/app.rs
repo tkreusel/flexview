@@ -30,6 +30,11 @@ pub struct FlexviewApp {
     viewport: Viewport,
     sequence: crate::sequence::SequenceView,
     pae_plot: crate::pae_plot::PaePlot,
+    /// Selection from before a drag in the sequence viewer or PAE plot,
+    /// restored when the drag ends (the release runs the real command),
+    /// and the preview currently applied.
+    drag_base: Option<flexview_core::Selection>,
+    applied_preview: Option<crate::sequence::DragPreview>,
     input: String,
     history: Vec<String>,
     /// Position while browsing history with Up/Down; `None` = editing new input.
@@ -105,6 +110,8 @@ impl FlexviewApp {
             show_sequence: false,
             sequence: Default::default(),
             pae_plot: Default::default(),
+            drag_base: None,
+            applied_preview: None,
             show_pae: false,
             sort_key: SortKey::Id,
             sort_ascending: true,
@@ -143,6 +150,36 @@ impl FlexviewApp {
             .map(|p| format!("\"{}\"", p.display()))
             .collect();
         format!("open {}", names.join(" "))
+    }
+
+    /// Show the selection of a drag in progress without logging it; when
+    /// the drag ends, put back the selection from before it, so the
+    /// `select` command run on release applies to the right base.
+    fn apply_drag_preview(&mut self, preview: Option<crate::sequence::DragPreview>) {
+        let scene = &mut self.session.scene;
+        let Some(p) = preview else {
+            if let Some(base) = self.drag_base.take() {
+                scene.selection = base;
+            }
+            self.applied_preview = None;
+            return;
+        };
+        if self.applied_preview.as_ref() == Some(&p) {
+            return;
+        }
+        let base = self
+            .drag_base
+            .get_or_insert_with(|| scene.selection.clone());
+        let mut selection = if p.add {
+            base.clone()
+        } else {
+            flexview_core::Selection::new()
+        };
+        if let Ok(spec) = flexview_core::atomspec::parse(&p.spec) {
+            selection.union(&spec.resolve(scene));
+        }
+        scene.selection = selection;
+        self.applied_preview = Some(p);
     }
 
     /// Put sequence text on the clipboard and say what was copied.
@@ -1019,6 +1056,7 @@ impl eframe::App for FlexviewApp {
                 )
                 .show(ui, |ui| self.command_line(ui));
         }
+        let mut panel_commands = Vec::new();
         if self.show_sequence {
             let hovered_3d = self.viewport.hovered_residue(&self.session.scene);
             let mut commands = Vec::new();
@@ -1039,11 +1077,10 @@ impl eframe::App for FlexviewApp {
             if let Some(text) = copy {
                 self.copy_text(&ctx, text);
             }
-            for c in commands {
-                self.execute(&c);
-            }
+            panel_commands.extend(commands);
         } else {
             self.sequence.hovered = None;
+            self.sequence.preview = None;
         }
         if self.show_pae {
             let mut open = true;
@@ -1056,11 +1093,19 @@ impl eframe::App for FlexviewApp {
                     commands = self.pae_plot.show(ui, &self.session.scene);
                 });
             self.show_pae = open;
-            for c in commands {
-                self.execute(&c);
-            }
+            panel_commands.extend(commands);
         } else {
             self.pae_plot.hovered = None;
+            self.pae_plot.preview = None;
+        }
+        let preview = self
+            .sequence
+            .preview
+            .clone()
+            .or(self.pae_plot.preview.clone());
+        self.apply_drag_preview(preview);
+        for c in panel_commands {
+            self.execute(&c);
         }
         // Ctrl+C with residues selected copies their sequence, unless a
         // text field has focus or the pointer is over the log (text copy).
