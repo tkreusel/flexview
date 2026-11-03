@@ -172,7 +172,10 @@ what is visible, not with triangle count). See DECISIONS.md.
       `watch folder [pattern] [alignTo spec]`, polled by the app, opens
       files once their size stops changing
 - [ ] PAE viewer for AlphaFold/ColabFold JSON
-- [ ] Sequence viewer for the open models
+- [x] Sequence viewer for the open models: rows filter (shown/selected/
+      all), residue-number columns, differences to the first row, motif
+      search, overview strip, block selection, Ctrl+C copy (plain/FASTA),
+      hover linked both ways with the 3D view; `info sequence`
 - [x] Sessions (`save x.fvs` / `open x.fvs`: JSON with the file list,
       positions, RLE-packed display state, camera, graphics, aliases;
       files re-read on open, relative paths survive moving the folder)

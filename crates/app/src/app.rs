@@ -28,6 +28,7 @@ const CMD_ID: &str = "command_line";
 pub struct FlexviewApp {
     session: Session,
     viewport: Viewport,
+    sequence: crate::sequence::SequenceView,
     input: String,
     history: Vec<String>,
     /// Position while browsing history with Up/Down; `None` = editing new input.
@@ -101,6 +102,7 @@ impl FlexviewApp {
             expanded: Default::default(),
             table_view: false,
             show_sequence: false,
+            sequence: Default::default(),
             show_pae: false,
             sort_key: SortKey::Id,
             sort_ascending: true,
@@ -135,6 +137,24 @@ impl FlexviewApp {
             .map(|p| format!("\"{}\"", p.display()))
             .collect();
         format!("open {}", names.join(" "))
+    }
+
+    /// Put sequence text on the clipboard and say what was copied.
+    fn copy_text(&mut self, ctx: &egui::Context, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        let entries = text.matches('>').count().max(1);
+        let residues: usize = text
+            .lines()
+            .filter(|l| !l.starts_with('>'))
+            .map(str::len)
+            .sum();
+        self.session.log.info(format!(
+            "Copied {residues} residues ({entries} sequence{}) to the clipboard",
+            if entries == 1 { "" } else { "s" }
+        ));
+        ctx.copy_text(text);
     }
 
     fn open_dialog(&mut self) {
@@ -423,6 +443,7 @@ impl FlexviewApp {
         ui.menu_button("View", |ui| {
             ui.checkbox(&mut self.show_models, "Models panel");
             ui.checkbox(&mut self.show_log, "Log panel");
+            ui.checkbox(&mut self.show_sequence, "Sequence panel");
             ui.separator();
             let g = self.session.scene.graphics;
             let mut sil = g.silhouettes;
@@ -969,8 +990,9 @@ impl eframe::App for FlexviewApp {
                 .size_range(180.0..=520.0)
                 .show(ui, |ui| self.model_panel(ui));
         }
+        let mut log_rect = None;
         if self.show_log {
-            egui::Panel::bottom("log")
+            let shown = egui::Panel::bottom("log")
                 .frame(
                     egui::Frame::new()
                         .fill(PANEL)
@@ -980,6 +1002,7 @@ impl eframe::App for FlexviewApp {
                 .default_size(210.0)
                 .size_range(110.0..=700.0)
                 .show(ui, |ui| self.log_panel(ui));
+            log_rect = Some(shown.response.rect);
         } else {
             egui::Panel::bottom("command_line_only")
                 .frame(
@@ -988,6 +1011,46 @@ impl eframe::App for FlexviewApp {
                         .inner_margin(Margin::symmetric(10, 8)),
                 )
                 .show(ui, |ui| self.command_line(ui));
+        }
+        if self.show_sequence {
+            let hovered_3d = self.viewport.hovered_residue(&self.session.scene);
+            let mut commands = Vec::new();
+            let mut copy = None;
+            egui::Panel::top("sequence")
+                .frame(
+                    egui::Frame::new()
+                        .fill(PANEL)
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .stroke(Stroke::new(1.0, BORDER)),
+                )
+                .resizable(true)
+                .default_size(130.0)
+                .size_range(70.0..=520.0)
+                .show(ui, |ui| {
+                    (commands, copy) = self.sequence.show(ui, &self.session.scene, hovered_3d);
+                });
+            if let Some(text) = copy {
+                self.copy_text(&ctx, text);
+            }
+            for c in commands {
+                self.execute(&c);
+            }
+        } else {
+            self.sequence.hovered = None;
+        }
+        // Ctrl+C with residues selected copies their sequence, unless a
+        // text field has focus or the pointer is over the log (text copy).
+        let copy_pressed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+        let over_log = log_rect
+            .zip(ctx.pointer_hover_pos())
+            .is_some_and(|(r, p)| r.contains(p));
+        if copy_pressed && !over_log && ctx.memory(|m| m.focused().is_none()) {
+            let scene = &self.session.scene;
+            let segments = flexview_core::sequence::segments(scene, &scene.selection);
+            if !segments.is_empty() {
+                let text = flexview_core::sequence::to_text(&segments);
+                self.copy_text(&ctx, text);
+            }
         }
         // Folders being watched: open files that appeared (`watch`).
         if !self.session.watches.is_empty() {
@@ -1001,7 +1064,9 @@ impl eframe::App for FlexviewApp {
         }
         let mut commands = Vec::new();
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            commands = self.viewport.show(ui, frame, &mut self.session.scene);
+            commands =
+                self.viewport
+                    .show(ui, frame, &mut self.session.scene, self.sequence.hovered);
         });
         for c in commands {
             self.execute(&c);

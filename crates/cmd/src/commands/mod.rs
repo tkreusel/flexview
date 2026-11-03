@@ -264,8 +264,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "info",
         &[],
-        "info models [spec]",
-        "list models with length, mean pLDDT and RMSD",
+        "info models [spec] | info sequence [spec]",
+        "list models with length, mean pLDDT and RMSD, or print sequences",
         series::info,
     ),
     def(

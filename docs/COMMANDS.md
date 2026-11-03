@@ -239,7 +239,38 @@ options, no 2D labels.
 - The model panel's **Table** button shows the same numbers as a sortable
   table (click a header; click a row to view the model, double-click to
   show only it). `ui models table|cards` switches from commands.
+- `info sequence [spec]`: one-letter sequence of the specified polymer
+  residues (all chains without a spec): plain letters for one stretch,
+  FASTA (`>name #1/A:5-20`) for several chains or stretches.
 - `ui tool show|hide models|log|sequence|pae`: show or hide panels.
+
+### Sequence viewer
+
+**Δ** flexview's own design (not ChimeraX's viewer). `ui tool show
+sequence` or View ▸ Sequence panel opens a strip above the 3D view with
+one row per polymer chain:
+
+- Residues are letters on their cartoon color (so pLDDT and other
+  colorings show), helices get a pink and strands a yellow stripe, selected
+  residues an accent outline. The ruler numbers the row under the pointer.
+- **Rows** menu: *Shown models* (default; flipping with PageDown leaves one
+  row), *Selected models* or *All models*.
+- Columns are residue numbers, so chains with different start numbers or
+  missing residues line up. **Differences** dims residues equal to the
+  first row and draws them as `·`: design mutations stand out.
+- **Find motif**: highlights matches (`.` = any residue, e.g. `C..C`); Enter
+  selects them.
+- When the chains are wider than the panel, an **overview** strip shows
+  the whole length with the visible window; click or drag to jump.
+- Click a residue to select it, drag to select a block (across several
+  rows), shift adds, double-click views it; click a row label to select the
+  chain; click empty space to clear.
+- Hovering a residue rings it in the 3D view; hovering in 3D outlines it
+  here.
+- **Ctrl+C** copies the selected residues (wherever they were selected) as
+  in `info sequence`, unless a text field has focus or the pointer is over
+  the log. **Copy** does the same, or copies all rows as FASTA when nothing
+  is selected.
 
 ## Aliases, presets, startup
 

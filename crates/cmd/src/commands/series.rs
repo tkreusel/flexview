@@ -86,8 +86,13 @@ fn flip(s: &mut Session, ids: &[ModelId], dir: isize) -> Result<(), CmdError> {
 /// `info models [spec]`: one line per model with length, mean pLDDT
 /// (B-factor) and the RMSD of its last superposition.
 pub fn info(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if a.eat("sequence") || a.eat("sequences") {
+        return info_sequence(s, a);
+    }
     if !a.eat("models") {
-        return Err(CmdError::Usage("expected \"models\"".into()));
+        return Err(CmdError::Usage(
+            "expected \"models\" or \"sequence\"".into(),
+        ));
     }
     let ids = models_of(s, a)?;
     a.finish()?;
@@ -105,5 +110,20 @@ pub fn info(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         lines.push(line);
     }
     s.log.info(lines.join("\n"));
+    Ok(())
+}
+
+/// `info sequence [spec]`: the one-letter sequence of the specified
+/// residues (all chains without a spec), FASTA when there are several runs.
+fn info_sequence(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let spec = a.spec()?;
+    a.finish()?;
+    let sel = resolve(s, spec.as_ref());
+    let segments = flexview_core::sequence::segments(&s.scene, &sel);
+    if segments.is_empty() {
+        return Err(CmdError::Failed("no polymer residues specified".into()));
+    }
+    let text = flexview_core::sequence::to_text(&segments);
+    s.log.info(text.trim_end().to_string());
     Ok(())
 }

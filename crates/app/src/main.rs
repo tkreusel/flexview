@@ -10,6 +10,7 @@
 
 mod app;
 mod saver;
+mod sequence;
 mod theme;
 mod viewport;
 

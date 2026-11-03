@@ -16,6 +16,7 @@ pub mod name;
 pub mod residue;
 pub mod scene;
 pub mod selection;
+pub mod sequence;
 pub mod structure;
 pub mod templates;
 

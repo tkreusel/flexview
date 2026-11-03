@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use flexview_core::glam::{Affine3A, Vec3};
 use flexview_core::structure::NONE;
-use flexview_core::{Scene, Structure};
+use flexview_core::{ModelId, Scene, Structure};
 use flexview_gfx::{Hit, HitKind, Renderer, wgpu};
 
 use crate::theme;
@@ -30,6 +30,9 @@ pub struct Viewport {
     pub view_size: Rc<Cell<[u32; 2]>>,
     texture: Option<(egui::TextureId, u64)>,
     hover: Option<([u32; 2], Option<Hit>)>,
+    /// What the pointer is over now (the last pick, if it is for the
+    /// pointer position); `None` when the pointer is elsewhere.
+    hit_now: Option<Hit>,
     last_pick_key: u64,
 }
 
@@ -40,6 +43,7 @@ impl Viewport {
             view_size: Rc::new(Cell::new([1200, 900])),
             texture: None,
             hover: None,
+            hit_now: None,
             last_pick_key: 0,
         }
     }
@@ -48,12 +52,25 @@ impl Viewport {
         self.renderer.as_ref()
     }
 
-    /// Draw the view and handle its input. Returns commands to run.
+    /// Residue under the pointer (for the sequence viewer).
+    pub fn hovered_residue(&self, scene: &Scene) -> Option<(ModelId, u32)> {
+        let hit = self.hit_now?;
+        let st = &scene.get(hit.model)?.structure;
+        let r = match hit.kind {
+            HitKind::Residue => hit.index,
+            HitKind::Atom | HitKind::Bond => *st.atoms.residue.get(hit.index as usize)?,
+        };
+        ((r as usize) < st.residues.len()).then_some((hit.model, r))
+    }
+
+    /// Draw the view and handle its input. `marked` is a residue to ring
+    /// (hovered in the sequence viewer). Returns commands to run.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         frame: &eframe::Frame,
         scene: &mut Scene,
+        marked: Option<(ModelId, u32)>,
     ) -> Vec<String> {
         let mut commands = Vec::new();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -161,6 +178,10 @@ impl Viewport {
             }
             _ => None,
         };
+        self.hit_now = current_hit.flatten().filter(|_| !dragging);
+        if let Some((model, r)) = marked {
+            mark_residue(&painter, rect, scene, model, r);
+        }
         if let (Some(Some(hit)), Some(pos)) = (current_hit, response.hover_pos()) {
             if !dragging {
                 if let Some(text) = describe(scene, hit) {
@@ -345,6 +366,45 @@ pub fn hit_spec(scene: &Scene, hit: Hit) -> Option<String> {
         spec.push_str(&a);
     }
     Some(spec)
+}
+
+/// Ring around a residue's principal atom (CA), projected to the screen.
+fn mark_residue(painter: &egui::Painter, rect: Rect, scene: &Scene, model: ModelId, r: u32) {
+    let Some(m) = scene.get(model) else { return };
+    if !m.shown {
+        return;
+    }
+    let st = &m.structure;
+    let r = r as usize;
+    let atom = match st.residues.principal.get(r) {
+        Some(&p) if p != NONE => p as usize,
+        Some(_) => st.residues.atoms(r).start,
+        None => return,
+    };
+    let cam = &scene.camera;
+    let world = m.scene_coord(atom);
+    let (near, far) = cam.near_far(None);
+    let clip = cam.projection(near, far) * cam.view_matrix() * world.extend(1.0);
+    if clip.w <= 0.0 {
+        return;
+    }
+    let ndc = clip.truncate() / clip.w;
+    let p = Pos2::new(
+        rect.left() + (ndc.x + 1.0) * 0.5 * rect.width(),
+        rect.top() + (1.0 - ndc.y) * 0.5 * rect.height(),
+    );
+    if !rect.contains(p) {
+        return;
+    }
+    // About 2.5 Å on screen, at least 7 points.
+    let px_per_a = rect.height() / (2.0 * clip.w * (cam.fov_y * 0.5).tan());
+    let radius = (2.5 * px_per_a).clamp(7.0, 40.0);
+    painter.circle_stroke(
+        p,
+        radius + 1.5,
+        Stroke::new(3.5, Color32::from_black_alpha(140)),
+    );
+    painter.circle_stroke(p, radius, Stroke::new(2.0, Color32::WHITE));
 }
 
 fn hover_label(painter: &egui::Painter, pointer: Pos2, text: &str) {

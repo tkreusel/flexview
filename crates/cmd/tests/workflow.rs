@@ -831,3 +831,17 @@ fn watch_opens_new_files() {
     assert!(run(&mut s, "watch no_such_folder").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn info_sequence_prints_plain_or_fasta() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb; info sequence #1/A:1-4").unwrap();
+    assert!(s.log.text().ends_with("GCCS"), "{}", s.log.text());
+    run(&mut s, "log clear; info sequence #1:1-3,6").unwrap();
+    let log = s.log.text();
+    assert!(
+        log.contains(">1a0m.pdb #1/A:1-3\nGCC\n>1a0m.pdb #1/A:6\nP\n>1a0m.pdb #1/B:1-3\nGCC"),
+        "{log}"
+    );
+    assert!(run(&mut s, "info sequence #1@zz").is_err());
+}
