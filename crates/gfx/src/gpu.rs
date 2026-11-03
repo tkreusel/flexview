@@ -76,6 +76,8 @@ pub struct FrameUniform {
     pub light: [f32; 4],
     pub shade: [f32; 4],
     pub fog_color: [f32; 4],
+    /// x: lighting only (white surfaces).
+    pub mode: [f32; 4],
 }
 
 #[repr(C)]
@@ -664,36 +666,39 @@ impl Target {
     }
 }
 
-/// 1x1 targets for the on-demand pick pass.
+/// Targets for the pick pass: 1x1 on demand under the pointer, or the
+/// full frame for SVG tracing (then the depth is read back too).
 pub struct PickTarget {
     pub id: wgpu::Texture,
     pub id_view: wgpu::TextureView,
+    pub depth_texture: wgpu::Texture,
     pub depth: wgpu::TextureView,
 }
 
 impl PickTarget {
-    pub fn new(device: &wgpu::Device) -> PickTarget {
+    pub fn new(device: &wgpu::Device, size: [u32; 2]) -> PickTarget {
         use wgpu::TextureUsages as U;
         let id = texture(
             device,
             "pick id",
-            [1, 1],
+            size,
             1,
             ID_FORMAT,
             U::RENDER_ATTACHMENT | U::COPY_SRC,
         );
-        let depth = texture(
+        let depth_texture = texture(
             device,
             "pick depth",
-            [1, 1],
+            size,
             1,
             DEPTH_FORMAT,
-            U::RENDER_ATTACHMENT,
+            U::RENDER_ATTACHMENT | U::COPY_SRC,
         );
         PickTarget {
             id_view: id.create_view(&Default::default()),
-            depth: depth.create_view(&Default::default()),
+            depth: depth_texture.create_view(&Default::default()),
             id,
+            depth_texture,
         }
     }
 }

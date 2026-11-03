@@ -103,6 +103,36 @@ pub struct Renderer {
     adapter_info: String,
 }
 
+/// What a scene pass draws besides the plain scene.
+#[derive(Clone, Copy)]
+pub(crate) struct PassOptions {
+    /// Lighting only: every surface mid gray, no specular, no depth cue
+    /// (SVG shade bands).
+    pub white: bool,
+    /// Silhouettes and the selection outline.
+    pub outlines: bool,
+}
+
+impl PassOptions {
+    pub const NORMAL: PassOptions = PassOptions {
+        white: false,
+        outlines: true,
+    };
+}
+
+/// Images of one frame for SVG tracing, all `size` pixels, row-major.
+pub(crate) struct TraceImages {
+    pub size: [u32; 2],
+    /// Pick IDs: model, flags, item low, item high (model 0 = background).
+    pub ids: Vec<[u16; 4]>,
+    /// View depth (distance in front of the camera); `far` for background.
+    pub depth: Vec<f32>,
+    /// Lighting only (gray, RGBA8), if requested.
+    pub light: Option<Vec<u8>>,
+    pub near: f32,
+    pub far: f32,
+}
+
 /// Camera-derived values for one frame.
 struct FrameSetup {
     view: Mat4,
@@ -240,7 +270,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("view"),
             });
-        let frame = self.encode(&mut encoder, &target, scene, scale);
+        let frame = self.encode(&mut encoder, &target, scene, scale, PassOptions::NORMAL);
 
         let pick = pick.filter(|p| {
             p[0] < size[0] && p[1] < size[1] && self.pick.state.load(Ordering::Acquire) == PICK_IDLE
@@ -336,6 +366,17 @@ impl Renderer {
         height: u32,
         supersample: u32,
     ) -> Result<Vec<u8>, GfxError> {
+        self.render_image_with(scene, width, height, supersample, PassOptions::NORMAL)
+    }
+
+    pub(crate) fn render_image_with(
+        &mut self,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+        supersample: u32,
+        opts: PassOptions,
+    ) -> Result<Vec<u8>, GfxError> {
         if width == 0 || height == 0 {
             return Err(GfxError::Size(width, height));
         }
@@ -358,19 +399,45 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("image"),
             });
-        self.encode(&mut encoder, &target, scene, ss as f32);
-        let row = size[0] as u64 * 4;
+        self.encode(&mut encoder, &target, scene, ss as f32, opts);
+        let readback = self.copy_out(
+            &mut encoder,
+            &target.out_color,
+            wgpu::TextureAspect::All,
+            size,
+            4,
+        );
+        self.queue.submit([encoder.finish()]);
+        let big = self.read_back(readback)?;
+        Ok(downsample(&big, size[0], size[1], ss))
+    }
+
+    /// Copy a texture into a new mappable buffer (rows padded to 256 bytes).
+    fn copy_out(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        aspect: wgpu::TextureAspect,
+        size: [u32; 2],
+        bytes_per_pixel: u32,
+    ) -> Readback {
+        let row = size[0] as u64 * bytes_per_pixel as u64;
         let padded = row.div_ceil(256) * 256;
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("image readback"),
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
             size: padded * size[1] as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            target.out_color.as_image_copy(),
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect,
+            },
             wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
+                buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded as u32),
@@ -383,33 +450,184 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        self.queue.submit([encoder.finish()]);
+        Readback {
+            buffer,
+            row: row as usize,
+            padded: padded as usize,
+            rows: size[1] as usize,
+        }
+    }
+
+    /// Wait for a submitted [`Self::copy_out`] and return the unpadded bytes.
+    fn read_back(&self, rb: Readback) -> Result<Vec<u8>, GfxError> {
         let state = Arc::new(AtomicU8::new(PICK_PENDING));
         let s2 = state.clone();
-        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            s2.store(
-                if r.is_ok() { PICK_READY } else { PICK_FAILED },
-                Ordering::Release,
-            );
-        });
+        rb.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                s2.store(
+                    if r.is_ok() { PICK_READY } else { PICK_FAILED },
+                    Ordering::Release,
+                );
+            });
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         if state.load(Ordering::Acquire) != PICK_READY {
             return Err(GfxError::Readback);
         }
-        let big: Vec<u8> = {
-            let data = readback
+        let out = {
+            let data = rb
+                .buffer
                 .slice(..)
                 .get_mapped_range()
                 .map_err(|_| GfxError::Readback)?;
-            let mut out = Vec::with_capacity((row * size[1] as u64) as usize);
-            for y in 0..size[1] as usize {
-                let start = y * padded as usize;
-                out.extend_from_slice(&data[start..start + row as usize]);
+            let mut out = Vec::with_capacity(rb.row * rb.rows);
+            for y in 0..rb.rows {
+                let start = y * rb.padded;
+                out.extend_from_slice(&data[start..start + rb.row]);
             }
             out
         };
-        readback.unmap();
-        Ok(downsample(&big, size[0], size[1], ss))
+        rb.buffer.unmap();
+        Ok(out)
+    }
+
+    /// Render the images SVG export traces, at `size` pixels: pick IDs and
+    /// depth, plus the lighting-only image if `want_light`. `scale` is
+    /// trace pixels per output pixel.
+    pub(crate) fn render_trace(
+        &mut self,
+        scene: &Scene,
+        size: [u32; 2],
+        scale: f32,
+        want_light: bool,
+    ) -> Result<TraceImages, GfxError> {
+        let light = if want_light {
+            self.pipelines(1);
+            let target = Target::new(&self.device, &self.pipelines[&1], size);
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("trace light"),
+                });
+            let opts = PassOptions {
+                white: true,
+                outlines: false,
+            };
+            self.encode(&mut encoder, &target, scene, scale, opts);
+            let rb = self.copy_out(
+                &mut encoder,
+                &target.out_color,
+                wgpu::TextureAspect::All,
+                size,
+                4,
+            );
+            // Submitted before the ID pass rewrites the frame uniform.
+            self.queue.submit([encoder.finish()]);
+            Some(self.read_back(rb)?)
+        } else {
+            None
+        };
+
+        // Pick IDs for the whole frame with the normal projection.
+        self.sync(scene);
+        let setup = self.setup_frame(scene, size, false);
+        self.write_model_uniforms(scene, setup.view);
+        self.queue.write_buffer(
+            &self.pick_frame_buffer,
+            0,
+            bytemuck::bytes_of(&setup.uniform),
+        );
+        if self.pick_pipelines.is_none() {
+            self.pick_pipelines = Some((
+                ScenePipelines::new(&self.device, &self.layouts, 1, true),
+                PickTarget::new(&self.device, [1, 1]),
+            ));
+        }
+        let pick_target = PickTarget::new(&self.device, size);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("trace ids"),
+            });
+        {
+            let (pipes, _) = self.pick_pipelines.as_ref().expect("pick pipelines");
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("trace ids"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &pick_target.id_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &pick_target.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.pick_frame_bind_group, &[]);
+            let drawn: Vec<&GpuModel> = scene
+                .models()
+                .iter()
+                .filter(|m| m.shown)
+                .filter_map(|m| self.models.get(&m.id))
+                .collect();
+            draw_models(&mut pass, pipes, &drawn, None);
+        }
+        let ids_rb = self.copy_out(
+            &mut encoder,
+            &pick_target.id,
+            wgpu::TextureAspect::All,
+            size,
+            8,
+        );
+        let depth_rb = self.copy_out(
+            &mut encoder,
+            &pick_target.depth_texture,
+            wgpu::TextureAspect::DepthOnly,
+            size,
+            4,
+        );
+        self.queue.submit([encoder.finish()]);
+        let ids_raw = self.read_back(ids_rb)?;
+        let depth_raw = self.read_back(depth_rb)?;
+        let ids = ids_raw
+            .par_chunks_exact(8)
+            .map(|c| {
+                [
+                    u16::from_le_bytes([c[0], c[1]]),
+                    u16::from_le_bytes([c[2], c[3]]),
+                    u16::from_le_bytes([c[4], c[5]]),
+                    u16::from_le_bytes([c[6], c[7]]),
+                ]
+            })
+            .collect();
+        let (near, far) = (setup.near, setup.far);
+        let depth = depth_raw
+            .par_chunks_exact(4)
+            .map(|c| {
+                let d = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                // Same linearization as the post pass.
+                near * far / (far - d * (far - near))
+            })
+            .collect();
+        Ok(TraceImages {
+            size,
+            ids,
+            depth,
+            light,
+            near,
+            far,
+        })
     }
 
     /// [`Self::render_image`] and write it as PNG.
@@ -563,7 +781,7 @@ impl Renderer {
         );
     }
 
-    fn setup_frame(&self, scene: &Scene, size: [u32; 2]) -> FrameSetup {
+    fn setup_frame(&self, scene: &Scene, size: [u32; 2], white: bool) -> FrameSetup {
         let mut cam = scene.camera;
         cam.aspect = size[0] as f32 / size[1] as f32;
         let spheres: Vec<Sphere> = scene
@@ -601,15 +819,20 @@ impl Renderer {
                 0.8 * g.lighting.key_intensity,
                 0.8 * g.lighting.fill_intensity,
                 0.8 * g.lighting.ambient_intensity,
-                g.material.specular,
+                if white { 0.0 } else { g.material.specular },
             ],
             shade: [
                 g.material.exponent,
                 near + 0.5 * (far - near),
                 far,
-                if g.lighting.depth_cue { 1.0 } else { 0.0 },
+                if g.lighting.depth_cue && !white {
+                    1.0
+                } else {
+                    0.0
+                },
             ],
             fog_color: bg,
+            mode: [if white { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         FrameSetup {
             view,
@@ -632,7 +855,7 @@ impl Renderer {
         if self.pick_pipelines.is_none() {
             self.pick_pipelines = Some((
                 ScenePipelines::new(&self.device, &self.layouts, 1, true),
-                PickTarget::new(&self.device),
+                PickTarget::new(&self.device, [1, 1]),
             ));
         }
         let (w, h) = (size[0] as f32, size[1] as f32);
@@ -685,6 +908,22 @@ impl Renderer {
         draw_models(&mut pass, pipes, &drawn, None);
     }
 
+    fn write_model_uniforms(&self, scene: &Scene, view: Mat4) {
+        for m in scene.models().iter().filter(|m| m.shown) {
+            let Some(gm) = self.models.get(&m.id) else {
+                continue;
+            };
+            let model_view = view * Mat4::from(m.position);
+            let u = ModelUniform {
+                model_view: model_view.to_cols_array_2d(),
+                normal_mat: model_view.inverse().transpose().to_cols_array_2d(),
+                id: [m.id.0.min(u16::MAX as u32), 0, 0, 0],
+            };
+            self.queue
+                .write_buffer(&gm.uniform, 0, bytemuck::bytes_of(&u));
+        }
+    }
+
     /// Scene pass and post pass into `target`. Returns the frame uniform.
     fn encode(
         &mut self,
@@ -692,10 +931,11 @@ impl Renderer {
         target: &Target,
         scene: &Scene,
         scale: f32,
+        opts: PassOptions,
     ) -> FrameUniform {
         self.sync(scene);
         let start = Instant::now();
-        let setup = self.setup_frame(scene, target.size);
+        let setup = self.setup_frame(scene, target.size, opts.white);
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&setup.uniform));
         let g = &scene.graphics;
@@ -709,9 +949,17 @@ impl Renderer {
             sil_color: rgba_f32(g.silhouette_color),
             sel_color: SELECTION_COLOR,
             flags: [
-                if g.silhouettes { 1.0 } else { 0.0 },
+                if g.silhouettes && opts.outlines {
+                    1.0
+                } else {
+                    0.0
+                },
                 (2.0 * scale).round(),
-                if scene.selection.is_empty() { 0.0 } else { 1.0 },
+                if scene.selection.is_empty() || !opts.outlines {
+                    0.0
+                } else {
+                    1.0
+                },
                 if g.lighting.ambient_occlusion {
                     AO_STRENGTH
                 } else {
@@ -722,21 +970,13 @@ impl Renderer {
         self.queue
             .write_buffer(&target.post_buffer, 0, bytemuck::bytes_of(&post));
 
-        let mut drawn: Vec<&GpuModel> = Vec::new();
-        for m in scene.models().iter().filter(|m| m.shown) {
-            let Some(gm) = self.models.get(&m.id) else {
-                continue;
-            };
-            let model_view = setup.view * Mat4::from(m.position);
-            let u = ModelUniform {
-                model_view: model_view.to_cols_array_2d(),
-                normal_mat: model_view.inverse().transpose().to_cols_array_2d(),
-                id: [m.id.0.min(u16::MAX as u32), 0, 0, 0],
-            };
-            self.queue
-                .write_buffer(&gm.uniform, 0, bytemuck::bytes_of(&u));
-            drawn.push(gm);
-        }
+        self.write_model_uniforms(scene, setup.view);
+        let drawn: Vec<&GpuModel> = scene
+            .models()
+            .iter()
+            .filter(|m| m.shown)
+            .filter_map(|m| self.models.get(&m.id))
+            .collect();
 
         let mut stats = FrameStats {
             models: drawn.len(),
@@ -867,6 +1107,13 @@ impl Renderer {
     }
 }
 
+struct Readback {
+    buffer: wgpu::Buffer,
+    row: usize,
+    padded: usize,
+    rows: usize,
+}
+
 /// Ribbons first (plain depth lets them reject hidden fragments early),
 /// then atoms, then bonds.
 fn draw_models(
@@ -986,7 +1233,16 @@ fn downsample(src: &[u8], w: u32, h: u32, f: u32) -> Vec<u8> {
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), GfxError> {
     let file = std::fs::File::create(path)?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encode_png(std::io::BufWriter::new(file), width, height, rgba)
+}
+
+pub(crate) fn encode_png<W: std::io::Write>(
+    out: W,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), GfxError> {
+    let mut enc = png::Encoder::new(out, width, height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);

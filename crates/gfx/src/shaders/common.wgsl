@@ -15,6 +15,8 @@ struct Frame {
     // specular exponent, depth cue start, depth cue end (view depth), depth cue on
     shade: vec4<f32>,
     fog_color: vec4<f32>,
+    // x: lighting only (every surface white, for SVG shade bands)
+    mode: vec4<f32>,
 };
 
 struct ModelU {
@@ -73,7 +75,9 @@ fn shade(color: vec3<f32>, n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     }
     // Ambient a little brighter from above (sky) than from below.
     let ambient = frame.light.z * (0.85 + 0.15 * n.y);
-    var c = color * (frame.light.x * kd + frame.light.y * fd + ambient) + vec3<f32>(frame.light.w * spec);
+    // Mid gray rather than white so bright lighting does not clip.
+    let base = select(color, vec3<f32>(0.5), frame.mode.x > 0.5);
+    var c = base * (frame.light.x * kd + frame.light.y * fd + ambient) + vec3<f32>(frame.light.w * spec);
     if frame.shade.w > 0.5 {
         let d = -p.z;
         let dim = clamp((frame.shade.z - d) / max(frame.shade.z - frame.shade.y, 1e-4), 0.0, 1.0);

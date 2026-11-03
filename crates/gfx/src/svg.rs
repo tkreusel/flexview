@@ -1,0 +1,817 @@
+//! `save x.svg`: vector export by tracing a high-resolution ID render
+//! (docs/ARCHITECTURE.md § SVG export).
+//!
+//! 1. The renderer draws the frame at `trace_scale`× size: pick IDs and
+//!    depth (what every pixel shows) and, for shade bands, a lighting-only
+//!    image (surfaces gray, ambient occlusion kept).
+//! 2. Pixels get labels: one per (object, shade band), where an object is
+//!    a ribbon residue, an atom or the bonds' halves of one atom. Bands
+//!    come from the lighting, blurred along each surface; specks below
+//!    about one output pixel are merged into a neighbor.
+//! 3. `flexview_vector` traces the labels into shared boundary curves;
+//!    boundaries with a depth jump (or against the background) become
+//!    silhouette strokes, like `graphics silhouettes` on screen.
+//! 4. The SVG groups paths by model, chain and residue. Fills are the
+//!    display color times one lighting level per band (the same for the
+//!    whole picture, so a band runs on smoothly across residues); `flat`
+//!    uses the display color alone.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::path::Path;
+
+use flexview_core::{ModelId, Rgba, Scene};
+use flexview_vector::{FitOptions, Labels, OUTSIDE, path, trace};
+use rayon::prelude::*;
+
+use crate::renderer::{PassOptions, TraceImages, encode_png};
+use crate::{GfxError, Renderer};
+
+/// Most pixels traced; about 30 bytes per pixel are held during export.
+const MAX_TRACE_PIXELS: u64 = 16_000_000;
+/// Width (output px) of the stroke each fill gets in its own color, so
+/// antialiasing does not show hairline seams between neighbors.
+const SEAM: f32 = 0.5;
+
+const KIND_ATOM: u8 = 1;
+const KIND_BOND: u8 = 2;
+const KIND_RIBBON: u8 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SvgStyle {
+    /// Flat shade bands from the lighting (with ambient occlusion), each
+    /// filled with the mean rendered color.
+    Banded,
+    /// One fill per residue / atom in its display color.
+    Flat,
+    /// Embedded image of the render under vector outlines.
+    Raster,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SvgOptions {
+    pub width: u32,
+    pub height: u32,
+    /// Trace resolution, in trace pixels per output pixel.
+    pub trace_scale: u32,
+    /// Shade bands per surface (`Banded` only).
+    pub bands: u32,
+    pub style: SvgStyle,
+    /// Supersampling of the embedded image (`Raster` only).
+    pub supersample: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SvgSummary {
+    pub paths: usize,
+    pub bytes: usize,
+    /// The trace scale used (lowered for very large images).
+    pub trace_scale: u32,
+}
+
+pub struct SvgDocument {
+    pub text: String,
+    pub summary: SvgSummary,
+}
+
+impl Renderer {
+    /// Render the scene as an SVG document.
+    pub fn render_svg(&mut self, scene: &Scene, o: &SvgOptions) -> Result<SvgDocument, GfxError> {
+        let (w, h) = (o.width, o.height);
+        let max = self.device().limits().max_texture_dimension_2d;
+        if w == 0 || h == 0 || w > max || h > max {
+            return Err(GfxError::Size(w, h));
+        }
+        let mut s = o.trace_scale.clamp(1, 8);
+        while s > 1
+            && (w * s > max || h * s > max || (w * s) as u64 * (h * s) as u64 > MAX_TRACE_PIXELS)
+        {
+            s -= 1;
+        }
+        let bands = match o.style {
+            SvgStyle::Banded => o.bands.clamp(1, 8),
+            _ => 1,
+        };
+        let images = self.render_trace(scene, [w * s, h * s], s as f32, bands > 1)?;
+        let raster = match o.style {
+            SvgStyle::Raster => {
+                let opts = PassOptions {
+                    white: false,
+                    outlines: false,
+                };
+                let pixels = self.render_image_with(scene, w, h, o.supersample, opts)?;
+                let mut png = Vec::new();
+                encode_png(&mut png, w, h, &pixels)?;
+                Some(png)
+            }
+            _ => None,
+        };
+        Ok(build(
+            scene,
+            &images,
+            s,
+            bands,
+            o.style,
+            [w, h],
+            raster.as_deref(),
+        ))
+    }
+
+    /// [`Self::render_svg`] and write it to `path`.
+    pub fn save_svg(
+        &mut self,
+        scene: &Scene,
+        path: &Path,
+        o: &SvgOptions,
+    ) -> Result<SvgSummary, GfxError> {
+        let doc = self.render_svg(scene, o)?;
+        std::fs::write(path, doc.text.as_bytes())?;
+        Ok(doc.summary)
+    }
+}
+
+/// What a traced region shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Obj {
+    model: u16,
+    kind: u8,
+    /// Residue for ribbons, atom for atoms and bond halves.
+    index: u32,
+}
+
+/// Per pixel: 0 for background, else 1 + index into the object list.
+fn objects(ids: &[[u16; 4]]) -> (Vec<u32>, Vec<Obj>) {
+    let mut map: HashMap<Obj, u32> = HashMap::new();
+    let mut list = Vec::new();
+    let mut out = Vec::with_capacity(ids.len());
+    let mut last: Option<([u16; 4], u32)> = None;
+    for id in ids {
+        if id[0] == 0 {
+            out.push(0);
+            continue;
+        }
+        // Ignore the selection bit.
+        let key = [id[0], id[1] & !1, id[2], id[3]];
+        if let Some((k, v)) = last
+            && k == key
+        {
+            out.push(v);
+            continue;
+        }
+        let obj = Obj {
+            model: key[0],
+            kind: (key[1] >> 1) as u8,
+            index: key[2] as u32 | (key[3] as u32) << 16,
+        };
+        let v = *map.entry(obj).or_insert_with(|| {
+            list.push(obj);
+            list.len() as u32
+        });
+        last = Some((key, v));
+        out.push(v);
+    }
+    (out, list)
+}
+
+/// Shade bands from the lighting-only image. Lighting is blurred over
+/// radius `r` within each surface (`surface` ids; no blurring across depth
+/// jumps), which smooths ambient-occlusion noise, then split into `bands`
+/// equal steps between the 2nd and 98th percentile. Returns the band per
+/// pixel and the mean lighting factor of each band (1 = full display color).
+#[allow(clippy::too_many_arguments)]
+fn shade_bands(
+    surface: &[u32],
+    depth: &[f32],
+    jump: f32,
+    light: &[u8],
+    w: usize,
+    h: usize,
+    r: usize,
+    bands: u32,
+) -> (Vec<u8>, Vec<f32>) {
+    // The lighting pass draws surfaces at 0.5, so a factor f shows as f / 2.
+    let l: Vec<f32> = light
+        .par_chunks_exact(4)
+        .map(|c| c[0] as f32 / 255.0 * 2.0)
+        .collect();
+    let blur = |src: &[f32], horizontal: bool| -> Vec<f32> {
+        let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+        let at = move |o: usize, i: usize| if horizontal { o * w + i } else { i * w + o };
+        let lines: Vec<Vec<f32>> = (0..outer)
+            .into_par_iter()
+            .map(|o| {
+                (0..inner)
+                    .map(|i| {
+                        let me = at(o, i);
+                        if surface[me] == 0 {
+                            return 0.0;
+                        }
+                        let (mut sum, mut n) = (0.0f32, 0u32);
+                        for j in i.saturating_sub(r)..(i + r + 1).min(inner) {
+                            let p = at(o, j);
+                            if surface[p] == surface[me] && (depth[p] - depth[me]).abs() <= jump {
+                                sum += src[p];
+                                n += 1;
+                            }
+                        }
+                        sum / n.max(1) as f32
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut dst = vec![0.0f32; src.len()];
+        for (o, line) in lines.into_iter().enumerate() {
+            for (i, v) in line.into_iter().enumerate() {
+                dst[at(o, i)] = v;
+            }
+        }
+        dst
+    };
+    let smooth = blur(&blur(&l, true), false);
+    let mut values: Vec<f32> = smooth
+        .iter()
+        .zip(surface)
+        .filter(|(_, s)| **s != 0)
+        .map(|(v, _)| *v)
+        .collect();
+    let (lo, hi) = if values.is_empty() {
+        (0.0, 1.0)
+    } else {
+        let n = values.len();
+        let (_, lo, _) = values.select_nth_unstable_by(n / 50, f32::total_cmp);
+        let lo = *lo;
+        let (_, hi, _) = values.select_nth_unstable_by(n - 1 - n / 50, f32::total_cmp);
+        (lo, *hi)
+    };
+    let span = (hi - lo).max(1e-3);
+    let band: Vec<u8> = smooth
+        .par_iter()
+        .map(|v| (((v - lo) / span * bands as f32).floor()).clamp(0.0, bands as f32 - 1.0) as u8)
+        .collect();
+    let mut sums = vec![(0.0f64, 0u64); bands as usize];
+    for ((b, v), s) in band.iter().zip(&l).zip(surface) {
+        if *s != 0 {
+            let e = &mut sums[*b as usize];
+            e.0 += *v as f64;
+            e.1 += 1;
+        }
+    }
+    // Empty bands get the middle of their range.
+    let levels = sums
+        .iter()
+        .enumerate()
+        .map(|(b, &(sum, n))| {
+            if n > 0 {
+                (sum / n as f64) as f32
+            } else {
+                lo + span * (b as f32 + 0.5) / bands as f32
+            }
+        })
+        .collect();
+    (band, levels)
+}
+
+/// Merge small connected components into a neighbor: shade-band specks
+/// below `band_speck` pixels into another band of the same object, any
+/// component below `speck` pixels into its most common neighbor.
+fn clean_specks(
+    labels: &mut [u32],
+    w: usize,
+    h: usize,
+    bands: u32,
+    speck: usize,
+    band_speck: usize,
+) {
+    let object_of = |l: u32| if l == 0 { 0 } else { (l - 1) / bands + 1 };
+    let limit = speck.max(band_speck);
+    let mut visited = vec![false; labels.len()];
+    let mut comp: Vec<usize> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut counts: Vec<(u32, u32)> = Vec::new();
+    for start in 0..labels.len() {
+        if visited[start] {
+            continue;
+        }
+        let lab = labels[start];
+        comp.clear();
+        stack.push(start);
+        visited[start] = true;
+        while let Some(p) = stack.pop() {
+            comp.push(p);
+            let (x, y) = (p % w, p / w);
+            let mut visit = |q: usize| {
+                if !visited[q] && labels[q] == lab {
+                    visited[q] = true;
+                    stack.push(q);
+                }
+            };
+            if x > 0 {
+                visit(p - 1);
+            }
+            if x + 1 < w {
+                visit(p + 1);
+            }
+            if y > 0 {
+                visit(p - w);
+            }
+            if y + 1 < h {
+                visit(p + w);
+            }
+        }
+        if comp.len() >= limit {
+            continue;
+        }
+        counts.clear();
+        for &p in &comp {
+            let (x, y) = (p % w, p / w);
+            let mut add = |q: usize| {
+                let l = labels[q];
+                if l != lab {
+                    match counts.iter_mut().find(|c| c.0 == l) {
+                        Some(c) => c.1 += 1,
+                        None => counts.push((l, 1)),
+                    }
+                }
+            };
+            if x > 0 {
+                add(p - 1);
+            }
+            if x + 1 < w {
+                add(p + 1);
+            }
+            if y > 0 {
+                add(p - w);
+            }
+            if y + 1 < h {
+                add(p + w);
+            }
+        }
+        let best = |same_object: bool| {
+            counts
+                .iter()
+                .filter(|c| !same_object || object_of(c.0) == object_of(lab))
+                .max_by_key(|c| (c.1, std::cmp::Reverse(c.0)))
+                .map(|c| c.0)
+        };
+        let mut choice = None;
+        if lab != 0 && comp.len() < band_speck {
+            choice = best(true);
+        }
+        if choice.is_none() && comp.len() < speck {
+            choice = best(false);
+        }
+        if let Some(c) = choice {
+            for &p in &comp {
+                labels[p] = c;
+            }
+        }
+    }
+}
+
+fn hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+fn rgb(c: Rgba) -> [u8; 3] {
+    [c[0], c[1], c[2]]
+}
+
+/// XML id characters only.
+fn id_part(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn unique_id(used: &mut HashSet<String>, base: String) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    for n in 2.. {
+        let id = format!("{base}_{n}");
+        if used.insert(id.clone()) {
+            return id;
+        }
+    }
+    unreachable!()
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn build(
+    scene: &Scene,
+    img: &TraceImages,
+    s: u32,
+    bands: u32,
+    style: SvgStyle,
+    out_size: [u32; 2],
+    raster_png: Option<&[u8]>,
+) -> SvgDocument {
+    let [tw, th] = [img.size[0] as usize, img.size[1] as usize];
+    let (obj, objs) = objects(&img.ids);
+    let g = &scene.graphics;
+    let jump = g.silhouette_depth_jump * (img.far - img.near);
+    let (band, levels) = match (&img.light, bands > 1) {
+        (Some(light), true) => {
+            // A model's ribbon is one surface; atoms and bonds are their own.
+            let surface: Vec<u32> = obj
+                .par_iter()
+                .map(|&o| match o {
+                    0 => 0,
+                    o => {
+                        let ob = objs[o as usize - 1];
+                        if ob.kind == KIND_RIBBON {
+                            0x8000_0000 | ob.model as u32
+                        } else {
+                            o
+                        }
+                    }
+                })
+                .collect();
+            let (b, l) = shade_bands(
+                &surface,
+                &img.depth,
+                jump,
+                light,
+                tw,
+                th,
+                2 * s as usize,
+                bands,
+            );
+            (Some(b), l)
+        }
+        _ => (None, vec![1.0]),
+    };
+    let mut labels: Vec<u32> = obj
+        .par_iter()
+        .enumerate()
+        .map(|(i, &o)| match o {
+            0 => 0,
+            o => (o - 1) * bands + band.as_ref().map_or(0, |b| b[i] as u32) + 1,
+        })
+        .collect();
+    let speck = (s * s).max(4) as usize;
+    let band_speck = if bands > 1 { (4 * s * s) as usize } else { 0 };
+    clean_specks(&mut labels, tw, th, bands, speck, band_speck);
+
+    let object_of = |l: u32| {
+        if l == 0 || l == OUTSIDE {
+            0
+        } else {
+            (l - 1) / bands + 1
+        }
+    };
+    let silhouettes = g.silhouettes;
+    let depth = &img.depth;
+    let labels_ref = &labels;
+    let outline = move |a: Option<usize>, b: Option<usize>| {
+        let (Some(a), Some(b)) = (a, b) else {
+            return false;
+        };
+        let (oa, ob) = (object_of(labels_ref[a]), object_of(labels_ref[b]));
+        silhouettes && oa != ob && (oa == 0 || ob == 0 || (depth[a] - depth[b]).abs() > jump)
+    };
+    // Object outlines follow the pixels closely; shade band edges are
+    // smoothed harder (they come from blurred, noisy lighting).
+    let edge_fit = FitOptions {
+        tolerance: (0.25 * s as f32).max(0.5),
+        ..FitOptions::default()
+    };
+    let band_fit = FitOptions {
+        tolerance: s as f32,
+        smoothing: 4 + 2 * s,
+        corner_angle: 90.0,
+    };
+    let fit = |a: u32, b: u32| {
+        if object_of(a) == object_of(b) {
+            band_fit
+        } else {
+            edge_fit
+        }
+    };
+    let tr = trace(
+        &Labels {
+            width: tw,
+            height: th,
+            data: &labels,
+        },
+        outline,
+        fit,
+    );
+
+    // Region fill colors: display color times the band's lighting level.
+    let mut colors: Vec<[u8; 3]> = vec![[0; 3]; objs.len() * bands as usize + 1];
+    for (k, o) in objs.iter().enumerate() {
+        let Some(m) = scene.get(ModelId(o.model as u32)) else {
+            continue;
+        };
+        let d = &m.structure.display;
+        let i = o.index as usize;
+        let base = match o.kind {
+            KIND_RIBBON => d.ribbon_color.get(i),
+            _ => d.atom_color.get(i),
+        }
+        .copied()
+        .map(rgb)
+        .unwrap_or([128; 3]);
+        for (b, level) in levels.iter().enumerate() {
+            colors[k * bands as usize + b + 1] =
+                base.map(|c| (c as f32 * level).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+
+    let order: HashMap<u16, usize> = scene
+        .models()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.id.0 as u16, i))
+        .collect();
+    // (model order, residue, kind rank, index, label, region index)
+    let mut entries: Vec<(usize, u32, u8, u32, u32, usize)> = Vec::new();
+    for (ri, (label, _)) in tr.regions.iter().enumerate() {
+        if *label == 0 {
+            continue;
+        }
+        let o = objs[((label - 1) / bands) as usize];
+        let Some(m) = scene.get(ModelId(o.model as u32)) else {
+            continue;
+        };
+        let residue = match o.kind {
+            KIND_RIBBON => o.index,
+            _ => m
+                .structure
+                .atoms
+                .residue
+                .get(o.index as usize)
+                .copied()
+                .unwrap_or(0),
+        };
+        let rank = match o.kind {
+            KIND_RIBBON => 0,
+            KIND_BOND => 1,
+            KIND_ATOM => 2,
+            _ => 3,
+        };
+        let mo = order.get(&o.model).copied().unwrap_or(usize::MAX);
+        entries.push((mo, residue, rank, o.index, *label, ri));
+    }
+    entries.sort_unstable();
+
+    let [w, h] = out_size;
+    let inv = 1.0 / s as f32;
+    let mut out = String::with_capacity(1 << 20);
+    let mut paths = 0usize;
+    let _ = write!(
+        out,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+         width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n\
+         <!-- flexview SVG export: style {}, {} shade band(s), traced at {s}x -->\n\
+         <rect id=\"background\" width=\"{w}\" height=\"{h}\" fill=\"{}\"/>\n",
+        match style {
+            SvgStyle::Banded => "banded",
+            SvgStyle::Flat => "flat",
+            SvgStyle::Raster => "raster",
+        },
+        bands,
+        hex(rgb(g.background)),
+    );
+    if let Some(png) = raster_png {
+        let _ = writeln!(
+            out,
+            "<image id=\"render\" width=\"{w}\" height=\"{h}\" xlink:href=\"data:image/png;base64,{}\"/>",
+            base64(png)
+        );
+    } else {
+        let mut used = HashSet::new();
+        let mut cur_model: Option<usize> = None;
+        let mut cur_chain: Option<u32> = None;
+        let mut cur_res: Option<u32> = None;
+        let models = scene.models();
+        let mut d = String::new();
+        for &(mo, residue, _, _, label, ri) in &entries {
+            let m = &models[mo];
+            let st = &m.structure;
+            let chain = st
+                .residues
+                .chain
+                .get(residue as usize)
+                .copied()
+                .unwrap_or(0);
+            if cur_model != Some(mo) {
+                if cur_res.is_some() {
+                    out.push_str("</g>\n</g>\n");
+                }
+                if cur_model.is_some() {
+                    out.push_str("</g>\n");
+                }
+                let id = unique_id(&mut used, format!("model-{}", m.id.0));
+                let _ = writeln!(
+                    out,
+                    "<g id=\"{id}\" stroke-width=\"{SEAM}\" stroke-linejoin=\"round\">"
+                );
+                cur_model = Some(mo);
+                cur_chain = None;
+                cur_res = None;
+            }
+            let chain_name = st
+                .chains
+                .id
+                .get(chain as usize)
+                .map(|n| id_part(&n.to_string()))
+                .unwrap_or_default();
+            if cur_chain != Some(chain) {
+                if cur_res.is_some() {
+                    out.push_str("</g>\n</g>\n");
+                }
+                let id = unique_id(&mut used, format!("m{}-{chain_name}", m.id.0));
+                let _ = writeln!(out, "<g id=\"{id}\">");
+                cur_chain = Some(chain);
+                cur_res = None;
+            }
+            if cur_res != Some(residue) {
+                if cur_res.is_some() {
+                    out.push_str("</g>\n");
+                }
+                let r = residue as usize;
+                let number = st.residues.number.get(r).copied().unwrap_or(0);
+                let ins = st.residues.insertion.get(r).copied().unwrap_or(b' ');
+                let ins = if ins == b' ' || ins == 0 {
+                    String::new()
+                } else {
+                    id_part(&(ins as char).to_string())
+                };
+                let id = unique_id(&mut used, format!("m{}-{chain_name}-{number}{ins}", m.id.0));
+                let _ = writeln!(out, "<g id=\"{id}\">");
+                cur_res = Some(residue);
+            }
+            d.clear();
+            for lp in &tr.regions[ri].1 {
+                path::region_loop(&mut d, &tr, lp, inv);
+            }
+            if d.is_empty() {
+                continue;
+            }
+            let c = hex(colors[label as usize]);
+            let _ = writeln!(out, "<path fill=\"{c}\" stroke=\"{c}\" d=\"{d}\"/>");
+            paths += 1;
+        }
+        if cur_res.is_some() {
+            out.push_str("</g>\n</g>\n");
+        }
+        if cur_model.is_some() {
+            out.push_str("</g>\n");
+        }
+    }
+
+    // Silhouettes, one path per model (owned by the nearer side).
+    let mut by_model: Vec<(usize, u32, String)> = Vec::new();
+    // Outline crumbs shorter than ~1.5 output px are noise from tiny depth
+    // steps (e.g. inside small, distant helices).
+    let min_len = (1.5 * s as f32) as usize;
+    for c in tr
+        .chains
+        .iter()
+        .filter(|c| c.outline && c.points.len() > min_len)
+    {
+        let (a, b) = c.first_sides(tw, th);
+        let side = |p: Option<usize>| p.filter(|&i| object_of(labels[i]) != 0);
+        let owner = match (side(a), side(b)) {
+            (Some(a), Some(b)) => {
+                if img.depth[a] <= img.depth[b] {
+                    a
+                } else {
+                    b
+                }
+            }
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => continue,
+        };
+        let o = objs[(object_of(labels[owner]) - 1) as usize];
+        let mo = order.get(&o.model).copied().unwrap_or(usize::MAX);
+        let k = match by_model.iter().position(|e| e.0 == mo) {
+            Some(k) => k,
+            None => {
+                by_model.push((mo, o.model as u32, String::new()));
+                by_model.len() - 1
+            }
+        };
+        path::chain(&mut by_model[k].2, c, inv);
+    }
+    if !by_model.is_empty() {
+        by_model.sort_by_key(|e| e.0);
+        let _ = writeln!(
+            out,
+            "<g id=\"outlines\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" \
+             stroke-linecap=\"round\" stroke-linejoin=\"round\">",
+            hex(rgb(g.silhouette_color)),
+            g.silhouette_width,
+        );
+        for (_, id, d) in &by_model {
+            let _ = writeln!(out, "<path id=\"outline-model-{id}\" d=\"{d}\"/>");
+            paths += 1;
+        }
+        out.push_str("</g>\n");
+    }
+    out.push_str("</svg>\n");
+    let bytes = out.len();
+    SvgDocument {
+        text: out,
+        summary: SvgSummary {
+            paths,
+            bytes,
+            trace_scale: s,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc4648() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn objects_ignore_selection_and_share_indices() {
+        let ids = [
+            [0, 0, 0, 0],
+            [1, 3 << 1, 5, 0],
+            [1, (3 << 1) | 1, 5, 0],
+            [2, 1 << 1, 7, 1],
+        ];
+        let (px, list) = objects(&ids);
+        assert_eq!(px, vec![0, 1, 1, 2]);
+        assert_eq!(list[1].index, 7 + 65536);
+        assert_eq!(list[1].kind, KIND_ATOM);
+    }
+
+    #[test]
+    fn specks_merge_into_neighbors() {
+        // A one-pixel band speck inside object 1 (bands = 2) and a lone
+        // pixel of another object.
+        let bands = 2;
+        #[rustfmt::skip]
+        let mut labels = vec![
+            1, 1, 1, 1,
+            1, 2, 1, 1,
+            1, 1, 1, 3,
+            1, 1, 1, 1,
+        ];
+        clean_specks(&mut labels, 4, 4, bands, 2, 4);
+        assert!(labels.iter().all(|&l| l == 1), "{labels:?}");
+    }
+
+    #[test]
+    fn bands_follow_lighting() {
+        // One surface, lighting increasing left to right.
+        let (w, h) = (8, 2);
+        let surface = vec![1u32; w * h];
+        let depth = vec![10.0f32; w * h];
+        let light: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let v = ((i % w) * 30) as u8;
+                [v, v, v, 255]
+            })
+            .collect();
+        let (b, levels) = shade_bands(&surface, &depth, 0.1, &light, w, h, 0, 2);
+        assert_eq!(&b[..w], &[0, 0, 0, 0, 1, 1, 1, 1]);
+        // Means of 0,30,60,90 and 120..210, as lighting factors (× 2 / 255).
+        assert!((levels[0] - 45.0 * 2.0 / 255.0).abs() < 1e-4);
+        assert!((levels[1] - 165.0 * 2.0 / 255.0).abs() < 1e-4);
+    }
+}

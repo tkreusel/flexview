@@ -128,22 +128,23 @@ Approach: trace a high-resolution ID render instead of exporting triangles
 (the GPU depth test resolves visibility and intersections; size scales with
 what is visible, not with triangle count). See DECISIONS.md.
 
-- [ ] Full-frame ID render at N× size: per pixel model / kind / residue or
-      atom, plus a quantized shade level (diffuse × AO, `bands n`); reuses
-      the `fs_pick` shader entry points
-- [ ] Vectorizer: label image → planar map of shared region boundaries
-      (no seams between neighbors), simplification and cubic Bézier fitting;
-      thin features kept down to about one trace pixel
-- [ ] SVG writer: `<g>` per model / chain, one path per residue (and shade
-      band) with ids like `m1-A-23`, fill colors after depth cue, silhouette
-      strokes, background rect
-- [ ] `save x.svg [width w] [height h] [traceScale n] [bands 3] [style
-      banded|flat|raster]` (`raster` = vector outlines over an embedded
-      shaded image, labeled as partly raster)
+- [x] Full-frame ID render at N× size (pick pipelines + depth readback) and
+      a lighting-only pass (white surfaces, AO kept) for shade bands
+- [x] Vectorizer crate `flexview-vector`: label image → planar map of shared
+      boundary chains (no seams), smoothing, Douglas–Peucker, cubic Béziers
+- [x] SVG writer: `<g>` per model / chain / residue (`m1-A-23`), banded
+      fills (display color × per-band lighting level), silhouette strokes
+      per model, seam strokes, background rect
+- [x] `save x.svg [width w] [height h] [traceScale 3] [bands 3] [style
+      banded|flat|raster]`; log line with size, paths and time
+- [x] Validation: resvg round trip vs the PNG render (coverage IoU, mean
+      color difference) in `gfx/tests/svg.rs`; `svg2png` example for
+      looking at exports. 60 tiled 3fx2 at 1920×1080: 5 s, 4.9 MB
 - [ ] Viewer preview of the same look (`lighting toon` or similar)
-- [ ] Validation: render the SVG back with resvg and compare it to the PNG
-      render; size and path-count checks on 1a0m, 3fx2, 9rsa and 100 tiled
-      designs
+- [ ] Depth cue in SVG (per-region fade toward the background)
+- [ ] Trace large images in tiles instead of lowering `traceScale`
+- [ ] Faster export for 100+ models (profile: labeling, speck cleanup and
+      tracing are single-threaded in places)
 - [ ] Later: labels as `<text>`, surfaces and maps through the same path
 
 ## M3: design-review conveniences

@@ -43,9 +43,41 @@ pub struct ImageRequest {
     pub supersample: u32,
 }
 
+/// How `save x.svg` draws surfaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SvgStyle {
+    /// Flat shade bands from the lighting, ambient occlusion included.
+    Banded,
+    /// One flat color per residue / atom.
+    Flat,
+    /// Vector outlines over an embedded image of the render.
+    Raster,
+}
+
+/// A vector image to render, as given to `save x.svg`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SvgRequest {
+    /// Output size (and supersampling of the `raster` image).
+    pub image: ImageRequest,
+    /// Trace pixels per output pixel.
+    pub trace_scale: u32,
+    pub bands: u32,
+    pub style: SvgStyle,
+}
+
 /// Something that can render the scene to an image file.
 pub trait ImageSaver {
     fn save_image(&mut self, scene: &Scene, path: &Path, req: &ImageRequest) -> Result<(), String>;
+
+    /// Write an SVG; returns a summary line for the log.
+    fn save_svg(
+        &mut self,
+        _scene: &Scene,
+        _path: &Path,
+        _req: &SvgRequest,
+    ) -> Result<String, String> {
+        Err("this front end cannot export SVG".into())
+    }
 }
 
 impl Session {

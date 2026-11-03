@@ -7,7 +7,7 @@ use flexview_io::{Format, read_many};
 
 use super::{id_list, plural, require_models, resolve};
 use crate::args::Args;
-use crate::{CmdError, ImageRequest, Session};
+use crate::{CmdError, ImageRequest, Session, SvgRequest, SvgStyle};
 
 /// Above this many files, `open` logs one summary line instead of one per model.
 const DETAIL_LIMIT: usize = 10;
@@ -199,16 +199,32 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let file = a
         .take()
         .ok_or_else(|| CmdError::Usage("no file name given".into()))?;
-    let kw = a.keywords(&["width", "height", "supersample"])?;
     let path = s.resolve_path(&file);
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    if ext.as_deref() != Some("png") {
-        return Err(CmdError::Failed(
-            "only .png images can be saved so far".into(),
-        ));
-    }
+    let svg = match ext.as_deref() {
+        Some("png") => false,
+        Some("svg") => true,
+        _ => {
+            return Err(CmdError::Failed(
+                "only .png and .svg images can be saved so far".into(),
+            ));
+        }
+    };
+    let allowed: &[&str] = if svg {
+        &[
+            "width",
+            "height",
+            "supersample",
+            "traceScale",
+            "bands",
+            "style",
+        ]
+    } else {
+        &["width", "height", "supersample"]
+    };
+    let kw = a.keywords(allowed)?;
     let req = ImageRequest {
         width: kw.parse("width")?,
         height: kw.parse("height")?,
@@ -219,13 +235,46 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             "width, height and supersample must be positive".into(),
         ));
     }
+    let svg_req = if svg {
+        let style = match kw.str("style").map(str::to_ascii_lowercase).as_deref() {
+            None | Some("banded") => SvgStyle::Banded,
+            Some("flat") => SvgStyle::Flat,
+            Some("raster") => SvgStyle::Raster,
+            Some(other) => {
+                return Err(CmdError::Usage(format!(
+                    "style must be banded, flat or raster, not \"{other}\""
+                )));
+            }
+        };
+        let trace_scale: u32 = kw.parse("traceScale")?.unwrap_or(3);
+        let bands: u32 = kw.parse("bands")?.unwrap_or(3);
+        if !(1..=8).contains(&trace_scale) || !(1..=8).contains(&bands) {
+            return Err(CmdError::Usage(
+                "traceScale and bands must be between 1 and 8".into(),
+            ));
+        }
+        Some(SvgRequest {
+            image: req.clone(),
+            trace_scale,
+            bands,
+            style,
+        })
+    } else {
+        None
+    };
     let saver = s
         .image_saver
         .as_mut()
         .ok_or_else(|| CmdError::Failed("cannot save images: no renderer".into()))?;
-    saver
-        .save_image(&s.scene, &path, &req)
-        .map_err(|e| CmdError::Failed(format!("cannot save {}: {e}", path.display())))
+    let failed = |e: String| CmdError::Failed(format!("cannot save {}: {e}", path.display()));
+    match svg_req {
+        Some(r) => {
+            let summary = saver.save_svg(&s.scene, &path, &r).map_err(failed)?;
+            s.log.info(summary);
+            Ok(())
+        }
+        None => saver.save_image(&s.scene, &path, &req).map_err(failed),
+    }
 }
 
 pub fn cd(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {

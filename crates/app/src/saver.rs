@@ -5,9 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
-use flexview_cmd::{ImageRequest, ImageSaver};
+use flexview_cmd::{ImageRequest, ImageSaver, SvgRequest, SvgStyle};
 use flexview_core::Scene;
-use flexview_gfx::Renderer;
+use flexview_gfx::{Renderer, SvgOptions};
 
 /// Image size in `--nogui` mode when `save` gives none.
 pub const HEADLESS_SIZE: [u32; 2] = [1200, 900];
@@ -24,6 +24,47 @@ pub fn image_size(req: &ImageRequest, view: [u32; 2]) -> [u32; 2] {
     }
 }
 
+/// `save x.svg` with `renderer`; `view` is the default size.
+fn save_svg(
+    renderer: &mut Renderer,
+    scene: &Scene,
+    path: &Path,
+    req: &SvgRequest,
+    view: [u32; 2],
+) -> Result<String, String> {
+    let [width, height] = image_size(&req.image, view);
+    let opts = SvgOptions {
+        width,
+        height,
+        trace_scale: req.trace_scale,
+        bands: req.bands,
+        style: match req.style {
+            SvgStyle::Banded => flexview_gfx::SvgStyle::Banded,
+            SvgStyle::Flat => flexview_gfx::SvgStyle::Flat,
+            SvgStyle::Raster => flexview_gfx::SvgStyle::Raster,
+        },
+        supersample: req.image.supersample,
+    };
+    let start = std::time::Instant::now();
+    let sum = renderer
+        .save_svg(scene, path, &opts)
+        .map_err(|e| e.to_string())?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut msg = format!(
+        "Saved {name}: {width}×{height}, {} paths, {:.0} KB, {:.1} s",
+        sum.paths,
+        sum.bytes as f64 / 1024.0,
+        start.elapsed().as_secs_f32()
+    );
+    if sum.trace_scale < req.trace_scale {
+        msg.push_str(&format!(
+            " (traced at {}× to limit memory)",
+            sum.trace_scale
+        ));
+    }
+    Ok(msg)
+}
+
 pub struct WindowSaver {
     pub renderer: Rc<RefCell<Renderer>>,
     /// Size of the 3D view in pixels, updated every frame.
@@ -38,6 +79,16 @@ impl ImageSaver for WindowSaver {
             .save_png(scene, path, w, h, req.supersample)
             .map_err(|e| e.to_string())
     }
+
+    fn save_svg(&mut self, scene: &Scene, path: &Path, req: &SvgRequest) -> Result<String, String> {
+        save_svg(
+            &mut self.renderer.borrow_mut(),
+            scene,
+            path,
+            req,
+            self.view_size.get(),
+        )
+    }
 }
 
 /// Creates its GPU device on the first `save`.
@@ -46,15 +97,25 @@ pub struct HeadlessSaver {
     renderer: Option<Renderer>,
 }
 
-impl ImageSaver for HeadlessSaver {
-    fn save_image(&mut self, scene: &Scene, path: &Path, req: &ImageRequest) -> Result<(), String> {
+impl HeadlessSaver {
+    fn renderer(&mut self) -> Result<&mut Renderer, String> {
         if self.renderer.is_none() {
             self.renderer = Some(Renderer::headless().map_err(|e| e.to_string())?);
         }
-        let r = self.renderer.as_mut().expect("renderer");
+        Ok(self.renderer.as_mut().expect("renderer"))
+    }
+}
+
+impl ImageSaver for HeadlessSaver {
+    fn save_image(&mut self, scene: &Scene, path: &Path, req: &ImageRequest) -> Result<(), String> {
         let [w, h] = image_size(req, HEADLESS_SIZE);
-        r.save_png(scene, path, w, h, req.supersample)
+        self.renderer()?
+            .save_png(scene, path, w, h, req.supersample)
             .map_err(|e| e.to_string())
+    }
+
+    fn save_svg(&mut self, scene: &Scene, path: &Path, req: &SvgRequest) -> Result<String, String> {
+        save_svg(self.renderer()?, scene, path, req, HEADLESS_SIZE)
     }
 }
 

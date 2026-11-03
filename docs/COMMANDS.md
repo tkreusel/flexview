@@ -33,6 +33,18 @@ tests (`::name`, `@@bfactor>50`), zones (`@<5`), `#1:10` residue insertion codes
   aspect ratio; with neither, the window size is used (1200×900 in
   `--nogui`, which renders with its own headless GPU device). Supersampling
   renders n× larger and averages, as in ChimeraX.
+- `save file.svg [width w] [height h] [style banded|flat|raster] [bands 3]
+  [traceScale 3] [supersample 3]`: **Δ** vector graphics (ChimeraX can only
+  save raster images). Shapes are traced from a `traceScale`× render, so
+  they are exact to a fraction of a pixel and editable in Illustrator /
+  Inkscape: groups per model (`model-1`), chain (`m1-A`) and residue
+  (`m1-A-23`), silhouettes as strokes in a separate `outlines` group (on
+  when `graphics silhouettes` is on). `banded` (default): `bands` flat shade
+  levels from the current lighting, ambient occlusion included; `flat`: one
+  display color per residue / atom; `raster`: an embedded image of the
+  render (`supersample`) under vector outlines. Depth cue and specular
+  highlights are not exported. Large images are traced at a lower scale to
+  bound memory (logged). The log line gives size, path count and time.
 - `cd [dir]`: change or print the working directory.
 
 ## Superposition and layout

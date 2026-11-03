@@ -100,6 +100,22 @@ rotates the radial vector about a local axis between consecutive CAs
 (cylindrical interpolation), so helices are round from every direction.
 Short helices (< 4 residues) keep the spline.
 
+## 2026-11-03: SVG export by tracing an ID render
+
+The user wanted true vector export, which ChimeraX, PyMOL and Mol* lack.
+Exporting the triangles was rejected: millions of mostly hidden polygons,
+painter's-algorithm failures where ribbons interpenetrate, hairline seams,
+and no smooth shading in SVG anyway. Instead the renderer's pick pass draws
+the whole frame at 3× and the result is traced into a planar map of shared
+boundary curves (the GPU resolves visibility). Geometry is accurate to about
+a third of an output pixel, invisible in print. Smooth shading becomes a few
+flat bands (a deliberate illustration style); `raster` keeps the
+photographic look as an embedded image under vector outlines. Band colors
+are display color × one lighting level per band for the whole picture,
+because per-region mean colors made visible steps at residue boundaries.
+The tracer lives in its own crate (`flexview-vector`), free of GPU code,
+so it is unit tested on small label images.
+
 ## 2026-11-03: Thin helices again (ChimeraX thickness)
 
 With the round, axis-following helix path in place, the 0.8 Å thick

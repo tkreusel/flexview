@@ -60,8 +60,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "save",
         &[],
-        "save file.png [width w] [height h] [supersample n]",
-        "save an image",
+        "save file.png|file.svg [width w] [height h] [supersample n] [traceScale 3] [bands 3] [style banded|flat|raster]",
+        "save an image (PNG, or SVG vector graphics)",
         files::save,
     ),
     def(

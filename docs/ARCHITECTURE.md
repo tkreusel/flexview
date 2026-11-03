@@ -8,7 +8,8 @@
 | `flexview-io` | file formats → `Structure` | scene, GUI |
 | `flexview-align` | sequence alignment, superposition | scene mutation, GUI |
 | `flexview-cmd` | command language, `Session`, `Log`, `Effect` | GUI, GPU |
-| `flexview-gfx` | wgpu rendering of a `Scene`: impostors, ribbons, picking, images | `cmd`, egui |
+| `flexview-gfx` | wgpu rendering of a `Scene`: impostors, ribbons, picking, images, SVG export | `cmd`, egui |
+| `flexview-vector` | label image → planar map → Bézier paths (SVG tracing) | everything else (std + rayon only) |
 | `flexview` (app) | window, panels, input, effects | — |
 
 The CPU-heavy parts (parsing, bonds, alignment, later ribbon meshes and
@@ -108,6 +109,47 @@ camera or model positions directly; everything else is a command.
   weights (cancelling the tile pattern) while upsampling and
   multiplies the color by `mix(1, ao, 0.75)`.
 - **Benchmark:** `cargo run --release -p flexview --example bench [models] [w] [h]`.
+
+## SVG export (M2b, `crates/vector` + `gfx/src/svg.rs`)
+
+`save x.svg` writes real vector graphics by tracing a high-resolution ID
+render, never by exporting triangles. The GPU depth test decides
+visibility, so intersections and hidden surfaces need no vector geometry,
+and file size follows the visible boundary length (a 138-residue protein
+is about 300 KB; 60 tiled copies about 5 MB).
+
+1. **Trace images** (`Renderer::render_trace`) at `traceScale`× the output
+   size (default 3, lowered so at most 16 M pixels are traced): the pick
+   pipelines draw IDs (model, kind, residue/atom) over the whole frame and
+   the depth is read back; for shade bands, a normal scene + post pass with
+   `PassOptions { white: true }` draws every surface mid gray without
+   specular or depth cue, so its value is the lighting factor × ambient
+   occlusion. Outlines and the selection outline are off in both.
+2. **Labels** (`svg.rs`): one per (object, band). Objects are ribbon
+   residues, atoms, and the bond halves of one atom. The lighting is blurred
+   (radius 2 output px) within one surface (a model's ribbon, or one atom)
+   and not across depth jumps, then cut into `bands` equal steps between
+   its 2nd and 98th percentile. Components smaller than ~1 output px² (any
+   label) or ~4 px² (shade bands) merge into a neighbor.
+3. **Planar map** (`flexview_vector::trace`): boundaries run along pixel
+   cracks; chains go from node to node (3+ labels meet, or the outline class
+   changes), so each chain separates exactly two labels and both regions
+   use the same fitted curve: no gaps or overlaps. Region loops keep the
+   region on their left and turn left first at diagonal pinches. Chains are
+   corner-cut, Laplacian-smoothed, simplified (Douglas–Peucker) and fitted
+   with cubic Béziers; shade-band boundaries are smoothed harder than
+   object outlines.
+4. **Document**: `<g id="model-1">` › `<g id="m1-A">` › `<g id="m1-A-23">` ›
+   paths. Fill = display color × the band's mean lighting factor (one value
+   per band for the whole picture, so bands run on smoothly across
+   residues); `flat` uses the display color. Each fill also gets a 0.5 px
+   stroke in its own color against antialiasing seams. Silhouettes are
+   chains with a depth jump > `depthJump` (or against the background),
+   stroked in one `<path>` per model (the nearer side's model) inside
+   `<g id="outlines">`, drawn last. `raster` embeds a PNG of the render
+   under the vector outlines.
+
+Depth cue and specular highlights are not exported (they are gradients).
 
 ## Python design (M4)
 

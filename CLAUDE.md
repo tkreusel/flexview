@@ -40,7 +40,8 @@ app (bin "flexview": eframe window, theme, panels, viewport, image savers)
  │    ├── io      PDB + mmCIF readers → Structure (parallel read_many)
  │    ├── align   Kabsch + pruning, Needleman–Wunsch/BLOSUM-62, matchmaker
  │    └── core
- ├── gfx    wgpu renderer: impostors, ribbon meshes, picking, offscreen images
+ ├── gfx    wgpu renderer: impostors, ribbon meshes, picking, offscreen images, SVG export
+ │    └── vector  label image → shared-boundary Bézier paths (no GPU, unit tested)
  └── core   data model: Structure (SoA), Scene/Model/ModelId, Camera, Selection,
             atomspec parser/evaluator, colors/palettes, elements, bond detection
 ```

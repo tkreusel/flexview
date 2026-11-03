@@ -16,6 +16,7 @@ flexview-io = { path = "crates/io" }
 flexview-align = { path = "crates/align" }
 flexview-cmd = { path = "crates/cmd" }
 flexview-gfx = { path = "crates/gfx" }
+flexview-vector = { path = "crates/vector" }
 
 glam = "0.34"
 nalgebra = "0.35"

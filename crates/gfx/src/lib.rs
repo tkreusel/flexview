@@ -20,11 +20,13 @@ mod gpu;
 pub mod instances;
 mod renderer;
 pub mod ribbon;
+mod svg;
 
 use flexview_core::ModelId;
 use thiserror::Error;
 
 pub use renderer::{FrameStats, Renderer, write_png};
+pub use svg::{SvgDocument, SvgOptions, SvgStyle, SvgSummary};
 pub use wgpu;
 
 /// What is under a pixel.
