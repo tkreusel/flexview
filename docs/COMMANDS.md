@@ -15,10 +15,18 @@ are marked **Δ**.
 | `@CA`, `@CA,CB`, `@C*` | atom names (case-insensitive, wildcards) |
 | `#1/A:10-20@CA` | combined, order `# / : @` |
 | `protein nucleic ligand solvent ions backbone sidechain helix strand coil sel all` | keywords |
+| `H`, `C`, `Fe`, `Zn` | element symbols (case-sensitive: `C` carbon, `Ca` calcium) |
+| `@@bfactor>50`, `@@element=O`, `@@name=C*`, `@@occupancy<1` | atom attribute tests |
+| `::name=ALA`, `::number<=20`, `::ss_type=1` (0 coil, 1 helix, 2 strand), `::ss_id=3` | residue attribute tests |
+| `#1/A@@bfactor>70` | hierarchy combined with an attribute test |
 | `~x`, `x & y`, `x \| y`, `x y`, `( )` | not, and, or, union (precedence: `~`, juxtaposition, `&`, `\|`) |
 
-**Δ not yet:** hierarchical model IDs (`#1.2`), element symbols, attribute
-tests (`::name`, `@@bfactor>50`), zones (`@<5`), `#1:10` residue insertion codes.
+Attribute tests compare with `= == != < <= > >=`; names (`element`, `name`)
+allow `= !=` with `*`/`?` wildcards, case-insensitive. `hide H` hides
+hydrogens.
+
+**Δ not yet:** zones (`@<5`), residue insertion codes (`:10A`), model
+attributes (`##name`), more than one attribute test per word.
 
 ## Files
 

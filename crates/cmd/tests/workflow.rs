@@ -235,6 +235,63 @@ fn dssp_recomputes_secondary_structure() {
 }
 
 #[test]
+fn element_and_attribute_specifiers() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb").unwrap();
+    let st = &s.scene.models()[0].structure;
+    let high_b = st.atoms.bfactor.iter().filter(|&&b| b > 30.0).count();
+    let oxygens = (0..st.atoms.len())
+        .filter(|&a| st.atoms.element[a] == flexview_core::Element::O)
+        .count();
+    let helix_atoms = (0..st.atoms.len())
+        .filter(|&a| st.residues.ss[st.atoms.residue[a] as usize] == SecStruct::Helix)
+        .count();
+    run(&mut s, "select @@bfactor>30").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), high_b);
+    run(&mut s, "select O").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), oxygens);
+    run(&mut s, "select @@element=o").unwrap(); // attribute values ignore case
+    assert_eq!(s.scene.selection.atom_count(), oxygens);
+    run(&mut s, "select ::ss_type=1").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), helix_atoms);
+    run(&mut s, "select #1/A:1-10@@name=CA").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), 9); // 3fx2 starts at residue 2
+    run(&mut s, "color O red; select clear").unwrap();
+
+    // Explicit hydrogens: `hide H` hides them (polar ones are shown at first).
+    let dir = std::env::temp_dir().join(format!("flexview-h-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ala.pdb"),
+        "ATOM      1  N   ALA A   1       0.000   1.400   0.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      3  C   ALA A   1       1.500   0.000   0.000  1.00  0.00           C
+ATOM      4  O   ALA A   1       2.100   1.000   0.000  1.00  0.00           O
+ATOM      5  CB  ALA A   1      -0.700  -0.700   1.200  1.00  0.00           C
+ATOM      6  H   ALA A   1      -0.900   1.800   0.000  1.00  0.00           H
+ATOM      7  HA  ALA A   1      -0.400  -0.500  -0.900  1.00  0.00           H
+END
+",
+    )
+    .unwrap();
+    s.cwd = dir.clone();
+    run(&mut s, "close; open ala.pdb; show").unwrap();
+    let shown_h = |s: &Session| {
+        let st = &s.scene.models()[0].structure;
+        (0..st.atoms.len())
+            .filter(|&a| st.atoms.element[a].is_hydrogen() && st.display.atom_shown[a])
+            .count()
+    };
+    assert_eq!(shown_h(&s), 2);
+    run(&mut s, "hide H").unwrap();
+    assert_eq!(shown_h(&s), 0);
+    // Hydrogens are bonded to their heavy atom (template residue).
+    let st = &s.scene.models()[0].structure;
+    assert!(st.bonds.contains(&[0, 5]) && st.bonds.contains(&[1, 6]));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn turn_rotates_the_view() {
     let mut s = session();
     let cam = s.scene.camera;

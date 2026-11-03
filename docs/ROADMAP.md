@@ -109,7 +109,9 @@ Validation
 - [x] CCD templates for standard residues (bond orders, robust bonding
       for poor geometry); CONECT records. Bond detection now uses a sorted
       grid and runs in parallel
-- [ ] Hydrogens: `hide H`, element specifiers (`@@element=C` or bare symbols)
+- [x] Hydrogens: `hide H`, element specifiers (bare symbols, case-sensitive)
+      and attribute tests (`@@element=C`, `@@bfactor>50`, `::number<10`,
+      `::ss_type=1`)
 - [ ] `label` (residue/atom labels; needs text rendering in gfx)
 - [x] Separate strands that touch end to end (per-element `ss_id` from
       HELIX/SHEET records or DSSP), so each gets its own arrow like ChimeraX
