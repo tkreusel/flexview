@@ -118,6 +118,34 @@ Renderer follow-ups (from M1)
 - [ ] Integrated GPUs: optional MSAA off / render scale for 4K screens
 - [ ] `turn` options (`frames`, `models`, `center`), `move`, `roll`
 
+## M2b: SVG vector export (built in parallel with M2)
+
+Goal: `save fig.svg` writes a real vector figure, editable in Illustrator /
+Inkscape, grouped by model / chain / residue. None of ChimeraX, PyMOL or
+Mol* can do this. Not a vector copy of the photoreal render: an
+illustration style (flat or banded shading) that the viewer can preview.
+Approach: trace a high-resolution ID render instead of exporting triangles
+(the GPU depth test resolves visibility and intersections; size scales with
+what is visible, not with triangle count). See DECISIONS.md.
+
+- [ ] Full-frame ID render at N× size: per pixel model / kind / residue or
+      atom, plus a quantized shade level (diffuse × AO, `bands n`); reuses
+      the `fs_pick` shader entry points
+- [ ] Vectorizer: label image → planar map of shared region boundaries
+      (no seams between neighbors), simplification and cubic Bézier fitting;
+      thin features kept down to about one trace pixel
+- [ ] SVG writer: `<g>` per model / chain, one path per residue (and shade
+      band) with ids like `m1-A-23`, fill colors after depth cue, silhouette
+      strokes, background rect
+- [ ] `save x.svg [width w] [height h] [traceScale n] [bands 3] [style
+      banded|flat|raster]` (`raster` = vector outlines over an embedded
+      shaded image, labeled as partly raster)
+- [ ] Viewer preview of the same look (`lighting toon` or similar)
+- [ ] Validation: render the SVG back with resvg and compare it to the PNG
+      render; size and path-count checks on 1a0m, 3fx2, 9rsa and 100 tiled
+      designs
+- [ ] Later: labels as `<text>`, surfaces and maps through the same path
+
 ## M3: design-review conveniences
 
 - [ ] Fast flipping: `view` cycling / "next model" key showing one model at a time
