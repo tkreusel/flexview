@@ -54,7 +54,7 @@ attributes (`##name`), more than one attribute test per word.
   `--nogui`, which renders with its own headless GPU device). Supersampling
   renders n× larger and averages, as in ChimeraX.
 - `save file.svg [width w] [height h] [style banded|flat|raster] [bands 3]
-  [traceScale 3] [supersample 3] [transparentBackground false]`: **Δ** vector graphics (ChimeraX can only
+  [traceScale 3] [supersample 3] [transparentBackground true]`: **Δ** vector graphics (ChimeraX can only
   save raster images). Shapes are traced from a `traceScale`× render, so
   they are exact to a fraction of a pixel and editable in Illustrator /
   Inkscape: groups per model (`model-1`), chain (`m1-A`) and residue
@@ -63,8 +63,10 @@ attributes (`##name`), more than one attribute test per word.
   levels from the current lighting, ambient occlusion included; `flat`: one
   display color per residue / atom; `raster`: an embedded image of the
   render (`supersample`) under vector outlines. Depth cue and specular
-  highlights are not exported. `transparentBackground true` leaves out the
-  background rectangle (not with `raster`). Large images are traced at a lower scale to
+  highlights are not exported. By default there is no background rectangle,
+  so the figure sits on whatever page it is placed on (**Δ** ChimeraX's
+  images default to opaque); `transparentBackground false` adds one in the
+  background color. `raster` is always opaque. Large images are traced at a lower scale to
   bound memory (logged). The log line gives size, path count and time.
 - `save file.fvs` / `open file.fvs`: **Δ** flexview session (ChimeraX
   `.cxs` is not readable). Saves the model list (source file and model

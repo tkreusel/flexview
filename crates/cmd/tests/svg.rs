@@ -35,7 +35,7 @@ fn save_svg_options() {
     run(&mut s, "save fig.svg").unwrap();
     run(
         &mut s,
-        "save fig.SVG width 800 bands 4 style FLAT traceScale 2 transparentBackground true",
+        "save fig.SVG width 800 bands 4 style FLAT traceScale 2 transparentBackground false",
     )
     .unwrap();
     let reqs = rec.0.borrow();
@@ -50,15 +50,18 @@ fn save_svg_options() {
             trace_scale: 3,
             bands: 3,
             style: SvgStyle::Banded,
-            transparent_background: false,
+            transparent_background: true,
         }
     );
     assert_eq!(reqs[1].image.width, Some(800));
     assert_eq!(reqs[1].bands, 4);
     assert_eq!(reqs[1].trace_scale, 2);
     assert_eq!(reqs[1].style, SvgStyle::Flat);
-    assert!(reqs[1].transparent_background);
+    assert!(!reqs[1].transparent_background);
     drop(reqs);
+    // Raster is opaque by default and cannot be made transparent.
+    run(&mut s, "save fig.svg style raster").unwrap();
+    assert!(!rec.0.borrow()[2].transparent_background);
     // The summary goes to the log.
     assert!(s.log.text().contains("fig.svg"));
 }

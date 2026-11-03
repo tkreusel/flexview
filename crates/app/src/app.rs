@@ -867,6 +867,9 @@ impl FlexviewApp {
                     .font(egui::TextStyle::Monospace)
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY)
+                    // Keep focus on Tab (it completes command names below
+                    // instead of moving to the next widget).
+                    .lock_focus(true)
                     .hint_text(
                         "open designs/*.pdb; matchmaker all to #1; tile; color bfactor palette alphafold",
                     );

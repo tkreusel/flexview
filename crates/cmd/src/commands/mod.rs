@@ -69,7 +69,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "save",
         &[],
-        "save file.png|file.svg|file.fvs [width w] [height h] [supersample n] [traceScale 3] [bands 3] [style banded|flat|raster] [transparentBackground true]",
+        "save file.png|file.svg|file.fvs [width w] [height h] [supersample n] [traceScale 3] [bands 3] [style banded|flat|raster] [transparentBackground true|false]",
         "save an image (PNG, SVG vector graphics) or a session (.fvs)",
         files::save,
     ),

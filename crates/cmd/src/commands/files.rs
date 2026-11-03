@@ -336,7 +336,8 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             .str("transparentBackground")
             .map(parse_bool)
             .transpose()?
-            .unwrap_or(false);
+            // On by default for figures; raster's embedded image is opaque.
+            .unwrap_or(style != SvgStyle::Raster);
         if transparent_background && style == SvgStyle::Raster {
             return Err(CmdError::Failed(
                 "transparentBackground does not work with style raster yet (the embedded \
