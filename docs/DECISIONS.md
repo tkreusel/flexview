@@ -149,3 +149,31 @@ another domain. Domain colors come from a fixed palette of distinct colors
 and residues outside domains turn light gray (ChimeraX: random colors,
 others unchanged), so re-coloring after a parameter change never leaves
 stale colors.
+
+## 2026-11-03: Python as a helper process instead of pyo3
+
+The plan was an embedded interpreter via pyo3. Linking Python makes the
+flexview executable depend on `python3xx.dll` at load time: without that
+exact Python on the DLL path flexview would not start at all, and Windows
+delay-loading cannot help because pyo3 imports data symbols. Instead
+flexview starts the configured interpreter (the conda env `flexview` by
+default) as a child process and talks JSON lines over pipes. Benefits:
+flexview starts and works without Python; the environment can be switched
+(`python use`) without rebuilding; no Python headers at build time; a
+crashing or misbehaving script cannot corrupt the session; the user's own
+packages (pandas, their design tools) are importable. Costs: arrays are
+copied (112k atoms' coordinates: ~30 ms), a `run()` round trip is ~0.06
+ms, and first use takes ~0.3 s to start Python. The roadmap's "zero-copy
+views later" is dropped; shared memory could be added if copies ever
+matter.
+
+## 2026-11-03: `for` loops in the command language
+
+Most per-design scripts in ChimeraX only loop over model numbers to run a
+command. `for i in 2-100: mm #{i} to #1` covers that without Python, works
+without a Python install, and is faster. Values use ChimeraX-style ranges
+(`1-100`, inclusive) plus Python's `range()`; substitution uses Python
+f-string braces (`{i+1}`, `{i:03}`) rather than alias-style `$1`, because
+arithmetic and zero padding are what loops need (file names, offsets).
+The body takes the rest of the line, as alias definitions do.
+

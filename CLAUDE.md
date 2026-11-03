@@ -36,7 +36,8 @@ Cargo workspace, `crates/*`. Dependencies only point downward:
 
 ```
 app (bin "flexview": eframe window, theme, panels, viewport, image savers)
- ├── cmd    command language: tokenizer, atomspec use, all commands, Session/Log/Effect
+ ├── cmd    command language: tokenizer, atomspec use, all commands, Session/Log/Effect,
+ │          Python bridge (helper process, cmd/src/python/)
  │    ├── io      PDB + mmCIF readers → Structure (parallel read_many)
  │    ├── align   Kabsch + pruning, Needleman–Wunsch/BLOSUM-62, matchmaker
  │    └── core
@@ -56,6 +57,7 @@ Things that span files and matter:
 - **Camera** (`core/src/camera.rs`): orbit camera; `rotation` maps world→view; the projection uses the wgpu/DirectX clip convention (glam ≥0.34 moved projection functions to `glam::camera`). Mouse rotation turns the camera, except after `tile`, where `scene.independent_rotation` makes each model rotate about its own center.
 - **Parallelism**: rayon in `io::read_many` (file parsing) and in the matchmaker command (one model per task). Keep heavy per-model work parallel like this.
 - **Renderer** (`gfx`, see ARCHITECTURE.md § Renderer): uses eframe's wgpu device, renders into its own textures that `app/src/viewport.rs` shows as an egui texture. Per-model GPU buffers are cached by `Model::revision` and `Selection::revision()`; ribbon meshes are reused when only colors change. Picking is an on-demand 1-pixel pass. Shaders are WGSL in `gfx/src/shaders/` and are validated by a naga unit test; `gfx/tests/gpu.rs` renders headless and skips without a GPU. `cargo run --release -p flexview --example bench` measures 100 tiled designs.
+- **Python** (`cmd/src/python/`, docs/PYTHON.md): a child process running the conda env `flexview`, JSON lines over pipes; `flexview.py` is the Python side. `crates/cmd/tests/python.rs` uses the real interpreter and skips if none starts.
 - **Looking at the GUI:** `flexview --nogui files --cmd "...; save out.png"` renders the same pixels as the window, so render changes can be checked as images without a display.
 
 ## Matching ChimeraX

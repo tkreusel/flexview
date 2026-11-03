@@ -60,8 +60,9 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
     let (sessions, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| has_ext(p, "fvs"));
-    let (scripts, structures): (Vec<PathBuf>, Vec<PathBuf>) =
-        paths.into_iter().partition(|p| has_ext(p, "cxc"));
+    let (scripts, structures): (Vec<PathBuf>, Vec<PathBuf>) = paths
+        .into_iter()
+        .partition(|p| has_ext(p, "cxc") || has_ext(p, "py"));
     if sessions.len() > 1 {
         return Err(CmdError::Failed("open one session at a time".into()));
     }
@@ -72,7 +73,7 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     for p in &structures {
         if Format::from_path(p).is_none() {
             return Err(CmdError::Failed(format!(
-                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, also .gz, .cxc and .fvs)",
+                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, also .gz, .cxc, .py and .fvs)",
                 p.display()
             )));
         }
@@ -82,9 +83,40 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         open_structures(s, &structures, &model_names)?;
     }
     for p in scripts {
-        run_script(s, &p)?;
+        if has_ext(&p, "py") {
+            crate::python::run_file(s, &p, &[])?;
+        } else {
+            run_script(s, &p)?;
+        }
     }
     Ok(())
+}
+
+/// `runscript file [args…]` (ChimeraX): a Python file with the arguments
+/// in `sys.argv[1:]`, or a command file.
+pub fn runscript(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let file = a
+        .take()
+        .ok_or_else(|| CmdError::Usage("no script given".into()))?;
+    let args = a.rest();
+    let path = s.resolve_path(&file);
+    if !path.is_file() {
+        return Err(CmdError::Failed(format!(
+            "no such file: {}",
+            path.display()
+        )));
+    }
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("py") => crate::python::run_file(s, &path, &args),
+        Some("cxc") if args.is_empty() => run_script(s, &path),
+        Some("cxc") => Err(CmdError::Usage("command files take no arguments".into())),
+        _ => Err(CmdError::Failed("runscript runs .py and .cxc files".into())),
+    }
 }
 
 fn open_structures(

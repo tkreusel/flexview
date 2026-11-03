@@ -329,6 +329,24 @@ one row per polymer chain:
   - Most commands take several models already (`mm #2-100 to #1`,
     `color bfactor #1-100`): loop only when each pass needs its own value.
 
+## Python
+
+Details and the API: [PYTHON.md](PYTHON.md). **Δ** flexview runs Python in
+a helper process (the conda env `flexview` by default), not inside.
+
+- `py code`: run one line of Python, the rest of the command line
+  (semicolons included). Variables persist; an expression's value is
+  printed; `run`, `models`, `model`, `np` are imported.
+  Example: `py for m in models(): run(f"mm {m.spec} to #1")`.
+- `runscript file.py [args…]` (ChimeraX): run a script with `sys.argv`;
+  also runs `.cxc` files. `open file.py` runs a script too.
+- `python [info]`: the interpreter and numpy version (starts it).
+  `python restart`: a fresh interpreter. `python plugins`: (re)load
+  `~/.flexview/plugins/*.py` and list their commands.
+  `python use path/to/python`: use that interpreter from now on.
+- Plugin commands (added with `add_command`) work like built-in ones and
+  appear in `help`. Plugins load when an unknown command is typed.
+
 ## Aliases, presets, startup
 
 - `alias name wordlist…`: define a command (ChimeraX). The definition is the

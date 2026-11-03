@@ -43,8 +43,8 @@ Plans: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Status
 
-M0 (foundation), M1 (GPU renderer), M2 (structure features) and M3
-(design-review conveniences) are done:
+M0 (foundation), M1 (GPU renderer), M2 (structure features), M3
+(design-review conveniences) and M4 (scripting) are done:
 
 - ribbons, sticks, spheres, matte lighting with ambient occlusion,
   silhouettes and optional shadows (`lighting full`); labels; image export
@@ -60,5 +60,9 @@ M0 (foundation), M1 (GPU renderer), M2 (structure features) and M3
   (`alphafold pae`), sessions (`save x.fvs`), aliases, presets, startup
   script
 
-Next is M4 (Python scripting). Renderer benchmark:
+- `for i in 2-100: mm #{i} to #1` loops; Python one-liners (`py …`),
+  scripts and plugins in the conda env `flexview`
+  ([docs/PYTHON.md](docs/PYTHON.md))
+
+Next is M5 (EM density maps). Renderer benchmark:
 `cargo run --release -p flexview --example bench`.

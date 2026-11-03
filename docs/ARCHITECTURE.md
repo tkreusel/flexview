@@ -7,7 +7,7 @@
 | `flexview-core` | data model, camera, selection, atomspec, colors, bonds | anything GUI/GPU/IO |
 | `flexview-io` | file formats → `Structure` | scene, GUI |
 | `flexview-align` | sequence alignment, superposition | scene mutation, GUI |
-| `flexview-cmd` | command language, `Session`, `Log`, `Effect` | GUI, GPU |
+| `flexview-cmd` | command language, `Session`, `Log`, `Effect`, Python bridge | GUI, GPU |
 | `flexview-gfx` | wgpu rendering of a `Scene`: impostors, ribbons, picking, images, SVG export | `cmd`, egui |
 | `flexview-vector` | label image → planar map → Bézier paths (SVG tracing) | everything else (std + rayon only) |
 | `flexview` (app) | window, panels, input, effects | — |
@@ -199,12 +199,26 @@ is about 300 KB; 60 tiled copies about 5 MB).
 
 Depth cue and specular highlights are not exported (they are gradients).
 
-## Python design (M4)
+## Python (M4, `cmd/src/python/`)
 
-- Separate crate `flexview-py` with pyo3, interpreter initialized lazily on
-  first use, so startup stays instant.
-- The API is thin: `flexview.run("command")` plus array accessors. Python is
-  for orchestration (loop over designs, compute a metric, color by it), never
-  for per-atom inner loops.
-- Plugins are plain `.py` files with `register(api)`, which can add commands
-  implemented in Python.
+- Python runs in a **helper process**, not linked into flexview: the
+  interpreter (`python::find_python`: `$FLEXVIEW_PYTHON`, `python.txt`,
+  conda env `flexview`, PATH) starts on first use with
+  `cmd/src/python/flexview.py` (embedded, written to a temp folder named by
+  its hash) as the `flexview` module. See DECISIONS.md.
+- Protocol: one JSON object per line on the child's stdin/stdout.
+  flexview sends `exec` (`py` line or script), `call` (plugin command) or
+  `plugins`; while it runs, Python sends `run`, `models`, `get`, `set`,
+  `register`, `log`, and flexview answers each with `reply`/`error` until
+  `done`. Requests nest: a `run()` that runs Python sends a new `exec`,
+  which both sides finish before answering the outer `run`. The script's
+  stdout/stderr are redirected into the log; fds 0/1 are moved away so
+  stray writes cannot corrupt the protocol.
+- Arrays are little-endian bytes in base64 with numpy dtype and shape;
+  they are copies (no shared memory).
+- `Session::python` holds an `Rc<Bridge>`; it is restarted if the process
+  died. Plugin commands live in `Session::plugin_commands` and are tried
+  when a command name is not built in (loading plugins on first miss).
+- `py …` and `for …` take the rest of the command line (semicolons
+  included), handled in `run_depth` before `;` splitting, like `alias`.
+- Python never runs per atom or per frame: no per-frame callbacks exist.

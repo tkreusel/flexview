@@ -14,6 +14,7 @@
 pub mod args;
 mod commands;
 pub mod log;
+pub mod python;
 mod session_file;
 pub mod watch;
 
@@ -43,6 +44,13 @@ pub struct Session {
     pub effects: Vec<Effect>,
     /// Renders images for `save`; installed by the app (window or headless).
     pub image_saver: Option<Box<dyn ImageSaver>>,
+    /// Python helper process, started on first use (`py`, `runscript`).
+    python: Option<std::rc::Rc<python::Bridge>>,
+    /// Interpreter to use instead of [`python::find_python`]'s choice.
+    pub python_path: Option<PathBuf>,
+    /// Commands added by plugins (`~/.flexview/plugins/*.py`).
+    pub plugin_commands: std::collections::BTreeMap<String, python::PluginCommand>,
+    plugins_loaded: bool,
 }
 
 /// An image to render, as given to `save`. Missing width/height are filled
@@ -105,6 +113,10 @@ impl Session {
             watches: Vec::new(),
             effects: Vec::new(),
             image_saver: None,
+            python: None,
+            python_path: None,
+            plugin_commands: Default::default(),
+            plugins_loaded: false,
         }
     }
 
@@ -204,9 +216,13 @@ fn run_depth(session: &mut Session, text: &str, depth: usize) -> Result<(), CmdE
     }
     for cmd in args::split_commands(text) {
         // `for …` takes the rest of the line, semicolons included.
+        // So does `py …` (Python uses `;` too).
+        let offset = cmd.as_ptr() as usize - text.as_ptr() as usize;
         if first_word_is(cmd, "for") {
-            let offset = cmd.as_ptr() as usize - text.as_ptr() as usize;
             return commands::for_line(session, &text[offset..], depth);
+        }
+        if first_word_is(cmd, "py") {
+            return python::py_line(session, &text[offset..]);
         }
         run_one(session, cmd, depth)?;
     }
@@ -249,7 +265,12 @@ fn run_one(session: &mut Session, text: &str, depth: usize) -> Result<(), CmdErr
         let expanded = commands::expand_alias(&def, rest)?;
         return run_depth(session, &expanded, depth + 1);
     }
-    let def = commands::find(name).ok_or_else(|| CmdError::UnknownCommand(name.clone()))?;
+    let Some(def) = commands::find(name) else {
+        // Not built in: a plugin command? Its function gets the raw text.
+        let trimmed = text.trim_start();
+        let args = trimmed[trimmed.find(char::is_whitespace).unwrap_or(trimmed.len())..].trim();
+        return python::plugin_command(session, name, args);
+    };
     let mut a = args::Args::new(rest.to_vec());
     (def.handler)(session, &mut a).map_err(|e| match e {
         CmdError::Usage(msg) => CmdError::Usage(format!("{msg}\nUsage: {}", def.usage)),

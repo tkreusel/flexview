@@ -204,9 +204,10 @@ impl FlexviewApp {
         if let Some(paths) = rfd::FileDialog::new()
             .add_filter(
                 "Structures, scripts, sessions",
-                &["pdb", "ent", "cif", "mmcif", "gz", "cxc", "fvs"],
+                &["pdb", "ent", "cif", "mmcif", "gz", "cxc", "py", "fvs"],
             )
             .add_filter("flexview session", &["fvs"])
+            .add_filter("Python script", &["py"])
             .pick_files()
         {
             self.execute(&Self::quoted_open(&paths));
@@ -448,6 +449,15 @@ impl FlexviewApp {
             {
                 ui.close();
                 self.save_dialog();
+            }
+            if ui.button("Run Python script…").clicked() {
+                ui.close();
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Python script", &["py"])
+                    .pick_file()
+                {
+                    self.execute(&format!("runscript \"{}\"", path.display()));
+                }
             }
             ui.separator();
             if ui.button("Close all models").clicked() {

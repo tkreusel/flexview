@@ -189,15 +189,18 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [x] Startup script (`~/.flexview/startup.cxc`) and user presets/aliases
       (`alias` with `$n`/`$*`/`$[ $]`, `preset` built-in + `presets/*.cxc`)
 
-## M4: Python scripting (`crates/py`, pyo3)
+## M4: Python scripting ✅ done 2026-11-03
 
-- [ ] Embedded interpreter (lazy init: no cost unless used); `runscript file.py`
-      and `open file.py`
-- [ ] `flexview` module: `run(cmd)`, models, per-atom arrays as numpy
-      (copy-out first, zero-copy views later), set colors/positions
-- [ ] Plugin folder `~/.flexview/plugins/*.py` with `register(api)` adding
-      commands; no metadata files
-- [ ] Rule: Python never runs per atom or per frame
+- [x] Python on first use only (no cost otherwise): a helper process with
+      the conda env `flexview` (not pyo3, see DECISIONS); `runscript
+      file.py`, `open file.py`, `py one-liner`, `python info|restart|use`
+- [x] `flexview` module: `run(cmd)`, models, per-atom/per-residue arrays as
+      numpy (copies; zero-copy dropped), set colors, B-factors, positions;
+      PAE, sequence, secondary structure, RMSD
+- [x] Plugin folder `~/.flexview/plugins/*.py` with `register(api)` adding
+      commands (`add_command`); loaded on the first unknown command
+- [x] Rule: Python never runs per atom or per frame (no per-frame
+      callbacks; whole arrays only)
 - [x] `for var in values: commands` loops in the command language (no
       Python needed): ranges, `range()`, lists, models, file globs;
       `{i+1}` arithmetic and `{i:03}` padding in the commands

@@ -315,6 +315,27 @@ pub static COMMANDS: &[CommandDef] = &[
     ),
     def("log", &[], "log clear", "manage the log", misc::log),
     def(
+        "py",
+        &[],
+        "py python code…",
+        "run a line of Python (variables persist; flexview API imported)",
+        |_, _| Ok(()),
+    ),
+    def(
+        "runscript",
+        &[],
+        "runscript file.py|file.cxc [args…]",
+        "run a Python script (arguments in sys.argv) or command file",
+        files::runscript,
+    ),
+    def(
+        "python",
+        &[],
+        "python [info] | python restart | python plugins | python use path/to/python",
+        "the Python used by py, runscript and plugins",
+        crate::python::python,
+    ),
+    def(
         "help",
         &["usage"],
         "help [command]",

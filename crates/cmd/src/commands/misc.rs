@@ -16,15 +16,25 @@ pub fn log(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
 pub fn help(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     match a.take() {
         Some(name) => {
+            if let Some(p) = s.plugin_commands.get(&name) {
+                let text = format!("{name} — {} (plugin)\nUsage: {}", p.description, p.usage);
+                s.log.info(text);
+                return Ok(());
+            }
             let c = find(&name).ok_or_else(|| CmdError::UnknownCommand(name.clone()))?;
             s.log
                 .info(format!("{} — {}\nUsage: {}", c.name, c.synopsis, c.usage));
         }
         None => {
-            let lines: Vec<String> = COMMANDS
+            let mut lines: Vec<String> = COMMANDS
                 .iter()
                 .map(|c| format!("{:<12} {}", c.name, c.synopsis))
                 .collect();
+            lines.extend(
+                s.plugin_commands
+                    .iter()
+                    .map(|(n, p)| format!("{n:<12} {} (plugin)", p.description)),
+            );
             s.log.info(lines.join("\n"));
         }
     }
