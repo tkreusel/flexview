@@ -44,6 +44,7 @@ fn save_svg(
             SvgStyle::Raster => flexview_gfx::SvgStyle::Raster,
         },
         supersample: req.image.supersample,
+        transparent_background: req.transparent_background,
     };
     let start = std::time::Instant::now();
     let sum = renderer

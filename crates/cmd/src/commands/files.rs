@@ -11,7 +11,7 @@ use flexview_io::{Format, read_many};
 use rayon::prelude::*;
 
 use super::{id_list, plural, require_models, resolve};
-use crate::args::Args;
+use crate::args::{Args, parse_bool};
 use crate::{CmdError, ImageRequest, Session, SvgRequest, SvgStyle};
 
 /// Above this many files, `open` logs one summary line instead of one per model.
@@ -298,6 +298,7 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             "traceScale",
             "bands",
             "style",
+            "transparentBackground",
         ]
     } else {
         &["width", "height", "supersample"]
@@ -331,11 +332,24 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                 "traceScale and bands must be between 1 and 8".into(),
             ));
         }
+        let transparent_background = kw
+            .str("transparentBackground")
+            .map(parse_bool)
+            .transpose()?
+            .unwrap_or(false);
+        if transparent_background && style == SvgStyle::Raster {
+            return Err(CmdError::Failed(
+                "transparentBackground does not work with style raster yet (the embedded \
+                 image is opaque)"
+                    .into(),
+            ));
+        }
         Some(SvgRequest {
             image: req.clone(),
             trace_scale,
             bands,
             style,
+            transparent_background,
         })
     } else {
         None

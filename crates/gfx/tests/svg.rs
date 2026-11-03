@@ -58,6 +58,7 @@ fn options(style: SvgStyle) -> SvgOptions {
         bands: 3,
         style,
         supersample: 3,
+        transparent_background: false,
     }
 }
 
@@ -130,7 +131,21 @@ fn flat_and_raster_styles() {
     scene.graphics.silhouettes = true;
     let flat = r.render_svg(&scene, &options(SvgStyle::Flat)).unwrap();
     assert!(flat.text.contains("id=\"outlines\""));
+    assert!(flat.text.contains("id=\"background\""));
     rasterize(&flat.text);
+    let clear = r
+        .render_svg(
+            &scene,
+            &SvgOptions {
+                transparent_background: true,
+                ..options(SvgStyle::Flat)
+            },
+        )
+        .unwrap();
+    assert!(!clear.text.contains("id=\"background\""));
+    // Corners show the page: fully transparent.
+    let pixels = rasterize(&clear.text);
+    assert_eq!(pixels[3], 0);
     let raster = r.render_svg(&scene, &options(SvgStyle::Raster)).unwrap();
     assert!(raster.text.contains("data:image/png;base64,"));
     // Only the outlines are vector paths.

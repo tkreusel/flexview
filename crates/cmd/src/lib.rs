@@ -74,6 +74,8 @@ pub struct SvgRequest {
     pub trace_scale: u32,
     pub bands: u32,
     pub style: SvgStyle,
+    /// Leave out the background rectangle.
+    pub transparent_background: bool,
 }
 
 /// Something that can render the scene to an image file.

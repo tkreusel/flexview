@@ -59,6 +59,8 @@ pub struct SvgOptions {
     pub style: SvgStyle,
     /// Supersampling of the embedded image (`Raster` only).
     pub supersample: u32,
+    /// No background rectangle (the page shows through).
+    pub transparent_background: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,15 +108,7 @@ impl Renderer {
             }
             _ => None,
         };
-        Ok(build(
-            scene,
-            &images,
-            s,
-            bands,
-            o.style,
-            [w, h],
-            raster.as_deref(),
-        ))
+        Ok(build(scene, &images, s, bands, o, raster.as_deref()))
     }
 
     /// [`Self::render_svg`] and write it to `path`.
@@ -446,10 +440,10 @@ fn build(
     img: &TraceImages,
     s: u32,
     bands: u32,
-    style: SvgStyle,
-    out_size: [u32; 2],
+    o: &SvgOptions,
     raster_png: Option<&[u8]>,
 ) -> SvgDocument {
+    let style = o.style;
     let [tw, th] = [img.size[0] as usize, img.size[1] as usize];
     let (obj, objs) = objects(&img.ids, &img.slots);
     let g = &scene.graphics;
@@ -600,7 +594,7 @@ fn build(
     }
     entries.sort_unstable();
 
-    let [w, h] = out_size;
+    let [w, h] = [o.width, o.height];
     let inv = 1.0 / s as f32;
     let mut out = String::with_capacity(1 << 20);
     let mut paths = 0usize;
@@ -609,16 +603,21 @@ fn build(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
          width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n\
-         <!-- flexview SVG export: style {}, {} shade band(s), traced at {s}x -->\n\
-         <rect id=\"background\" width=\"{w}\" height=\"{h}\" fill=\"{}\"/>\n",
+         <!-- flexview SVG export: style {}, {} shade band(s), traced at {s}x -->\n",
         match style {
             SvgStyle::Banded => "banded",
             SvgStyle::Flat => "flat",
             SvgStyle::Raster => "raster",
         },
         bands,
-        hex(rgb(g.background)),
     );
+    if !o.transparent_background {
+        let _ = writeln!(
+            out,
+            "<rect id=\"background\" width=\"{w}\" height=\"{h}\" fill=\"{}\"/>",
+            hex(rgb(g.background))
+        );
+    }
     if let Some(png) = raster_png {
         let _ = writeln!(
             out,
