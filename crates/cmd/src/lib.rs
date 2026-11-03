@@ -31,6 +31,11 @@ pub struct Session {
     pub cwd: PathBuf,
     /// Downloads from `open pdb:…` / `alphafold:…` are kept here.
     pub fetch_cache: PathBuf,
+    /// User settings: `startup.cxc`, `presets/*.cxc` (`$FLEXVIEW_HOME` or
+    /// `~/.flexview`).
+    pub config_dir: PathBuf,
+    /// `alias name wordlist` definitions.
+    pub aliases: std::collections::BTreeMap<String, String>,
     pub effects: Vec<Effect>,
     /// Renders images for `save`; installed by the app (window or headless).
     pub image_saver: Option<Box<dyn ImageSaver>>,
@@ -89,6 +94,8 @@ impl Session {
             log: Log::default(),
             cwd: std::env::current_dir().unwrap_or_default(),
             fetch_cache: flexview_io::fetch::default_cache_dir(),
+            config_dir: default_config_dir(),
+            aliases: Default::default(),
             effects: Vec::new(),
             image_saver: None,
         }
@@ -159,8 +166,35 @@ pub enum CmdError {
 /// Run one line of commands separated by `;`. Stops at the first error.
 /// The caller is responsible for echoing the command and logging the error.
 pub fn run(session: &mut Session, text: &str) -> Result<(), CmdError> {
+    run_depth(session, text, 0)
+}
+
+/// `$FLEXVIEW_HOME`, else `~/.flexview`.
+pub fn default_config_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("FLEXVIEW_HOME") {
+        return PathBuf::from(dir);
+    }
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        .join(".flexview")
+}
+
+/// Aliases may use other aliases, up to this depth.
+const MAX_ALIAS_DEPTH: usize = 16;
+
+fn run_depth(session: &mut Session, text: &str, depth: usize) -> Result<(), CmdError> {
+    // An alias definition (`alias name def; more`) keeps its semicolons;
+    // `alias list` / `alias delete …` split like other commands.
+    let mut words = text.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let second = words.next().unwrap_or("");
+    let defines = words.next().is_some() && !matches!(second, "list" | "delete");
+    if first.eq_ignore_ascii_case("alias") && defines {
+        return commands::alias_line(session, text);
+    }
     for cmd in args::split_commands(text) {
-        run_one(session, cmd)?;
+        run_one(session, cmd, depth)?;
     }
     Ok(())
 }
@@ -178,11 +212,23 @@ pub fn run_logged(session: &mut Session, text: &str) -> bool {
     }
 }
 
-fn run_one(session: &mut Session, text: &str) -> Result<(), CmdError> {
+fn run_one(session: &mut Session, text: &str, depth: usize) -> Result<(), CmdError> {
     let toks = args::tokenize(text)?;
     let Some((name, rest)) = toks.split_first() else {
         return Ok(());
     };
+    if name.eq_ignore_ascii_case("alias") {
+        return commands::alias_line(session, text);
+    }
+    if let Some(def) = session.aliases.get(name).cloned() {
+        if depth >= MAX_ALIAS_DEPTH {
+            return Err(CmdError::Failed(format!(
+                "alias \"{name}\" nested more than {MAX_ALIAS_DEPTH} deep"
+            )));
+        }
+        let expanded = commands::expand_alias(&def, rest)?;
+        return run_depth(session, &expanded, depth + 1);
+    }
     let def = commands::find(name).ok_or_else(|| CmdError::UnknownCommand(name.clone()))?;
     let mut a = args::Args::new(rest.to_vec());
     (def.handler)(session, &mut a).map_err(|e| match e {

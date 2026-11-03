@@ -10,6 +10,9 @@ mod matchmaker;
 mod misc;
 mod select;
 mod series;
+mod user;
+
+pub(crate) use user::{alias_line, expand_alias};
 mod ss;
 mod view;
 
@@ -263,6 +266,20 @@ pub static COMMANDS: &[CommandDef] = &[
         "info models [spec]",
         "list models with length, mean pLDDT and RMSD",
         series::info,
+    ),
+    def(
+        "alias",
+        &[],
+        "alias name wordlist… | alias name | alias list | alias delete name|all",
+        "define a command ($1… $* arguments, $[optional$] sections)",
+        |_, _| Ok(()),
+    ),
+    def(
+        "preset",
+        &[],
+        "preset name | preset list",
+        "apply a display preset (user presets: ~/.flexview/presets/*.cxc)",
+        user::preset,
     ),
     def(
         "ui",

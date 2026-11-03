@@ -18,11 +18,12 @@ use flexview_cmd::{Level, Session, run_logged};
 const HELP: &str = "\
 flexview — molecular structure viewer
 
-Usage: flexview [FILES...] [--cmd \"commands\"]... [--nogui]
+Usage: flexview [FILES...] [--cmd \"commands\"]... [--nogui] [--nostartup]
 
   FILES          structure files or globs to open (.pdb .ent .cif .mmcif) or .cxc scripts
   --cmd TEXT     commands to run after opening (';'-separated, repeatable)
   --nogui        run without a window, print the log, exit
+  --nostartup    skip ~/.flexview/startup.cxc
   -h, --help     show this help
 ";
 
@@ -30,6 +31,7 @@ struct Cli {
     files: Vec<String>,
     commands: Vec<String>,
     nogui: bool,
+    nostartup: bool,
 }
 
 fn parse_cli() -> Result<Cli, String> {
@@ -37,12 +39,14 @@ fn parse_cli() -> Result<Cli, String> {
         files: Vec::new(),
         commands: Vec::new(),
         nogui: false,
+        nostartup: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--cmd" => cli.commands.push(args.next().ok_or("--cmd needs a value")?),
             "--nogui" => cli.nogui = true,
+            "--nostartup" => cli.nostartup = true,
             "-h" | "--help" => {
                 print!("{HELP}");
                 std::process::exit(0);
@@ -55,8 +59,14 @@ fn parse_cli() -> Result<Cli, String> {
 }
 
 /// Commands equivalent to the command-line arguments.
-fn startup_commands(cli: &Cli) -> Vec<String> {
+/// Commands equivalent to the command line, after the user's startup
+/// script (`~/.flexview/startup.cxc`, e.g. aliases and preferred looks).
+fn startup_commands(cli: &Cli, config_dir: &std::path::Path) -> Vec<String> {
     let mut cmds = Vec::new();
+    let script = config_dir.join("startup.cxc");
+    if !cli.nostartup && script.is_file() {
+        cmds.push(format!("open \"{}\"", script.display()));
+    }
     if !cli.files.is_empty() {
         let quoted: Vec<String> = cli.files.iter().map(|f| format!("\"{f}\"")).collect();
         cmds.push(format!("open {}", quoted.join(" ")));
@@ -80,7 +90,7 @@ fn main() {
         let [w, h] = saver::HEADLESS_SIZE;
         session.scene.camera.aspect = w as f32 / h as f32;
         let mut ok = true;
-        for c in startup_commands(&cli) {
+        for c in startup_commands(&cli, &session.config_dir) {
             ok &= run_logged(&mut session, &c);
         }
         for (level, text) in session.log.take_new() {
@@ -94,7 +104,7 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
-    let startup = startup_commands(&cli);
+    let startup = startup_commands(&cli, &session.config_dir);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("flexview")

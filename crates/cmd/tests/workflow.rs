@@ -473,6 +473,62 @@ fn flipping_and_metrics() {
 }
 
 #[test]
+fn aliases_and_presets() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb").unwrap();
+    // A multi-command alias keeps its semicolons; $1 / $* arguments.
+    run(&mut s, "alias rc color $1 $2; select $1").unwrap();
+    assert!(s.aliases["rc"].contains("; select $1"));
+    run(&mut s, "rc /A red").unwrap();
+    let st = &s.scene.models()[0].structure;
+    let a = st.residues.atoms(0).start;
+    assert_eq!(st.display.atom_color[a], [255, 0, 0, 255]);
+    assert!(s.scene.selection.atom_count() > 0);
+    run(&mut s, "alias both rc $*").unwrap(); // alias of an alias
+    run(&mut s, "alias").unwrap();
+    run(&mut s, "both /B blue").unwrap();
+    assert!(s.log.text().contains("both: rc $*"));
+    assert!(run(&mut s, "rc /A").is_err()); // missing $2
+    run(&mut s, "alias loop loop").unwrap();
+    assert!(
+        run(&mut s, "loop")
+            .unwrap_err()
+            .to_string()
+            .contains("nested")
+    );
+    run(&mut s, "alias delete loop; alias delete all").unwrap();
+    assert!(s.aliases.is_empty());
+
+    // Built-in presets by unique part of the name, user presets from files.
+    run(&mut s, "preset publication 1").unwrap();
+    assert!(s.scene.graphics.silhouettes && s.scene.graphics.background == [255, 255, 255, 255]);
+    run(&mut s, "preset sticks").unwrap();
+    assert!(
+        !s.scene.models()[0]
+            .structure
+            .display
+            .ribbon_shown
+            .iter()
+            .any(|&r| r)
+    );
+    assert!(run(&mut s, "preset publication").is_err()); // ambiguous
+    assert!(run(&mut s, "preset nope").is_err());
+    let home = std::env::temp_dir().join(format!("flexview-home-{}", std::process::id()));
+    std::fs::create_dir_all(home.join("presets")).unwrap();
+    std::fs::write(
+        home.join("presets").join("Mine.cxc"),
+        "set bgColor gray
+",
+    )
+    .unwrap();
+    s.config_dir = home.clone();
+    run(&mut s, "preset mine; preset list").unwrap();
+    assert_eq!(s.scene.graphics.background, [128, 128, 128, 255]);
+    assert!(s.log.text().contains("Mine (user)"));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
 fn turn_rotates_the_view() {
     let mut s = session();
     let cam = s.scene.camera;

@@ -172,7 +172,8 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [ ] PAE viewer for AlphaFold/ColabFold JSON
 - [ ] Sequence viewer for the open models
 - [ ] Sessions (own format: file list + positions + display state)
-- [ ] Startup script (`~/.flexview/startup.cxc`) and user presets/aliases
+- [x] Startup script (`~/.flexview/startup.cxc`) and user presets/aliases
+      (`alias` with `$n`/`$*`/`$[ $]`, `preset` built-in + `presets/*.cxc`)
 
 ## M4: Python scripting (`crates/py`, pyo3)
 

@@ -218,6 +218,22 @@ options, no 2D labels.
   show only it). `ui models table|cards` switches from commands.
 - `ui tool show|hide models|log|sequence|pae`: show or hide panels.
 
+## Aliases, presets, startup
+
+- `alias name wordlist…`: define a command (ChimeraX). The definition is the
+  rest of the line, semicolons included. `$1`…`$9` are arguments, `$*` all
+  of them; a `$[ … $]` section is used only if its arguments are given.
+  `alias name` shows a definition, `alias list` all, `alias delete name|all`
+  removes. Aliases can use other aliases (up to 16 deep).
+- `preset name`, `preset list`: built-in looks (`cartoon`, `sticks`,
+  `space-filling`, `publication 1 (silhouettes)`, `publication 2
+  (depth-cued)`, `interactive`, `plddt`), matched by a unique part of the
+  name, case-insensitive; user presets are `~/.flexview/presets/<name>.cxc`
+  (exact name) and come first. **Δ** ChimeraX's preset set differs.
+- Startup: `~/.flexview/startup.cxc` runs before the files and `--cmd` of
+  the command line (window and `--nogui`); `--nostartup` skips it.
+  `$FLEXVIEW_HOME` replaces `~/.flexview`.
+
 ## Selection and misc
 
 - `select [spec]`, `select add|subtract spec`, `select clear`, `~select [spec]`
