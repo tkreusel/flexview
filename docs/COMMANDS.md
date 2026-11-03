@@ -203,6 +203,21 @@ Selected items get a green outline.
 **Δ** no attribute substitution in `text`, no `offset`/`bgColor`/`height`
 options, no 2D labels.
 
+## Reviewing many models
+
+- `mseries spec [step 1] [pauseFrames 10] [loop 1]` (ChimeraX): play through
+  the models, showing one at a time. `mseries next [spec]` /
+  `mseries previous [spec]` (**Δ** flexview): show the model after/before
+  the one shown, hiding the others in the spec (default all models); also
+  PageDown/PageUp and the Prev/Next toolbar buttons. **Δ** no `slider`.
+- `info models [spec]`: one line per model: polymer length, mean pLDDT
+  (B-factor of CA atoms) and the pruned RMSD of the last `matchmaker` or
+  `align` that moved it. **Δ** ChimeraX `info models` lists other fields.
+- The model panel's **Table** button shows the same numbers as a sortable
+  table (click a header; click a row to view the model, double-click to
+  show only it). `ui models table|cards` switches from commands.
+- `ui tool show|hide models|log|sequence|pae`: show or hide panels.
+
 ## Selection and misc
 
 - `select [spec]`, `select add|subtract spec`, `select clear`, `~select [spec]`

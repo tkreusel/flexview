@@ -2,7 +2,7 @@
 
 use super::{COMMANDS, find};
 use crate::args::Args;
-use crate::{CmdError, Effect, Session};
+use crate::{CmdError, Effect, Session, Tool};
 
 pub fn log(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     if a.eat("clear") {
@@ -35,4 +35,38 @@ pub fn exit(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     a.finish()?;
     s.effects.push(Effect::Quit);
     Ok(())
+}
+
+/// `ui tool show|hide models|log|sequence|pae`, `ui models table|cards`.
+pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if a.eat("tool") {
+        let show = if a.eat("show") {
+            true
+        } else if a.eat("hide") {
+            false
+        } else {
+            return Err(CmdError::Usage("expected show or hide".into()));
+        };
+        let name = a.rest().join(" ");
+        let tool = Tool::parse(&name).ok_or_else(|| {
+            CmdError::Usage(format!(
+                "unknown tool \"{name}\" (models, log, sequence, pae)"
+            ))
+        })?;
+        s.effects.push(Effect::Tool { tool, show });
+        return Ok(());
+    }
+    if a.eat("models") {
+        let table = if a.eat("table") {
+            true
+        } else if a.eat("cards") {
+            false
+        } else {
+            return Err(CmdError::Usage("expected table or cards".into()));
+        };
+        a.finish()?;
+        s.effects.push(Effect::ModelTable(table));
+        return Ok(());
+    }
+    Err(CmdError::Usage("expected tool or models".into()))
 }

@@ -120,6 +120,7 @@ pub fn matchmaker(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             Ok(r) => {
                 let pos = s.scene.get(id).map(|m| m.position).unwrap_or_default();
                 s.scene.set_position(id, r.transform * pos);
+                s.scene.set_rmsd(id, ref_id, r.rmsd);
                 s.log.info(format!(
                     "Matchmaker {ref_name}, chain {} ({ref_id}) with {name}, chain {} ({id}), \
                      sequence alignment score = {:.1}",

@@ -60,7 +60,7 @@ pub fn align(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         return Err(CmdError::Failed("need at least 3 atom pairs".into()));
     }
 
-    let (transform, message) = match cutoff {
+    let (transform, message, rmsd) = match cutoff {
         Some(cut) => {
             let p = superpose_pruned(&mobile, &fixed, cut).ok_or_else(|| {
                 CmdError::Failed(format!(
@@ -74,7 +74,7 @@ pub fn align(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                 mobile.len(),
                 p.full_rmsd
             );
-            (p.transform, msg)
+            (p.transform, msg, p.rmsd)
         }
         None => {
             let (t, rmsd) = superpose(&mobile, &fixed)
@@ -83,12 +83,15 @@ pub fn align(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                 "RMSD between {} atom pairs is {rmsd:.3} angstroms",
                 mobile.len()
             );
-            (t, msg)
+            (t, msg, rmsd)
         }
     };
+    // The reference for metrics: the first model of the reference atoms.
+    let reference = require_models(&resolve(s, Some(&ref_spec)))?[0];
     for id in &moving_ids {
         let pos = s.scene.get(*id).map(|m| m.position).unwrap_or_default();
         s.scene.set_position(*id, transform * pos);
+        s.scene.set_rmsd(*id, reference, rmsd);
     }
     s.log.info(message);
     if moving_ids.len() > 1 {

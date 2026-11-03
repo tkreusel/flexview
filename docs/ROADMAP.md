@@ -164,9 +164,10 @@ what is visible, not with triangle count). See DECISIONS.md.
 
 ## M3: design-review conveniences
 
-- [ ] Fast flipping: `view` cycling / "next model" key showing one model at a time
-- [ ] Per-model metrics table (pLDDT mean, RMSD to reference after mm, length)
-      sortable in the model panel; click to view
+- [x] Fast flipping: `mseries` (ChimeraX) plus `mseries next|previous`,
+      PageDown/PageUp and toolbar buttons, showing one model at a time
+- [x] Per-model metrics table (pLDDT mean, RMSD to reference after mm, length)
+      sortable in the model panel; click to view; `info models`
 - [ ] Watch a directory and auto-open new files (pipeline output)
 - [ ] PAE viewer for AlphaFold/ColabFold JSON
 - [ ] Sequence viewer for the open models

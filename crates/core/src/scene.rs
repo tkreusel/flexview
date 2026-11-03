@@ -50,6 +50,9 @@ pub struct Model {
     /// Bumped whenever the structure or its display changes, so renderers
     /// know to rebuild this model's GPU buffers. Position changes do not bump it.
     pub revision: u64,
+    /// Pruned RMSD (Å) of the last `matchmaker`/`align` that moved this
+    /// model, and the reference model.
+    pub rmsd: Option<(ModelId, f32)>,
     /// Bounding sphere in the structure's own frame; reset by
     /// `Scene::get_mut` in case coordinates change.
     local_bounds: OnceLock<Option<Sphere>>,
@@ -315,6 +318,7 @@ impl Scene {
             shown: true,
             color,
             revision: self.revision,
+            rmsd: None,
             local_bounds: OnceLock::new(),
         };
         let at = self.models.partition_point(|m| m.id < id);
@@ -351,6 +355,20 @@ impl Scene {
         m.revision = self.revision;
         m.local_bounds = OnceLock::new();
         Some(m)
+    }
+
+    /// Show or hide a model (no buffer rebuild needed).
+    pub fn set_shown(&mut self, id: ModelId, shown: bool) {
+        if let Ok(i) = self.models.binary_search_by_key(&id, |m| m.id) {
+            self.models[i].shown = shown;
+        }
+    }
+
+    /// Record the RMSD of a superposition onto `reference`.
+    pub fn set_rmsd(&mut self, id: ModelId, reference: ModelId, rmsd: f32) {
+        if let Ok(i) = self.models.binary_search_by_key(&id, |m| m.id) {
+            self.models[i].rmsd = Some((reference, rmsd));
+        }
     }
 
     /// Change only a model's placement (does not trigger buffer rebuilds).

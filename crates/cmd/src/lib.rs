@@ -114,6 +114,34 @@ impl Default for Session {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Quit,
+    /// Show or hide a tool panel (`ui tool show|hide name`).
+    Tool {
+        tool: Tool,
+        show: bool,
+    },
+    /// Model panel as metrics table (`ui models table`) or cards.
+    ModelTable(bool),
+}
+
+/// Panels the app can show (`ui tool`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Models,
+    Log,
+    Sequence,
+    Pae,
+}
+
+impl Tool {
+    pub fn parse(name: &str) -> Option<Tool> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "models" | "model panel" => Tool::Models,
+            "log" => Tool::Log,
+            "sequence" | "sequences" | "sequence viewer" => Tool::Sequence,
+            "pae" | "pae plot" | "alphafold error plot" => Tool::Pae,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Error)]

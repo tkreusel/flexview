@@ -9,6 +9,7 @@ mod label;
 mod matchmaker;
 mod misc;
 mod select;
+mod series;
 mod ss;
 mod view;
 
@@ -248,6 +249,27 @@ pub static COMMANDS: &[CommandDef] = &[
         "~label [spec] [atoms|residues]",
         "remove labels",
         label::unlabel,
+    ),
+    def(
+        "mseries",
+        &[],
+        "mseries spec [step i] [pauseFrames M] [loop N] | mseries next|previous [spec]",
+        "show models one at a time",
+        series::mseries,
+    ),
+    def(
+        "info",
+        &[],
+        "info models [spec]",
+        "list models with length, mean pLDDT and RMSD",
+        series::info,
+    ),
+    def(
+        "ui",
+        &[],
+        "ui tool show|hide models|log|sequence|pae | ui models table|cards",
+        "show or hide panels",
+        misc::ui,
     ),
     def("log", &[], "log clear", "manage the log", misc::log),
     def(

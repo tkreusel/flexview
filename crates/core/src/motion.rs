@@ -13,6 +13,13 @@ pub enum MotionKind {
     Turn { axis: Vec3, angle: f32 },
     /// Move by `distance` Å per frame along `axis` (screen coordinates).
     Move { axis: Vec3, distance: f32 },
+    /// Show `ids` one at a time for `pause` frames each (`mseries`);
+    /// `total` is the motion's frame count at the start.
+    Series {
+        ids: Vec<ModelId>,
+        pause: u32,
+        total: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +42,18 @@ impl Scene {
                 self.turn(axis, angle, m.models.as_deref(), m.center)
             }
             MotionKind::Move { axis, distance } => self.shift(axis, distance, m.models.as_deref()),
+            MotionKind::Series {
+                ref ids,
+                pause,
+                total,
+            } => {
+                if ids.is_empty() {
+                    return;
+                }
+                let done = total - m.frames.unwrap_or(total).min(total);
+                let index = (done / pause.max(1)) as usize % ids.len();
+                self.show_only(ids, ids[index]);
+            }
         }
     }
 
@@ -58,6 +77,13 @@ impl Scene {
         keep.append(&mut self.motions);
         self.motions = keep;
         !self.motions.is_empty()
+    }
+
+    /// Show `id` and hide the other models of `ids`.
+    pub fn show_only(&mut self, ids: &[ModelId], id: ModelId) {
+        for &other in ids {
+            self.set_shown(other, other == id);
+        }
     }
 
     fn turn(
@@ -140,6 +166,35 @@ mod tests {
         assert!((view_of(&scene, c) - before).length() < 1e-4);
         // Another point did move.
         assert!((view_of(&scene, Vec3::ZERO) - view_of(&Scene::new(), Vec3::ZERO)).length() > 0.1);
+    }
+
+    #[test]
+    fn series_shows_one_model_at_a_time() {
+        let mut scene = Scene::new();
+        let ids: Vec<ModelId> = (0..3).map(|_| scene.add(Structure::default())).collect();
+        scene.motions.push(Motion {
+            kind: MotionKind::Series {
+                ids: ids.clone(),
+                pause: 2,
+                total: 6,
+            },
+            frames: Some(6),
+            models: None,
+            center: None,
+        });
+        let mut seen = Vec::new();
+        while !scene.motions.is_empty() {
+            scene.step_motions();
+            let shown: Vec<ModelId> = scene
+                .models()
+                .iter()
+                .filter(|m| m.shown)
+                .map(|m| m.id)
+                .collect();
+            assert_eq!(shown.len(), 1);
+            seen.push(shown[0]);
+        }
+        assert_eq!(seen, vec![ids[0], ids[0], ids[1], ids[1], ids[2], ids[2]]);
     }
 
     #[test]

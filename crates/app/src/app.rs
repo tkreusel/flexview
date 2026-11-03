@@ -13,7 +13,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers,
     RichText, Sense, Stroke, Vec2,
 };
-use flexview_cmd::{COMMANDS, Effect, Level, Session, run_logged};
+use flexview_cmd::{COMMANDS, Effect, Level, Session, Tool, run_logged};
 use flexview_core::{Lighting, LightingPreset, Material, MaterialPreset, ModelId};
 use flexview_gfx::Renderer;
 
@@ -42,6 +42,22 @@ pub struct FlexviewApp {
     show_log: bool,
     /// Top-level numbers of submodel groups the user expanded.
     expanded: std::collections::HashSet<u32>,
+    /// Model panel shows the sortable metrics table instead of cards.
+    table_view: bool,
+    show_sequence: bool,
+    show_pae: bool,
+    sort_key: SortKey,
+    sort_ascending: bool,
+}
+
+/// Column the model table is sorted by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Id,
+    Name,
+    Length,
+    Plddt,
+    Rmsd,
 }
 
 impl FlexviewApp {
@@ -83,6 +99,11 @@ impl FlexviewApp {
             show_models: true,
             show_log: true,
             expanded: Default::default(),
+            table_view: false,
+            show_sequence: false,
+            show_pae: false,
+            sort_key: SortKey::Id,
+            sort_ascending: true,
         }
     }
 
@@ -94,6 +115,16 @@ impl FlexviewApp {
         for e in std::mem::take(&mut self.session.effects) {
             match e {
                 Effect::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Effect::ModelTable(table) => {
+                    self.table_view = table;
+                    self.show_models = true;
+                }
+                Effect::Tool { tool, show } => match tool {
+                    Tool::Models => self.show_models = show,
+                    Tool::Log => self.show_log = show,
+                    Tool::Sequence => self.show_sequence = show,
+                    Tool::Pae => self.show_pae = show,
+                },
             }
         }
     }
@@ -158,6 +189,16 @@ impl FlexviewApp {
                         "matchmaker all to #1",
                     ),
                     ("Tile", "Arrange models in a grid (tile)", "tile"),
+                    (
+                        "Prev",
+                        "Previous model only (mseries previous, PageUp)",
+                        "mseries previous",
+                    ),
+                    (
+                        "Next",
+                        "Next model only (mseries next, PageDown)",
+                        "mseries next",
+                    ),
                 ] {
                     if tool_button(ui, label).on_hover_text(tip).clicked() {
                         cmd = Some(c);
@@ -414,6 +455,159 @@ impl FlexviewApp {
         });
     }
 
+    /// Sortable table: length, mean pLDDT and RMSD per model. Click a row
+    /// to view the model, double-click to show only it.
+    fn model_table(&mut self, ui: &mut egui::Ui, commands: &mut Vec<String>) {
+        use flexview_core::metrics::metrics;
+        let scene = &self.session.scene;
+        let mut rows: Vec<(&flexview_core::Model, flexview_core::metrics::ModelMetrics)> =
+            scene.models().iter().map(|m| (m, metrics(m))).collect();
+        let key = self.sort_key;
+        let nan_last = |v: Option<f32>| v.unwrap_or(f32::NAN);
+        rows.sort_by(|(a, ma), (b, mb)| {
+            let ord = match key {
+                SortKey::Id => a.id.cmp(&b.id),
+                SortKey::Name => crate::app::natural(&a.structure.name, &b.structure.name),
+                SortKey::Length => ma.residues.cmp(&mb.residues),
+                SortKey::Plddt => nan_last(ma.plddt).total_cmp(&nan_last(mb.plddt)),
+                SortKey::Rmsd => {
+                    nan_last(ma.rmsd.map(|r| r.1)).total_cmp(&nan_last(mb.rmsd.map(|r| r.1)))
+                }
+            };
+            ord.then(a.id.cmp(&b.id))
+        });
+        if !self.sort_ascending {
+            rows.reverse();
+        }
+        let width = ui.available_width();
+        let cols = TableCols::new(width);
+        // Header.
+        let (hrect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+        for (k, label, (x0, x1), right) in cols.headers() {
+            let r =
+                egui::Rect::from_x_y_ranges(hrect.left() + x0..=hrect.left() + x1, hrect.y_range());
+            let resp = ui.interact(r, ui.scope_id().with(("sort", label)), Sense::click());
+            let active = self.sort_key == k;
+            let text = if active {
+                format!("{label} {}", if self.sort_ascending { "▲" } else { "▼" })
+            } else {
+                label.to_string()
+            };
+            let color = if active || resp.hovered() {
+                TEXT
+            } else {
+                TEXT_FAINT
+            };
+            let (anchor, pos) = if right {
+                (
+                    egui::Align2::RIGHT_CENTER,
+                    egui::pos2(r.right() - 4.0, r.center().y),
+                )
+            } else {
+                (
+                    egui::Align2::LEFT_CENTER,
+                    egui::pos2(r.left() + 4.0, r.center().y),
+                )
+            };
+            ui.painter()
+                .text(pos, anchor, text, FontId::proportional(11.5), color);
+            if resp.clicked() {
+                if active {
+                    self.sort_ascending = !self.sort_ascending;
+                } else {
+                    self.sort_key = k;
+                    self.sort_ascending = !matches!(k, SortKey::Plddt);
+                }
+            }
+        }
+        let stops = flexview_core::Palette::builtin("alphafold")
+            .map(|p| p.stops((0.0, 100.0)))
+            .unwrap_or_default();
+        let row_h = 24.0;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, rows.len(), |ui, range| {
+                for (m, x) in &rows[range] {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(rect, CornerRadius::same(5), HOVER);
+                    } else if scene.selection.mask(m.id).is_some() {
+                        p.rect_filled(rect, CornerRadius::same(5), theme::ACCENT_DIM);
+                    }
+                    let y = rect.center().y;
+                    let at = |x: f32| rect.left() + x;
+                    // Visibility dot in the model color.
+                    let dot = egui::pos2(at(cols.eye.0 + 9.0), y);
+                    if m.shown {
+                        p.circle_filled(dot, 5.0, theme::color32(m.color));
+                    } else {
+                        p.circle_stroke(dot, 5.0, Stroke::new(1.5, theme::color32(m.color)));
+                    }
+                    let dim = |c: Color32| if m.shown { c } else { c.gamma_multiply(0.5) };
+                    let text = |x: f32, s: String, color: Color32, right: bool| {
+                        let (anchor, px) = if right {
+                            (egui::Align2::RIGHT_CENTER, x - 4.0)
+                        } else {
+                            (egui::Align2::LEFT_CENTER, x + 4.0)
+                        };
+                        p.text(
+                            egui::pos2(px, y),
+                            anchor,
+                            s,
+                            FontId::proportional(12.0),
+                            color,
+                        );
+                    };
+                    text(at(cols.id.0), m.id.to_string(), dim(TEXT_FAINT), false);
+                    let name_job = egui::text::LayoutJob {
+                        wrap: egui::text::TextWrapping::truncate_at_width(
+                            cols.name.1 - cols.name.0 - 8.0,
+                        ),
+                        ..egui::text::LayoutJob::single_section(
+                            m.structure.name.clone(),
+                            egui::TextFormat::simple(FontId::proportional(12.5), dim(TEXT)),
+                        )
+                    };
+                    let galley = ui.fonts_mut(|f| f.layout_job(name_job));
+                    p.galley(
+                        egui::pos2(at(cols.name.0) + 4.0, y - galley.size().y / 2.0),
+                        galley,
+                        TEXT,
+                    );
+                    text(at(cols.len.1), x.residues.to_string(), dim(TEXT_WEAK), true);
+                    if let Some(v) = x.plddt {
+                        let c = flexview_core::Palette::map(&stops, v);
+                        let chip = egui::Rect::from_center_size(
+                            egui::pos2(at(cols.plddt.1) - 22.0, y),
+                            Vec2::new(40.0, 16.0),
+                        );
+                        p.rect_filled(
+                            chip,
+                            CornerRadius::same(4),
+                            theme::color32(c).gamma_multiply(0.55),
+                        );
+                        text(at(cols.plddt.1), format!("{v:.1}"), dim(TEXT), true);
+                    }
+                    if let Some((_, r)) = x.rmsd {
+                        text(at(cols.rmsd.1), format!("{r:.2}"), dim(TEXT_WEAK), true);
+                    }
+                    let id = m.id;
+                    let resp = resp.on_hover_text(format!(
+                        "{} · click: view · double-click: show only · right-click: more",
+                        m.structure.name
+                    ));
+                    if resp.double_clicked() {
+                        commands.push(format!("hide models; show {id} models; view {id}"));
+                    } else if resp.clicked() {
+                        commands.push(format!("view {id}"));
+                    }
+                    resp.context_menu(|ui| model_menu(ui, id, m.shown, commands));
+                }
+            });
+    }
+
     fn model_panel(&mut self, ui: &mut egui::Ui) {
         let scene = &self.session.scene;
         let n = scene.models().len();
@@ -424,6 +618,13 @@ impl FlexviewApp {
             if n > 0 {
                 count_badge(ui, n);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if self.table_view { "Cards" } else { "Table" };
+                    if small_button(ui, label)
+                        .on_hover_text("Switch between model cards and the metrics table")
+                        .clicked()
+                    {
+                        self.table_view = !self.table_view;
+                    }
                     if small_button(ui, "None")
                         .on_hover_text("Hide all models")
                         .clicked()
@@ -448,6 +649,13 @@ impl FlexviewApp {
                     .color(TEXT_FAINT)
                     .size(12.0),
             );
+        }
+        if self.table_view && n > 0 {
+            self.model_table(ui, &mut commands);
+            for c in commands {
+                self.execute(&c);
+            }
+            return;
         }
         let mut toggle_group = None;
         egui::ScrollArea::vertical()
@@ -720,6 +928,15 @@ impl eframe::App for FlexviewApp {
         if ctx.input_mut(|i| i.consume_shortcut(&SAVE_SHORTCUT)) {
             self.save_dialog();
         }
+        // Flip through models one at a time.
+        if !self.session.scene.is_empty() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::PageDown)) {
+                self.execute("mseries next");
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::PageUp)) {
+                self.execute("mseries previous");
+            }
+        }
 
         egui::Panel::top("top")
             .frame(
@@ -738,7 +955,7 @@ impl eframe::App for FlexviewApp {
                         .inner_margin(Margin::symmetric(10, 8)),
                 )
                 .resizable(true)
-                .default_size(250.0)
+                .default_size(290.0)
                 .size_range(180.0..=520.0)
                 .show(ui, |ui| self.model_panel(ui));
         }
@@ -784,6 +1001,67 @@ impl eframe::App for FlexviewApp {
         }
         self.handle_effects(&ctx);
     }
+}
+
+/// Column ranges (x from the row's left edge) of the model table.
+struct TableCols {
+    eye: (f32, f32),
+    id: (f32, f32),
+    name: (f32, f32),
+    len: (f32, f32),
+    plddt: (f32, f32),
+    rmsd: (f32, f32),
+}
+
+impl TableCols {
+    fn new(width: f32) -> TableCols {
+        let rmsd = (width - 42.0, width);
+        let plddt = (rmsd.0 - 48.0, rmsd.0);
+        let len = (plddt.0 - 36.0, plddt.0);
+        let eye = (0.0, 18.0);
+        let id = (eye.1, eye.1 + 34.0);
+        TableCols {
+            eye,
+            id,
+            name: (id.1, len.0.max(id.1 + 20.0)),
+            len,
+            plddt,
+            rmsd,
+        }
+    }
+
+    fn headers(&self) -> [(SortKey, &'static str, (f32, f32), bool); 5] {
+        [
+            (SortKey::Id, "#", (self.eye.0, self.id.1), false),
+            (SortKey::Name, "Name", self.name, false),
+            (SortKey::Length, "Len", self.len, true),
+            (SortKey::Plddt, "pLDDT", self.plddt, true),
+            (SortKey::Rmsd, "RMSD", self.rmsd, true),
+        ]
+    }
+}
+
+/// Natural order for names ("d_2" before "d_10").
+pub(crate) fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    let key = |s: &str| {
+        let mut parts: Vec<(String, u64)> = Vec::new();
+        let mut text = String::new();
+        let mut num = String::new();
+        for c in s.chars() {
+            if c.is_ascii_digit() {
+                num.push(c);
+            } else {
+                if !num.is_empty() {
+                    parts.push((std::mem::take(&mut text), num.parse().unwrap_or(0)));
+                    num.clear();
+                }
+                text.push(c.to_ascii_lowercase());
+            }
+        }
+        parts.push((text, num.parse().unwrap_or(0)));
+        parts
+    };
+    key(a).cmp(&key(b))
 }
 
 fn separator(ui: &mut egui::Ui) {

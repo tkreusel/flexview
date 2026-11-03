@@ -10,6 +10,7 @@ pub mod connectivity;
 pub mod dssp;
 pub mod element;
 mod grid;
+pub mod metrics;
 pub mod motion;
 pub mod name;
 pub mod residue;

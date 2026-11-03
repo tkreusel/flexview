@@ -438,6 +438,41 @@ fn labels_on_residues_and_atoms() {
 }
 
 #[test]
+fn flipping_and_metrics() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.cif 3fx2.pdb").unwrap();
+    let shown = |s: &Session| -> Vec<u32> {
+        s.scene
+            .models()
+            .iter()
+            .filter(|m| m.shown)
+            .map(|m| m.id.top)
+            .collect()
+    };
+    run(&mut s, "mseries next").unwrap(); // all shown: start at the first
+    assert_eq!(shown(&s), vec![1]);
+    run(&mut s, "mseries next; mseries next").unwrap();
+    assert_eq!(shown(&s), vec![3]);
+    run(&mut s, "mseries next").unwrap(); // wraps around
+    assert_eq!(shown(&s), vec![1]);
+    run(&mut s, "mseries previous").unwrap();
+    assert_eq!(shown(&s), vec![3]);
+    assert!(s.log.text().contains("Showing #3 3fx2.pdb (3 of 3)"));
+    // Played series: pauseFrames frames per model, then done.
+    run(&mut s, "mseries #1-2 pauseFrames 3; wait 4").unwrap();
+    assert_eq!(shown(&s), vec![2, 3]);
+    run(&mut s, "wait").unwrap();
+    assert!(s.scene.motions.is_empty());
+
+    run(&mut s, "show models; mm #2 to #1; info models").unwrap();
+    let log = s.log.text();
+    assert!(log.contains("#2 1a0m.cif: 32 residues, pLDDT"), "{log}");
+    assert!(log.contains("RMSD to #1 0.000"), "{log}");
+    assert!(log.contains("#3 3fx2.pdb: 147 residues"), "{log}");
+    assert!(run(&mut s, "mseries #1 step 0").is_err());
+}
+
+#[test]
 fn turn_rotates_the_view() {
     let mut s = session();
     let cam = s.scene.camera;
