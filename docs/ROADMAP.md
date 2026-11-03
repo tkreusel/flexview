@@ -124,7 +124,8 @@ Renderer follow-ups (from M1)
 - [ ] Screen-space ribbon LOD (rebuild per model when its on-screen size
       changes a lot); today LOD depends only on the total residue count
 - [ ] Integrated GPUs: optional MSAA off / render scale for 4K screens
-- [ ] `turn` options (`frames`, `models`, `center`), `move`, `roll`
+- [x] `turn` options (`frames`, `models`, `center`), `move`, `roll`,
+      `stop`, `wait`
 
 ## M2b: SVG vector export (built in parallel with M2)
 

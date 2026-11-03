@@ -218,6 +218,8 @@ pub struct Scene {
     /// (set by `tile`, as in ChimeraX).
     pub independent_rotation: bool,
     pub graphics: Graphics,
+    /// Running `turn`/`move`/`roll` motions, advanced once per frame.
+    pub motions: Vec<crate::motion::Motion>,
     revision: u64,
     added: usize,
 }

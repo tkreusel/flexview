@@ -757,6 +757,11 @@ impl eframe::App for FlexviewApp {
                 )
                 .show(ui, |ui| self.command_line(ui));
         }
+        // turn/move/roll over frames: one step per drawn frame.
+        if !self.session.scene.motions.is_empty() {
+            self.session.scene.step_motions();
+            ctx.request_repaint();
+        }
         let mut commands = Vec::new();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             commands = self.viewport.show(ui, frame, &mut self.session.scene);

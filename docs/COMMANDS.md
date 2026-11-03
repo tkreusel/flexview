@@ -81,9 +81,21 @@ attributes (`##name`), more than one attribute test per word.
   plane, as in ChimeraX. Dragging then rotates each model about its own
   center.
 - `view [spec]`: fit the view to the spec (or all shown models).
-- `turn [x|y|z|ax,ay,az] [angle]`: rotate the view about a screen axis
-  (x right, y up, z toward you), degrees, default `y 90` as in ChimeraX.
-  **Δ** no `frames`/`models`/`center` options yet.
+- `turn [x|y|z|ax,ay,az] [angle] [frames] [models spec] [center x,y,z|spec]`:
+  rotate by `angle` degrees per frame about a screen axis (x right, y up,
+  z toward you), default `y 90` in one frame, as in ChimeraX. With
+  `models` the models turn instead of the view; `center` is the rotation
+  point (default: the center of rotation).
+- `roll [axis] [angle] [frames] [models spec] [center …]`: like `turn`
+  with 1.5° per frame, until `stop` unless frames are given.
+- `move x|y|z|ax,ay,az distance [frames] [models spec]`: shift by
+  `distance` Å per frame along a screen axis (`move x 10` moves the scene
+  right).
+- `stop`: end turn/move/roll motions.
+- `wait [frames]`: advance running motions by `frames` right away (no
+  number: until all motions with a frame count are done), so scripts and
+  `--nogui` can `turn y 1 90; wait; save a.png`. **Δ** ChimeraX `wait`
+  draws the frames; flexview jumps to the result.
 
 ## Secondary structure
 

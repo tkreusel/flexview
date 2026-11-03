@@ -454,6 +454,57 @@ fn turn_rotates_the_view() {
 }
 
 #[test]
+fn motions_over_frames() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.pdb").unwrap();
+    let rot = |s: &Session| s.scene.camera.rotation;
+    // 2° per frame for 45 frames, run by `wait`: same as turning 90 once.
+    let start = rot(&s);
+    run(&mut s, "turn y 2 45").unwrap();
+    assert_eq!(rot(&s), start, "nothing happens until frames run");
+    run(&mut s, "wait").unwrap();
+    let mut once = s.scene.camera;
+    once.rotation = start;
+    once.rotate(Vec3::Y, 90f32.to_radians());
+    assert!(rot(&s).angle_between(once.rotation) < 1e-3);
+    // Moving one model leaves the other and the camera alone.
+    let cam = s.scene.camera;
+    run(&mut s, "move x 3 10 models #2; wait 10").unwrap();
+    assert_eq!(s.scene.camera, cam);
+    let shift = Vec3::from(s.scene.get(ModelId::new(2)).unwrap().position.translation);
+    assert!((shift.length() - 30.0).abs() < 1e-3, "{shift}");
+    assert_eq!(
+        s.scene.get(ModelId::new(1)).unwrap().position,
+        Affine3A::IDENTITY
+    );
+    // Roll runs until stop.
+    run(&mut s, "roll; wait 5").unwrap();
+    assert_eq!(s.scene.motions.len(), 1);
+    run(&mut s, "stop").unwrap();
+    assert!(s.scene.motions.is_empty());
+    // Turning models about their own center keeps that center fixed.
+    let c = s
+        .scene
+        .get(ModelId::new(1))
+        .unwrap()
+        .bounds()
+        .unwrap()
+        .center;
+    run(&mut s, "turn x 40 models #1 center #1").unwrap();
+    let c2 = s
+        .scene
+        .get(ModelId::new(1))
+        .unwrap()
+        .bounds()
+        .unwrap()
+        .center;
+    assert!(c.distance(c2) < 1e-3);
+    run(&mut s, "turn z 10 center 1,2,3").unwrap();
+    assert!(run(&mut s, "move").is_err());
+    assert!(run(&mut s, "turn y 1 2.5").is_err());
+}
+
+#[test]
 fn graphics_settings() {
     let mut s = session();
     run(&mut s, "set bgColor white; graphics silhouettes false").unwrap();

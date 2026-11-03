@@ -1,6 +1,8 @@
 //! view, turn, tile
 
+use flexview_core::atomspec::Spec;
 use flexview_core::glam::{Affine3A, Vec3};
+use flexview_core::motion::{Motion, MotionKind};
 use flexview_core::scene::union_spheres;
 use flexview_core::{ModelId, Sphere};
 
@@ -38,27 +40,196 @@ pub fn view(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     Ok(())
 }
 
-/// `turn [x|y|z|ax,ay,az] [angle]`: rotate the view about an axis in
-/// screen coordinates (x right, y up, z toward the viewer), right-handed,
-/// in degrees. Defaults as in ChimeraX: axis y, 90°.
-pub fn turn(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
-    let axis = match a.peek() {
-        Some(t) if parse_axis(t).is_some() => {
-            let axis = parse_axis(t);
+/// Optional positional `[axis] [amount] [frames]`, then keywords `models`
+/// and `center`, shared by turn, move and roll.
+struct MotionArgs {
+    axis: Vec3,
+    amount: f32,
+    frames: Option<u32>,
+    models: Option<Vec<ModelId>>,
+    center: Option<Vec3>,
+}
+
+fn motion_args(
+    s: &Session,
+    a: &mut Args,
+    default_amount: f32,
+    default_frames: Option<u32>,
+) -> Result<MotionArgs, CmdError> {
+    let axis = match a.peek().and_then(parse_axis) {
+        Some(axis) => {
             a.take();
             axis
         }
+        None => Vec3::Y,
+    };
+    let number = |a: &mut Args| -> Option<f32> {
+        let v = a.peek()?.parse::<f32>().ok()?;
+        a.take();
+        Some(v)
+    };
+    let amount = number(a).unwrap_or(default_amount);
+    let frames = match number(a) {
+        Some(f) if f >= 1.0 && f.fract() == 0.0 => Some(f as u32),
+        Some(f) => {
+            return Err(CmdError::Usage(format!(
+                "frames must be a whole number ≥ 1, got {f}"
+            )));
+        }
+        None => default_frames,
+    };
+    let kw = a.keywords(&["models", "center", "coordinateSystem"])?;
+    let models = match kw.str("models") {
+        None => None,
+        Some(spec) => {
+            let spec = flexview_core::atomspec::parse(spec)?;
+            Some(require_models(&resolve(s, Some(&spec)))?)
+        }
+    };
+    let center = match kw.str("center") {
+        None => None,
+        Some(c) => Some(match parse_point(c) {
+            Some(p) => p,
+            None => {
+                let spec = flexview_core::atomspec::parse(c)?;
+                spec_bounds(s, &spec)?
+                    .ok_or_else(|| CmdError::Failed("center spec has no atoms".into()))?
+                    .center
+            }
+        }),
+    };
+    Ok(MotionArgs {
+        axis,
+        amount,
+        frames,
+        models,
+        center,
+    })
+}
+
+fn parse_point(t: &str) -> Option<Vec3> {
+    let v: Vec<f32> = t
+        .split(',')
+        .map(|c| c.parse().ok())
+        .collect::<Option<_>>()?;
+    match v.as_slice() {
+        [x, y, z] => Some(Vec3::new(*x, *y, *z)),
         _ => None,
     }
-    .unwrap_or(Vec3::Y);
-    let angle: f32 = match a.take() {
-        Some(t) => t
-            .parse()
-            .map_err(|_| CmdError::Usage(format!("bad angle \"{t}\"")))?,
-        None => 90.0,
+}
+
+fn spec_bounds(s: &Session, spec: &Spec) -> Result<Option<Sphere>, CmdError> {
+    let sel = resolve(s, Some(spec));
+    require_models(&sel)?;
+    let spheres: Vec<Sphere> = sel
+        .iter()
+        .filter_map(|(id, mask)| {
+            let m = s.scene.get(id)?;
+            m.structure.bounds(&m.position, Some(mask))
+        })
+        .collect();
+    Ok(union_spheres(&spheres))
+}
+
+/// Apply now (one frame) or queue for the app to run over `frames` frames.
+fn start(s: &mut Session, kind: MotionKind, m: MotionArgs) {
+    let motion = Motion {
+        kind,
+        frames: m.frames,
+        models: m.models,
+        center: m.center,
+    };
+    if motion.frames == Some(1) {
+        s.scene.apply_motion(&motion);
+    } else {
+        s.scene.motions.push(motion);
+    }
+}
+
+/// `turn [axis] [angle] [frames] [models spec] [center x,y,z|spec]`:
+/// rotate by `angle` degrees per frame about a screen axis (x right, y up,
+/// z toward the viewer; default y 90, one frame), as in ChimeraX.
+pub fn turn(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let m = motion_args(s, a, 90.0, Some(1))?;
+    let angle = m.amount.to_radians();
+    start(
+        s,
+        MotionKind::Turn {
+            axis: m.axis,
+            angle,
+        },
+        m,
+    );
+    Ok(())
+}
+
+/// `roll [axis] [angle] [frames] [models spec] [center …]`: like `turn`
+/// with 1.5° per frame, until `stop` unless frames are given.
+pub fn roll(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let m = motion_args(s, a, 1.5, None)?;
+    let angle = m.amount.to_radians();
+    start(
+        s,
+        MotionKind::Turn {
+            axis: m.axis,
+            angle,
+        },
+        m,
+    );
+    Ok(())
+}
+
+/// `move axis distance [frames] [models spec]`: shift by `distance` Å per
+/// frame along a screen axis (positive x moves the scene right).
+pub fn move_(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if a.is_empty() {
+        return Err(CmdError::Usage("expected an axis and a distance".into()));
+    }
+    let m = motion_args(s, a, 0.0, Some(1))?;
+    start(
+        s,
+        MotionKind::Move {
+            axis: m.axis,
+            distance: m.amount,
+        },
+        m,
+    );
+    Ok(())
+}
+
+/// `stop`: end all turn/move/roll motions.
+pub fn stop(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    a.finish()?;
+    s.scene.motions.clear();
+    Ok(())
+}
+
+/// `wait [frames]`: advance running motions by `frames` frames right away
+/// (default: until all motions with a frame count have finished).
+pub fn wait(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let frames: Option<u32> = match a.take() {
+        Some(t) => Some(
+            t.parse()
+                .map_err(|_| CmdError::Usage(format!("bad frame count \"{t}\"")))?,
+        ),
+        None => None,
     };
     a.finish()?;
-    s.scene.camera.rotate(axis, angle.to_radians());
+    match frames {
+        Some(n) => {
+            for _ in 0..n {
+                s.scene.step_motions();
+            }
+        }
+        None => {
+            // Until only open-ended motions (roll) are left.
+            let mut guard = 0;
+            while s.scene.motions.iter().any(|m| m.frames.is_some()) && guard < 1_000_000 {
+                s.scene.step_motions();
+                guard += 1;
+            }
+        }
+    }
     Ok(())
 }
 
