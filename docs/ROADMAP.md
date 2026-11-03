@@ -18,11 +18,12 @@ models → superpose → tile → color by B-factor/pLDDT → inspect.
 - [x] Temporary CPU preview viewport (egui shapes) with rotate/pan/zoom and
       independent rotation after `tile`
 
-## M1: GPU renderer (`crates/gfx`) ✅
+## M1: GPU renderer (`crates/gfx`) ✅ done 2026-11-03
 
 Goal: smooth at 100 tiled designs or a 100k-atom structure; good-looking
 default lighting. See ARCHITECTURE.md § Renderer for the design.
 
+Renderer core
 - [x] wgpu device shared with eframe; the scene renders into our own
       textures (4× MSAA color + selection mask + depth), shown as an egui
       native texture (not a paint callback, see DECISIONS.md)
@@ -33,31 +34,62 @@ default lighting. See ARCHITECTURE.md § Renderer for the design.
 - [x] Atoms as ray-cast sphere impostors (instanced quads, exact depth,
       alpha-to-coverage edges)
 - [x] Bonds as cylinder impostors (box hulls), half-colored
-- [x] Ribbons: Catmull-Rom through principal atoms, frames from C=O,
-      helix ellipse / strand slab with arrowheads / coil tube (ChimeraX
-      sizes), helix ends taper into coil; LOD from total residue count
-- [x] Lighting: ChimeraX `lighting default` (key + fill, ambient, specular,
-      depth cue); silhouettes (`graphics silhouettes`)
 - [x] Picking: on-demand 1-pixel pick pass (model, kind, atom/residue)
-      → hover label, ctrl-click select
+      → hover label with B-factor/pLDDT, ctrl-click select (no per-frame
+      ID buffer: too expensive on integrated GPUs)
 - [x] Offscreen render for `save image.png` (width/height/supersample),
-      also headless in `--nogui`
+      also headless in `--nogui`, through an `ImageSaver` the app installs
+      (replaces `Effect::SaveImage`, so images are taken in command order)
 - [x] Delete `app/src/preview.rs`
+
+Cartoons
+- [x] Catmull-Rom path through principal atoms, frames from C=O, strand
+      slab with arrowheads, coil tube, helix ends taper into coil; LOD
+      from total residue count
+- [x] Helices follow their axis (cylindrical interpolation between CAs),
+      so they are round when seen down the axis instead of polygonal;
+      thin 2.0 × 0.4 Å ribbons as in ChimeraX
+- [x] Strand ends: path extends half a residue past chain ends (complete
+      C-terminal arrows), terminal carboxylate ignored for orientation,
+      strand orientations smoothed, pleat removed at strand ends
+
+Look
+- [x] Matte default material (specular 0.06), softer key light, ambient
+      slightly brighter from above
+- [x] Screen-space ambient occlusion (half resolution, 12 Å radius,
+      4×4 rotation tile + depth-aware 4×4 blur; about 1 ms per frame)
+- [x] Silhouettes (on by default), depth cue, green selection outline
+
+Commands added
+- [x] `set bgColor`, `graphics silhouettes`, `lighting
+      default|simple|soft|flat` with intensities / `multiShadow` /
+      `depthCue`, `material default|dull|shiny`, `turn`
+
+Core changes made for the renderer
+- [x] `Selection::revision()` (selection changes do not bump models)
+- [x] `Scene::graphics` (background, silhouettes, lighting, material)
+- [x] Tighter bounding spheres (radius to the farthest atom), cached per
+      model, so `view`/`tile` fit closer and per-frame bounds are cheap
+
+App and UI
+- [x] UI redesign: dark theme, toolbar with quick actions, color presets,
+      lighting menu and background swatches; model cards (visibility,
+      view, show-only, context menu); styled log (click a command to
+      reuse it); command line with usage hints and Tab completion;
+      empty-state and drop overlays; status line; window starts maximized
+- [x] Startup commands run after the first frame, so `view` fits the real
+      window size
+
+Validation
+- [x] WGSL shaders validated with naga in unit tests; headless GPU tests
+      (picking, image export) that skip without a GPU adapter
 - [x] Benchmark (`cargo run --release -p flexview --example bench`):
       100 × 1029-residue designs tiled at 1920×1080, 4× MSAA, silhouettes,
-      Intel Iris Xe (the user's laptop, integrated GPU): mean 7.9 ms /
-      median 7.0 ms per frame including waiting for the GPU (2.3 M
-      triangles). Recoloring all 100 models: 1.8 ms of buffer updates.
-- [x] UI redesign: dark theme, toolbar with quick actions and color
-      presets, model cards (visibility, view, show-only, context menu),
-      styled log, command line with usage hints and Tab completion,
-      empty-state and drop overlays, status line
-
-Found along the way (later):
-- [ ] Screen-space ribbon LOD (rebuild per model when its on-screen size
-      changes a lot); today LOD depends only on the total residue count
-- [x] Ambient occlusion (`lighting soft`); shadows moved to M2
-- [ ] Integrated GPUs: optional MSAA off / render scale for 4K screens
+      Intel Iris Xe (the user's laptop): mean 7.9 ms / median 7.0 ms per
+      frame on mains power before ambient occlusion (2.3 M triangles);
+      occlusion adds about 1 ms (measured A/B on battery, where all
+      numbers are about 2× higher). Recoloring 100 models: about 2 ms of
+      buffer updates.
 
 ## M2: structure features needed for the workflow
 
@@ -75,10 +107,16 @@ Found along the way (later):
       for poor geometry); CONECT records
 - [ ] Hydrogens: `hide H`, element specifiers (`@@element=C` or bare symbols)
 - [ ] `label` (residue/atom labels; needs text rendering in gfx)
-- [x] `lighting default|simple|soft|flat`, `material default|dull|shiny`,
-      screen-space ambient occlusion (`set bgColor`, `graphics silhouettes`
-      done in M1)
+- [ ] Separate strands that touch end to end (per-strand IDs from
+      struct_sheet_range / DSSP), so each gets its own arrow like ChimeraX
+      (9rsa /A:105-113 and 114-119 currently merge into one strand)
+
+Renderer follow-ups (from M1)
 - [ ] Cast shadows (`lighting full`, `lighting shadows true`)
+- [ ] Screen-space ribbon LOD (rebuild per model when its on-screen size
+      changes a lot); today LOD depends only on the total residue count
+- [ ] Integrated GPUs: optional MSAA off / render scale for 4K screens
+- [ ] `turn` options (`frames`, `models`, `center`), `move`, `roll`
 
 ## M3: design-review conveniences
 
