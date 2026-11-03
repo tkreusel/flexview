@@ -49,7 +49,10 @@ fn open_glob_in_natural_order() {
         .map(|m| m.structure.name.clone())
         .collect();
     assert_eq!(names, ["design_1.pdb", "design_2.pdb", "design_10.pdb"]);
-    assert_eq!(s.scene.ids(), [ModelId(1), ModelId(2), ModelId(3)]);
+    assert_eq!(
+        s.scene.ids(),
+        [ModelId::new(1), ModelId::new(2), ModelId::new(3)]
+    );
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -61,13 +64,13 @@ fn matchmaker_undoes_a_displacement() {
         Quat::from_rotation_y(1.2) * Quat::from_rotation_x(-0.4),
         Vec3::new(30.0, -5.0, 8.0),
     );
-    s.scene.set_position(ModelId(2), moved);
+    s.scene.set_position(ModelId::new(2), moved);
     run(&mut s, "matchmaker #2 to #1").unwrap();
     let log = s.log.text();
     assert!(log.contains("RMSD between"), "{log}");
     assert!(log.contains("is 0.000 angstroms"), "{log}");
-    let m1 = s.scene.get(ModelId(1)).unwrap();
-    let m2 = s.scene.get(ModelId(2)).unwrap();
+    let m1 = s.scene.get(ModelId::new(1)).unwrap();
+    let m2 = s.scene.get(ModelId::new(2)).unwrap();
     for a in [0, 50, 200] {
         assert!(m1.scene_coord(a).distance(m2.scene_coord(a)) < 1e-2);
     }
@@ -145,7 +148,7 @@ fn color_bfactor_with_palette() {
         "open 1a0m.pdb; color bfactor palette 0,red:100,blue",
     )
     .unwrap();
-    let m = s.scene.get(ModelId(1)).unwrap();
+    let m = s.scene.get(ModelId::new(1)).unwrap();
     let st = &m.structure;
     let stops = Palette::parse("0,red:100,blue").unwrap().stops((0.0, 1.0));
     for a in [0, 10, 100] {
@@ -171,7 +174,7 @@ fn display_and_selection_commands() {
         "show :5-7 atoms; style :5-7 sphere; hide #1 cartoons",
     )
     .unwrap();
-    let st = &s.scene.get(ModelId(1)).unwrap().structure;
+    let st = &s.scene.get(ModelId::new(1)).unwrap().structure;
     assert!(st.display.ribbon_shown.iter().all(|&b| !b));
     let r5 = (0..st.residues.len())
         .find(|&r| st.residues.number[r] == 5)
@@ -289,6 +292,57 @@ END
     let st = &s.scene.models()[0].structure;
     assert!(st.bonds.contains(&[0, 5]) && st.bonds.contains(&[1, 6]));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn nmr_ensemble_opens_as_submodels() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 1l2y.pdb.gz").unwrap();
+    let ids = s.scene.ids();
+    assert_eq!(ids.len(), 39);
+    assert_eq!(ids[1], ModelId::sub(2, 1));
+    assert_eq!(ids[38], ModelId::sub(2, 38));
+    assert!(
+        s.log.text().contains("as #2.1-38 (38 models)"),
+        "{}",
+        s.log.text()
+    );
+
+    // Submodel specifiers.
+    let atoms_per_model = s
+        .scene
+        .get(ModelId::sub(2, 1))
+        .unwrap()
+        .structure
+        .atoms
+        .len();
+    run(&mut s, "select #2.3").unwrap();
+    assert_eq!(s.scene.selection.atom_count(), atoms_per_model);
+    run(&mut s, "select #2.1-3,10").unwrap();
+    assert_eq!(s.scene.selection.models().len(), 4);
+    run(&mut s, "select #2").unwrap();
+    assert_eq!(s.scene.selection.models().len(), 38);
+    run(&mut s, "select #1,2.1").unwrap();
+    assert_eq!(s.scene.selection.models().len(), 1); // #1 has no submodel 1
+    run(&mut s, "select clear; hide #2 models; show #2.5 models").unwrap();
+    let shown: Vec<ModelId> = s
+        .scene
+        .models()
+        .iter()
+        .filter(|m| m.shown)
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(shown, vec![ModelId::new(1), ModelId::sub(2, 5)]);
+
+    // Superpose the ensemble on its first model; close one submodel.
+    run(&mut s, "show #2 models; mm #2.2-38 to #2.1").unwrap();
+    assert!(s.log.text().contains("Superposed 37 models on #2.1"));
+    run(&mut s, "close #2.7").unwrap();
+    assert_eq!(s.scene.ids().len(), 38);
+    assert!(s.scene.get(ModelId::sub(2, 7)).is_none());
+    // A new model takes the next free top-level number.
+    run(&mut s, "open 1a0m.pdb").unwrap();
+    assert_eq!(s.scene.ids().last(), Some(&ModelId::new(3)));
 }
 
 #[test]

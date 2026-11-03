@@ -6,9 +6,9 @@
 //! `_struct_conf` (helices) and `_struct_sheet_range` (strands).
 //!
 //! Author (`auth_*`) chain IDs, residue numbers and names are used when
-//! present, as ChimeraX and the PDB-format files do. Only the first
-//! `pdbx_PDB_model_num` is read; for alternate locations the first alt ID
-//! seen is kept.
+//! present, as ChimeraX and the PDB-format files do. Each
+//! `pdbx_PDB_model_num` becomes its own structure; for alternate locations
+//! the first alt ID seen is kept.
 
 use std::collections::HashMap;
 
@@ -261,24 +261,26 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
     let c_b = col(&["b_iso_or_equiv"]);
     let c_model = col(&["pdbx_pdb_model_num"]);
 
-    let mut b = StructureBuilder::new(name);
-    let mut warnings = Vec::new();
-    let mut first_model: Option<&str> = None;
+    let mut builders = vec![StructureBuilder::new(name)];
+    let warnings = Vec::new();
+    let mut current_model: Option<&str> = None;
     let mut alt_keep: Option<&str> = None;
 
     for row in 0..atom_site.rows() {
         let get = |c: usize| atom_site.get(row, c);
         if let Some(c) = c_model {
             let m = get(c);
-            match first_model {
-                None => first_model = Some(m),
-                Some(f) if f != m => {
-                    warnings.push("only the first model was read".to_string());
-                    break;
+            match current_model {
+                None => current_model = Some(m),
+                Some(cur) if cur != m => {
+                    current_model = Some(m);
+                    builders.push(StructureBuilder::new(name));
+                    alt_keep = None;
                 }
                 _ => {}
             }
         }
+        let b = builders.last_mut().expect("a model");
         if let Some(c) = c_alt {
             let alt = get(c);
             if !missing(alt) {
@@ -331,16 +333,11 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
         });
     }
 
-    add_ss(&tables, "struct_conf", SecStruct::Helix, &mut b);
-    add_ss(&tables, "struct_sheet_range", SecStruct::Strand, &mut b);
-
-    if b.atom_count() == 0 {
-        return Err(IoError::NoAtoms);
+    for b in &mut builders {
+        add_ss(&tables, "struct_conf", SecStruct::Helix, b);
+        add_ss(&tables, "struct_sheet_range", SecStruct::Strand, b);
     }
-    Ok(Parsed {
-        structure: b.finish(),
-        warnings,
-    })
+    Parsed::from_builders(builders, warnings)
 }
 
 fn add_ss(

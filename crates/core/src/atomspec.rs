@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! #1  #1-5,8  #2/A  /A,B:10-50  :ALA,GLY  :12@CA,CB  @C*      hierarchy
+//! #1.2  #1.1-5,8  #1,2.3                                     submodels
 //! protein nucleic ligand solvent ions backbone sidechain     keywords
 //! helix strand coil sel all
 //! H  C  Fe  (element symbols, case-sensitive)                 elements
@@ -34,10 +35,30 @@ pub enum Spec {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Hier {
-    pub models: Option<Vec<(u32, u32)>>,
+    pub models: Option<ModelSpec>,
     pub chains: Option<Vec<String>>,
     pub residues: Option<Vec<ResItem>>,
     pub atoms: Option<Vec<String>>,
+}
+
+/// Model numbers: top-level ranges and, after a `.`, submodel ranges.
+/// `#1` matches model 1 and all its submodels; `#1.2-3` only submodels 2
+/// and 3 of model 1; `#1,2.3` submodel 3 of models 1 and 2.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelSpec {
+    pub top: Vec<(u32, u32)>,
+    pub sub: Option<Vec<(u32, u32)>>,
+}
+
+impl ModelSpec {
+    pub fn matches(&self, id: crate::scene::ModelId) -> bool {
+        let within = |ranges: &[(u32, u32)], v: u32| ranges.iter().any(|&(a, b)| v >= a && v <= b);
+        within(&self.top, id.top)
+            && self
+                .sub
+                .as_ref()
+                .is_none_or(|sub| id.sub != 0 && within(sub, id.sub))
+    }
 }
 
 /// An attribute test: `@@attr op value` (atoms) or `::attr op value`
@@ -430,17 +451,23 @@ fn parse_hier(w: &str) -> Result<Hier, SpecError> {
         let items = body.split(',');
         match c {
             '#' => {
-                let mut v = Vec::new();
-                for item in items {
-                    let (a, b) = match item.split_once('-') {
-                        Some((a, b)) => (a, b),
-                        None => (item, item),
-                    };
-                    let a = a.parse().map_err(|_| bad("model number"))?;
-                    let b = b.parse().map_err(|_| bad("model number"))?;
-                    v.push((a, b));
-                }
-                h.models = Some(v);
+                let _ = items;
+                let ranges = |text: &str| -> Result<Vec<(u32, u32)>, SpecError> {
+                    text.split(',')
+                        .map(|item| {
+                            let (a, b) = item.split_once('-').unwrap_or((item, item));
+                            Ok((
+                                a.parse().map_err(|_| bad("model number"))?,
+                                b.parse().map_err(|_| bad("model number"))?,
+                            ))
+                        })
+                        .collect()
+                };
+                let (top, sub) = match body.split_once('.') {
+                    Some((t, s)) => (ranges(t)?, Some(ranges(s)?)),
+                    None => (ranges(body)?, None),
+                };
+                h.models = Some(ModelSpec { top, sub });
             }
             '/' => h.chains = Some(items.map(str::to_string).collect()),
             ':' => {
@@ -537,7 +564,7 @@ impl Hier {
         let s = &m.structure;
         let n = s.atoms.len();
         if let Some(models) = &self.models {
-            if !models.iter().any(|&(a, b)| m.id.0 >= a && m.id.0 <= b) {
+            if !models.matches(m.id) {
                 return vec![false; n];
             }
         }
@@ -616,7 +643,26 @@ mod tests {
         let Spec::Hier(h) = parse("#1-3,5/A,B:10-20,-2,ALA@CA,C*").unwrap() else {
             panic!()
         };
-        assert_eq!(h.models, Some(vec![(1, 3), (5, 5)]));
+        assert_eq!(
+            h.models,
+            Some(ModelSpec {
+                top: vec![(1, 3), (5, 5)],
+                sub: None
+            })
+        );
+        let Spec::Hier(h2) = parse("#1,2.3-4").unwrap() else {
+            panic!()
+        };
+        let m = h2.models.unwrap();
+        use crate::scene::ModelId;
+        assert!(m.matches(ModelId::sub(2, 4)) && m.matches(ModelId::sub(1, 3)));
+        assert!(!m.matches(ModelId::new(1)) && !m.matches(ModelId::sub(1, 5)));
+        let Spec::Hier(h3) = parse("#1").unwrap() else {
+            panic!()
+        };
+        let m = h3.models.unwrap();
+        assert!(m.matches(ModelId::new(1)) && m.matches(ModelId::sub(1, 7)));
+        assert!(parse("#1.").is_err() && parse("#1.x").is_err());
         assert_eq!(h.chains, Some(vec!["A".into(), "B".into()]));
         assert_eq!(
             h.residues,

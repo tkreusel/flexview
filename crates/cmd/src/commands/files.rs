@@ -67,14 +67,25 @@ fn open_structures(s: &mut Session, paths: &[PathBuf]) -> Result<(), CmdError> {
                     plural(st.residues.len(), "residue"),
                     plural(st.atoms.len(), "atom"),
                 );
-                atoms += st.atoms.len();
+                let n_models = parsed.model_count();
+                atoms += st.atoms.len() * n_models;
                 let name = st.name.clone();
-                let id = s.scene.add(parsed.structure);
-                ids.push(id);
+                let warnings = parsed.warnings.clone();
+                let new_ids = s.scene.add_models(parsed.into_models());
                 if detail {
-                    s.log.info(format!("Opened {name} as {id}: {line}"));
+                    if n_models > 1 {
+                        s.log.info(format!(
+                            "Opened {name} as {} ({} models): {line} each",
+                            id_list(&new_ids),
+                            n_models
+                        ));
+                    } else {
+                        s.log
+                            .info(format!("Opened {name} as {}: {line}", new_ids[0]));
+                    }
                 }
-                for w in parsed.warnings {
+                ids.extend(new_ids);
+                for w in warnings {
                     s.log.warn(format!("{name}: {w}"));
                 }
             }

@@ -9,7 +9,7 @@ pub mod pdb;
 
 use std::path::{Path, PathBuf};
 
-use flexview_core::Structure;
+use flexview_core::{Structure, StructureBuilder};
 use rayon::prelude::*;
 use thiserror::Error;
 
@@ -28,10 +28,48 @@ pub enum IoError {
 }
 
 /// A parsed structure plus non-fatal problems worth telling the user about.
+/// Multi-model files (NMR ensembles, trajectories) give the first model in
+/// `structure` and the others in order in `other_models`.
 #[derive(Debug)]
 pub struct Parsed {
     pub structure: Structure,
+    pub other_models: Vec<Structure>,
     pub warnings: Vec<String>,
+}
+
+impl Parsed {
+    /// All models in file order.
+    pub fn into_models(self) -> Vec<Structure> {
+        let mut v = Vec::with_capacity(1 + self.other_models.len());
+        v.push(self.structure);
+        v.extend(self.other_models);
+        v
+    }
+
+    pub fn model_count(&self) -> usize {
+        1 + self.other_models.len()
+    }
+
+    /// Finish builders (one per model) in parallel.
+    pub(crate) fn from_builders(
+        builders: Vec<StructureBuilder>,
+        warnings: Vec<String>,
+    ) -> Result<Parsed, IoError> {
+        let mut models: Vec<Structure> = builders
+            .into_par_iter()
+            .filter(|b| b.atom_count() > 0)
+            .map(StructureBuilder::finish)
+            .collect();
+        if models.is_empty() {
+            return Err(IoError::NoAtoms);
+        }
+        let structure = models.remove(0);
+        Ok(Parsed {
+            structure,
+            other_models: models,
+            warnings,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

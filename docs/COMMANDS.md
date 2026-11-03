@@ -9,7 +9,8 @@ are marked **Δ**.
 
 | Form | Meaning |
 |---|---|
-| `#1`, `#1-5,8` | models |
+| `#1`, `#1-5,8` | models (`#1` includes its submodels) |
+| `#1.2`, `#1.1-5,8`, `#1,2.3` | submodels (models of multi-model files) |
 | `/A`, `/A,B` | chain IDs (case-sensitive) |
 | `:10`, `:10-50`, `:-3-5`, `:ALA,GLY`, `:HI?` | residue numbers / names (names case-insensitive, `*` `?` wildcards) |
 | `@CA`, `@CA,CB`, `@C*` | atom names (case-insensitive, wildcards) |
@@ -32,7 +33,9 @@ attributes (`##name`), more than one attribute test per word.
 
 - `open path|glob ...`: opens `.pdb .ent .cif .mmcif` (also gzipped, `.gz`),
   runs `.cxc` scripts. PDB hybrid-36 residue numbers and atom serials and
-  CONECT bonds are read.
+  CONECT bonds are read. Files with several models (PDB `MODEL`, mmCIF
+  `pdbx_PDB_model_num`: NMR ensembles, trajectories) open as submodels
+  `#n.1`, `#n.2`, … in one color; the model panel groups them.
   Several files are parsed in parallel. Globs are relative to the working
   directory. **Δ** Glob matches are sorted naturally (`d_2` before `d_10`).
   The view is fitted when the first models are opened. With more than 10

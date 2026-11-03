@@ -47,7 +47,7 @@ fn picks_ribbon_and_background() {
         .step_by(4)
         .find_map(|x| pick(&mut r, &scene, [x, 150]))
         .expect("something under the middle row");
-    assert_eq!(hit.model, ModelId(1));
+    assert_eq!(hit.model, ModelId::new(1));
     assert!(matches!(
         hit.kind,
         HitKind::Residue | HitKind::Atom | HitKind::Bond

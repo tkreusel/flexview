@@ -39,7 +39,11 @@ camera or model positions directly; everything else is a command.
 5. Any change to structure or display goes through `Scene::get_mut`, which
    bumps `Model::revision`. Position changes go through `Scene::set_position`
    and do not bump it.
-6. Model IDs are the lowest free integer ≥ 1 (ChimeraX behavior).
+6. Model IDs are `ModelId { top, sub }`: top-level numbers are the lowest
+   free integer ≥ 1 (ChimeraX behavior); multi-model files share one top
+   number with submodels 1…n. There is no stored parent model: `#n`
+   matches all submodels of n. The renderer's pick buffer stores a
+   per-frame draw slot, mapped back to the `ModelId` it had at pick time.
 
 ## Bonds (`core/src/connectivity.rs`, `templates.rs`)
 

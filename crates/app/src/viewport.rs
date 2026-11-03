@@ -522,7 +522,7 @@ mod tests {
         let st = &scene.models()[0].structure;
         let ca = st.residues.principal[3];
         let hit = Hit {
-            model: ModelId(1),
+            model: ModelId::new(1),
             kind: HitKind::Atom,
             index: ca,
         };
@@ -546,7 +546,7 @@ mod tests {
 
         // Stale hits (model closed, index out of range) give nothing.
         let gone = Hit {
-            model: ModelId(9),
+            model: ModelId::new(9),
             ..hit
         };
         assert!(describe(&scene, gone).is_none() && hit_spec(&scene, gone).is_none());
@@ -563,13 +563,13 @@ mod tests {
         s.scene = scene();
         let ca = s.scene.models()[0].structure.residues.principal[3];
         let hit = Hit {
-            model: ModelId(1),
+            model: ModelId::new(1),
             kind: HitKind::Bond,
             index: ca,
         };
         let spec = hit_spec(&s.scene, hit).unwrap();
         flexview_cmd::run(&mut s, &format!("select {spec}")).unwrap();
         assert_eq!(s.scene.selection.atom_count(), 1);
-        assert!(s.scene.selection.mask(ModelId(1)).unwrap()[ca as usize]);
+        assert!(s.scene.selection.mask(ModelId::new(1)).unwrap()[ca as usize]);
     }
 }

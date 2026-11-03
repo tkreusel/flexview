@@ -10,14 +10,32 @@ use crate::color::{Rgba, model_color};
 use crate::selection::Selection;
 use crate::structure::{Sphere, Structure};
 
-/// Top-level model number as shown to the user (`#3`). Hierarchical IDs
-/// (`#1.2`) are not supported yet.
+/// Model number as shown to the user: `#3` (top-level, `sub == 0`) or
+/// `#1.2` (submodel 2 of model 1, e.g. one model of an NMR ensemble).
+/// Orders as #1, #1.1, #1.2, #2.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct ModelId(pub u32);
+pub struct ModelId {
+    pub top: u32,
+    pub sub: u32,
+}
+
+impl ModelId {
+    pub const fn new(top: u32) -> ModelId {
+        ModelId { top, sub: 0 }
+    }
+
+    pub const fn sub(top: u32, sub: u32) -> ModelId {
+        ModelId { top, sub }
+    }
+}
 
 impl fmt::Display for ModelId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "#{}", self.0)
+        if self.sub == 0 {
+            write!(f, "#{}", self.top)
+        } else {
+            write!(f, "#{}.{}", self.top, self.sub)
+        }
     }
 }
 
@@ -209,21 +227,53 @@ impl Scene {
         Self::default()
     }
 
-    /// Add a structure with the lowest free model id ≥ 1 (as ChimeraX does).
-    /// Applies the default display with the next model color.
-    pub fn add(&mut self, mut structure: Structure) -> ModelId {
+    /// Lowest top-level model number ≥ 1 not in use (as ChimeraX does).
+    fn free_top(&self) -> u32 {
         let mut id = 1;
         for m in &self.models {
-            if m.id.0 == id {
+            if m.id.top == id {
                 id += 1;
-            } else if m.id.0 > id {
+            } else if m.id.top > id {
                 break;
             }
         }
+        id
+    }
+
+    /// Add a structure with the lowest free model id. Applies the default
+    /// display with the next model color.
+    pub fn add(&mut self, structure: Structure) -> ModelId {
+        let id = ModelId::new(self.free_top());
         let color = model_color(self.added);
         self.added += 1;
+        self.insert(id, structure, color);
+        id
+    }
+
+    /// Add several structures as submodels `#n.1`, `#n.2`, … of one new
+    /// model number `n` (multi-model files), all in the same model color.
+    /// A single structure is added as a plain model.
+    pub fn add_models(&mut self, structures: Vec<Structure>) -> Vec<ModelId> {
+        if structures.len() == 1 {
+            let s = structures.into_iter().next().expect("one structure");
+            return vec![self.add(s)];
+        }
+        let top = self.free_top();
+        let color = model_color(self.added);
+        self.added += 1;
+        structures
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let id = ModelId::sub(top, i as u32 + 1);
+                self.insert(id, s, color);
+                id
+            })
+            .collect()
+    }
+
+    fn insert(&mut self, id: ModelId, mut structure: Structure, color: Rgba) {
         structure.apply_default_display(color);
-        let id = ModelId(id);
         self.revision += 1;
         let model = Model {
             id,
@@ -236,7 +286,6 @@ impl Scene {
         };
         let at = self.models.partition_point(|m| m.id < id);
         self.models.insert(at, model);
-        id
     }
 
     pub fn remove(&mut self, id: ModelId) -> Option<Model> {
@@ -329,18 +378,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn submodels_share_a_number_and_color() {
+        let mut scene = Scene::new();
+        scene.add(Structure::default());
+        let ids = scene.add_models(vec![Structure::default(); 3]);
+        assert_eq!(
+            ids,
+            vec![ModelId::sub(2, 1), ModelId::sub(2, 2), ModelId::sub(2, 3)]
+        );
+        assert_eq!(ids[1].to_string(), "#2.2");
+        let colors: Vec<_> = ids.iter().map(|&i| scene.get(i).unwrap().color).collect();
+        assert!(colors.iter().all(|&c| c == colors[0]));
+        assert_eq!(scene.add(Structure::default()), ModelId::new(3));
+        // Sorted: #1, #2.1, #2.2, #2.3, #3.
+        assert_eq!(scene.ids()[1], ModelId::sub(2, 1));
+        assert_eq!(scene.ids()[4], ModelId::new(3));
+    }
+
+    #[test]
     fn ids_fill_gaps() {
         let mut scene = Scene::new();
         let a = scene.add(Structure::default());
         let b = scene.add(Structure::default());
         let c = scene.add(Structure::default());
-        assert_eq!((a.0, b.0, c.0), (1, 2, 3));
+        assert_eq!((a.top, b.top, c.top), (1, 2, 3));
         scene.remove(b);
-        assert_eq!(scene.add(Structure::default()), ModelId(2));
-        assert_eq!(scene.add(Structure::default()), ModelId(4));
-        assert_eq!(
-            scene.ids(),
-            vec![ModelId(1), ModelId(2), ModelId(3), ModelId(4)]
-        );
+        assert_eq!(scene.add(Structure::default()), ModelId::new(2));
+        assert_eq!(scene.add(Structure::default()), ModelId::new(4));
+        assert_eq!(scene.ids(), [1, 2, 3, 4].map(ModelId::new).to_vec());
     }
 }

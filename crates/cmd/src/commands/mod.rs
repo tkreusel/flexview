@@ -233,23 +233,38 @@ pub(crate) fn require_models(sel: &Selection) -> Result<Vec<ModelId>, CmdError> 
     Ok(ids)
 }
 
-/// "#1-3,5" style compact list for log messages.
+/// "#1-3,5" style compact list for log messages; submodels as "#2.1-20".
 pub(crate) fn id_list(ids: &[ModelId]) -> String {
-    let mut parts = Vec::new();
-    let mut i = 0;
-    while i < ids.len() {
-        let mut j = i;
-        while j + 1 < ids.len() && ids[j + 1].0 == ids[j].0 + 1 {
-            j += 1;
+    // Group by top-level number, then compress consecutive numbers.
+    let ranges = |nums: &[u32]| {
+        let mut parts = Vec::new();
+        let mut i = 0;
+        while i < nums.len() {
+            let mut j = i;
+            while j + 1 < nums.len() && nums[j + 1] == nums[j] + 1 {
+                j += 1;
+            }
+            parts.push(if i == j {
+                nums[i].to_string()
+            } else {
+                format!("{}-{}", nums[i], nums[j])
+            });
+            i = j + 1;
         }
-        parts.push(if i == j {
-            ids[i].0.to_string()
-        } else {
-            format!("{}-{}", ids[i].0, ids[j].0)
-        });
-        i = j + 1;
+        parts.join(",")
+    };
+    let tops: Vec<u32> = ids.iter().filter(|i| i.sub == 0).map(|i| i.top).collect();
+    let mut groups: Vec<String> = Vec::new();
+    if !tops.is_empty() {
+        groups.push(format!("#{}", ranges(&tops)));
     }
-    format!("#{}", parts.join(","))
+    let mut subs: Vec<ModelId> = ids.iter().copied().filter(|i| i.sub != 0).collect();
+    subs.sort();
+    for chunk in subs.chunk_by(|a, b| a.top == b.top) {
+        let nums: Vec<u32> = chunk.iter().map(|i| i.sub).collect();
+        groups.push(format!("#{}.{}", chunk[0].top, ranges(&nums)));
+    }
+    groups.join(" ")
 }
 
 pub(crate) fn plural(n: usize, word: &str) -> String {
@@ -262,8 +277,11 @@ mod tests {
 
     #[test]
     fn id_lists() {
-        let ids: Vec<ModelId> = [1, 2, 3, 5, 7, 8].into_iter().map(ModelId).collect();
+        let ids: Vec<ModelId> = [1, 2, 3, 5, 7, 8].into_iter().map(ModelId::new).collect();
         assert_eq!(id_list(&ids), "#1-3,5,7-8");
+        let mut ids: Vec<ModelId> = (1..=20).map(|i| ModelId::sub(2, i)).collect();
+        ids.push(ModelId::new(1));
+        assert_eq!(id_list(&ids), "#1 #2.1-20");
     }
 
     #[test]

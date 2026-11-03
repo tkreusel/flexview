@@ -1,8 +1,8 @@
 //! PDB format reader (fixed columns).
 //!
-//! Reads ATOM/HETATM, HELIX, SHEET, CONECT, MODEL/ENDMDL. Only the first
-//! MODEL is read. For alternate locations the first alt-loc character seen
-//! is kept. Residue numbers and atom serials may use hybrid-36 (used by
+//! Reads ATOM/HETATM, HELIX, SHEET, CONECT, MODEL/ENDMDL. Every MODEL
+//! becomes its own structure (HELIX/SHEET and CONECT apply to all). For
+//! alternate locations the first alt-loc character seen is kept. Residue numbers and atom serials may use hybrid-36 (used by
 //! large structures beyond 9999 residues / 99999 atoms).
 
 use std::collections::HashMap;
@@ -22,22 +22,21 @@ fn col(line: &str, start: usize, end: usize) -> &str {
 }
 
 pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
-    let mut b = StructureBuilder::new(name);
-    let mut warnings = Vec::new();
+    // One builder per MODEL, with its atom serial → atom index map (CONECT).
+    let mut models: Vec<(StructureBuilder, HashMap<i32, u32>)> =
+        vec![(StructureBuilder::new(name), HashMap::new())];
+    let warnings = Vec::new();
     let mut alt_keep: Option<u8> = None;
-    let mut models_seen = 0;
-    // Atom serial → atom index, for CONECT.
-    let mut serials: HashMap<i32, u32> = HashMap::new();
     let mut conect: Vec<(i32, i32)> = Vec::new();
+    let mut ss_ranges: Vec<(SecStruct, String, i32, i32)> = Vec::new();
 
     for (lineno, line) in text.lines().enumerate() {
         let record = col(line, 0, 6);
         match record {
             "MODEL " | "MODEL" => {
-                models_seen += 1;
-                if models_seen > 1 {
-                    warnings.push("only the first MODEL was read".to_string());
-                    break;
+                if models.last().is_some_and(|(b, _)| b.atom_count() > 0) {
+                    models.push((StructureBuilder::new(name), HashMap::new()));
+                    alt_keep = None;
                 }
             }
             "ATOM  " | "HETATM" | "ATOM" => {
@@ -73,6 +72,7 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
                     line: lineno + 1,
                     msg: format!("bad residue number \"{}\"", col(line, 22, 26).trim()),
                 })?;
+                let (b, serials) = models.last_mut().expect("a model");
                 if let Some(serial) = hybrid36(col(line, 6, 11)) {
                     serials.insert(serial, b.atom_count() as u32);
                 }
@@ -103,7 +103,7 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
                     col(line, 21, 25).trim().parse(),
                     col(line, 33, 37).trim().parse(),
                 ) {
-                    b.add_ss_range(SecStruct::Helix, col(line, 19, 20).trim(), a, e);
+                    ss_ranges.push((SecStruct::Helix, col(line, 19, 20).trim().into(), a, e));
                 }
             }
             "SHEET " => {
@@ -111,25 +111,27 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
                     col(line, 22, 26).trim().parse(),
                     col(line, 33, 37).trim().parse(),
                 ) {
-                    b.add_ss_range(SecStruct::Strand, col(line, 21, 22).trim(), a, e);
+                    ss_ranges.push((SecStruct::Strand, col(line, 21, 22).trim().into(), a, e));
                 }
             }
             _ => {}
         }
     }
-    if b.atom_count() == 0 {
-        return Err(IoError::NoAtoms);
-    }
-    for (from, to) in conect {
-        if let (Some(&a), Some(&c)) = (serials.get(&from), serials.get(&to)) {
-            b.add_bond(a, c);
-        }
-    }
-    warnings.dedup();
-    Ok(Parsed {
-        structure: b.finish(),
-        warnings,
-    })
+    let builders = models
+        .into_iter()
+        .map(|(mut b, serials)| {
+            for (ss, chain, first, last) in &ss_ranges {
+                b.add_ss_range(*ss, chain, *first, *last);
+            }
+            for &(from, to) in &conect {
+                if let (Some(&a), Some(&c)) = (serials.get(&from), serials.get(&to)) {
+                    b.add_bond(a, c);
+                }
+            }
+            b
+        })
+        .collect();
+    Parsed::from_builders(builders, warnings)
 }
 
 /// Decimal or hybrid-36 number in a fixed-width field: after the decimal
@@ -215,6 +217,26 @@ mod tests {
         assert_eq!(element_of("", "HG21"), Element::H);
         assert_eq!(element_of("FE", "FE  "), Element(26));
         assert_eq!(element_of(" N", " N  "), Element::N);
+    }
+
+    #[test]
+    fn models_become_separate_structures() {
+        let atom = |serial: u32, x: f32| {
+            format!(
+                "ATOM  {serial:>5}  CA  GLY A   1    {x:>8.3}   0.000   0.000  1.00  0.00           C\n"
+            )
+        };
+        let text = format!(
+            "HELIX    1   1 GLY A    1  GLY A    1  1\nMODEL        1\n{}ENDMDL\nMODEL        2\n{}ENDMDL\nMODEL        3\n{}ENDMDL\nEND\n",
+            atom(1, 0.0),
+            atom(1, 1.0),
+            atom(1, 2.0)
+        );
+        let p = parse(&text, "nmr.pdb").unwrap();
+        assert_eq!(p.model_count(), 3);
+        let models = p.into_models();
+        assert_eq!(models[2].atoms.coord[0].x, 2.0);
+        assert!(models.iter().all(|m| m.ss_from_file && m.name == "nmr.pdb"));
     }
 
     #[test]

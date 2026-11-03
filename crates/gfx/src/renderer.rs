@@ -82,6 +82,8 @@ struct PickReadback {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
     pos: [u32; 2],
+    /// Model per pick slot (slot - 1) when the pick was requested.
+    models: Vec<ModelId>,
 }
 
 pub struct Renderer {
@@ -99,6 +101,8 @@ pub struct Renderer {
     view: Option<Target>,
     view_generation: u64,
     pick: PickReadback,
+    /// Models drawn this frame, by pick slot (slot - 1).
+    slots: Vec<ModelId>,
     stats: FrameStats,
     adapter_info: String,
 }
@@ -143,6 +147,7 @@ impl Renderer {
             }),
             state: Arc::new(AtomicU8::new(PICK_IDLE)),
             pos: [0, 0],
+            models: Vec::new(),
         };
         Renderer {
             device,
@@ -158,6 +163,7 @@ impl Renderer {
             view: None,
             view_generation: 0,
             pick,
+            slots: Vec::new(),
             stats: FrameStats::default(),
             adapter_info,
         }
@@ -273,6 +279,7 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         if let Some(p) = pick {
             self.pick.pos = p;
+            self.pick.models.clone_from(&self.slots);
             self.pick.state.store(PICK_PENDING, Ordering::Release);
             let state = self.pick.state.clone();
             self.pick
@@ -307,7 +314,7 @@ impl Renderer {
                 };
                 self.pick.buffer.unmap();
                 self.pick.state.store(PICK_IDLE, Ordering::Release);
-                raw.map(|raw| (self.pick.pos, decode_pick(raw)))
+                raw.map(|raw| (self.pick.pos, decode_pick(raw, &self.pick.models)))
             }
             PICK_FAILED => {
                 self.pick.state.store(PICK_IDLE, Ordering::Release);
@@ -723,15 +730,19 @@ impl Renderer {
             .write_buffer(&target.post_buffer, 0, bytemuck::bytes_of(&post));
 
         let mut drawn: Vec<&GpuModel> = Vec::new();
+        self.slots.clear();
         for m in scene.models().iter().filter(|m| m.shown) {
             let Some(gm) = self.models.get(&m.id) else {
                 continue;
             };
+            // Pick IDs store a 16-bit slot, mapped back through `slots`.
+            self.slots.push(m.id);
+            let slot = (self.slots.len() as u32).min(u16::MAX as u32);
             let model_view = setup.view * Mat4::from(m.position);
             let u = ModelUniform {
                 model_view: model_view.to_cols_array_2d(),
                 normal_mat: model_view.inverse().transpose().to_cols_array_2d(),
-                id: [m.id.0.min(u16::MAX as u32), 0, 0, 0],
+                id: [slot, 0, 0, 0],
             };
             self.queue
                 .write_buffer(&gm.uniform, 0, bytemuck::bytes_of(&u));
@@ -930,7 +941,7 @@ fn build_model(m: &Model, selected: Option<&[bool]>, prev: Option<(u64, Lod)>, l
     }
 }
 
-fn decode_pick(raw: [u16; 4]) -> Option<Hit> {
+fn decode_pick(raw: [u16; 4], slots: &[ModelId]) -> Option<Hit> {
     let [model, flags, lo, hi] = raw;
     if model == 0 {
         return None;
@@ -942,7 +953,7 @@ fn decode_pick(raw: [u16; 4]) -> Option<Hit> {
         _ => return None,
     };
     Some(Hit {
-        model: ModelId(model as u32),
+        model: *slots.get(model as usize - 1)?,
         kind,
         index: lo as u32 | (hi as u32) << 16,
     })
@@ -1005,9 +1016,11 @@ mod tests {
 
     #[test]
     fn pick_decoding() {
-        assert_eq!(decode_pick([0, 0, 0, 0]), None);
-        let h = decode_pick([3, 1 | (3 << 1), 5, 1]).unwrap();
-        assert_eq!(h.model, ModelId(3));
+        let slots = [ModelId::new(1), ModelId::sub(2, 1), ModelId::sub(2, 7)];
+        assert_eq!(decode_pick([0, 0, 0, 0], &slots), None);
+        assert_eq!(decode_pick([9, 2, 0, 0], &slots), None); // stale slot
+        let h = decode_pick([3, 1 | (3 << 1), 5, 1], &slots).unwrap();
+        assert_eq!(h.model, ModelId::sub(2, 7));
         assert_eq!(h.kind, HitKind::Residue);
         assert_eq!(h.index, 5 + 65536);
     }

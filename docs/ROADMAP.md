@@ -100,8 +100,9 @@ Validation
       100 designs, 126 ms for 103k residues
 - [x] matchmaker secondary-structure score mixing (ChimeraX default 30%,
       helix/strand gap-open 18, other 6); `ssFraction`, `gapOpenHelix` etc.
-- [ ] Multi-model files (NMR, trajectories) as submodels `#1.1`, `#1.2`;
-      hierarchical model IDs in atomspec
+- [x] Multi-model files (NMR, trajectories) as submodels `#1.1`, `#1.2`;
+      hierarchical model IDs in atomspec (`#1.2-5`, `#1,2.3`); grouped,
+      collapsible cards in the model panel
 - [ ] `align` command (explicit atom pairs, `cutoffDistance`)
 - [ ] `open` by PDB ID (fetch from RCSB, cache in user dir) and AlphaFold DB
 - [x] gzip-compressed files (`.pdb.gz`, `.cif.gz`)
