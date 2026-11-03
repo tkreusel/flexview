@@ -57,6 +57,8 @@ pub struct Model {
     pub source: Option<ModelSource>,
     /// Predicted aligned error (`alphafold pae`).
     pub pae: Option<std::sync::Arc<crate::pae::Pae>>,
+    /// A density map (the structure is then empty).
+    pub volume: Option<crate::volume::Volume>,
     /// Bounding sphere in the structure's own frame; reset by
     /// `Scene::get_mut` in case coordinates change.
     local_bounds: OnceLock<Option<Sphere>>,
@@ -75,7 +77,10 @@ impl Model {
     pub fn bounds(&self) -> Option<Sphere> {
         let local = self
             .local_bounds
-            .get_or_init(|| self.structure.bounds(&Affine3A::IDENTITY, None))
+            .get_or_init(|| match &self.volume {
+                Some(v) => Some(v.grid.bounds()),
+                None => self.structure.bounds(&Affine3A::IDENTITY, None),
+            })
             .as_ref()?;
         Some(Sphere {
             center: self.position.transform_point3(local.center),
@@ -268,6 +273,7 @@ pub struct Scene {
     pub motions: Vec<crate::motion::Motion>,
     revision: u64,
     added: usize,
+    maps_added: usize,
 }
 
 impl Scene {
@@ -296,6 +302,35 @@ impl Scene {
         self.added += 1;
         self.insert(id, structure, color);
         id
+    }
+
+    /// Add a density map with the lowest free model id, in the next map
+    /// color (ChimeraX's map color cycle).
+    pub fn add_volume(&mut self, name: &str, grid: crate::volume::Grid) -> ModelId {
+        let id = ModelId::new(self.free_top());
+        self.add_volume_with_id(id, name, grid);
+        id
+    }
+
+    /// Add a map under a given id (sessions). Returns false if it is taken.
+    pub fn add_volume_with_id(
+        &mut self,
+        id: ModelId,
+        name: &str,
+        grid: crate::volume::Grid,
+    ) -> bool {
+        use crate::volume::{MAP_COLORS, Volume};
+        if self.get(id).is_some() {
+            return false;
+        }
+        let color = MAP_COLORS[self.maps_added % MAP_COLORS.len()];
+        self.maps_added += 1;
+        let structure = crate::structure::StructureBuilder::new(name).finish();
+        self.insert(id, structure, color);
+        let m = self.get_mut(id).expect("just added");
+        m.volume = Some(Volume::new(grid, color));
+        m.local_bounds = OnceLock::new();
+        true
     }
 
     /// Add several structures as submodels `#n.1`, `#n.2`, … of one new
@@ -344,6 +379,7 @@ impl Scene {
             rmsd: None,
             source: None,
             pae: None,
+            volume: None,
             local_bounds: OnceLock::new(),
         };
         let at = self.models.partition_point(|m| m.id < id);

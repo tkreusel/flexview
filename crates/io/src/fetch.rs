@@ -4,6 +4,7 @@
 //! * PDB: gzipped mmCIF from RCSB, cached as `<cache>/pdb/<id>.cif.gz`.
 //! * AlphaFold DB: the API names the current model file; cached under
 //!   `<cache>/alphafold/` (`AF-<uniprot>-F1-model_v*.cif`).
+//! * EMDB: the gzipped map from EBI, cached as `<cache>/emdb/emd_<n>.map.gz`.
 //!
 //! Cached files are used without contacting the server. The cache is
 //! `$FLEXVIEW_CACHE` or `~/.flexview/cache`.
@@ -16,6 +17,7 @@ use crate::IoError;
 
 const RCSB: &str = "https://files.rcsb.org/download";
 const AFDB_API: &str = "https://alphafold.ebi.ac.uk/api/prediction";
+const EMDB: &str = "https://ftp.ebi.ac.uk/pub/databases/emdb/structures";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -23,6 +25,8 @@ pub enum Source {
     Pdb(String),
     /// Upper-case UniProt accession.
     AlphaFold(String),
+    /// EMDB entry number (digits only, e.g. `1080`).
+    Emdb(String),
 }
 
 impl Source {
@@ -31,6 +35,7 @@ impl Source {
         match self {
             Source::Pdb(id) => id.clone(),
             Source::AlphaFold(id) => format!("AlphaFold {id}"),
+            Source::Emdb(id) => format!("emd_{id}.map"),
         }
     }
 
@@ -38,6 +43,7 @@ impl Source {
         match self {
             Source::Pdb(_) => "RCSB PDB",
             Source::AlphaFold(_) => "AlphaFold DB",
+            Source::Emdb(_) => "EMDB",
         }
     }
 }
@@ -64,6 +70,16 @@ pub fn parse_source(name: &str) -> Option<Source> {
             "alphafold" | "afdb" if is_uniprot(id) => {
                 Some(Source::AlphaFold(id.to_ascii_uppercase()))
             }
+            "emdb" => {
+                let digits = id
+                    .trim_start_matches("EMD-")
+                    .trim_start_matches("emd-")
+                    .trim_start_matches("emd_");
+                (!digits.is_empty()
+                    && digits.len() <= 6
+                    && digits.bytes().all(|c| c.is_ascii_digit()))
+                .then(|| Source::Emdb(digits.to_string()))
+            }
             _ => None,
         };
     }
@@ -85,6 +101,10 @@ pub fn cached(source: &Source, cache: &Path) -> Option<PathBuf> {
     match source {
         Source::Pdb(id) => {
             let p = cache.join("pdb").join(format!("{id}.cif.gz"));
+            p.is_file().then_some(p)
+        }
+        Source::Emdb(id) => {
+            let p = cache.join("emdb").join(format!("emd_{id}.map.gz"));
             p.is_file().then_some(p)
         }
         Source::AlphaFold(id) => {
@@ -147,6 +167,12 @@ pub fn fetch(source: &Source, cache: &Path) -> Result<(PathBuf, bool), IoError> 
         Source::Pdb(id) => {
             let dest = cache.join("pdb").join(format!("{id}.cif.gz"));
             download(&agent, &format!("{RCSB}/{id}.cif.gz"), &dest)?;
+            Ok((dest, true))
+        }
+        Source::Emdb(id) => {
+            let dest = cache.join("emdb").join(format!("emd_{id}.map.gz"));
+            let url = format!("{EMDB}/EMD-{id}/map/emd_{id}.map.gz");
+            download(&agent, &url, &dest)?;
             Ok((dest, true))
         }
         Source::AlphaFold(id) => {
@@ -242,6 +268,12 @@ mod tests {
             parse_source("afdb:A0A024RBG1"),
             Some(Source::AlphaFold("A0A024RBG1".into()))
         );
+        assert_eq!(parse_source("emdb:1080"), Some(Source::Emdb("1080".into())));
+        assert_eq!(
+            parse_source("emdb:EMD-21375"),
+            Some(Source::Emdb("21375".into()))
+        );
+        assert_eq!(parse_source("emdb:x1"), None);
         assert_eq!(parse_source("abcd"), None); // PDB IDs start with a digit
         assert_eq!(parse_source("1abc.pdb"), None);
         assert_eq!(parse_source("design_1"), None);

@@ -58,6 +58,12 @@ impl Selection {
         }
     }
 
+    /// Include a model that has no atoms (a map) as a whole: an empty mask.
+    pub fn include_model(&mut self, id: ModelId) {
+        self.revision = next_revision();
+        self.masks.entry(id).or_default();
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (ModelId, &[bool])> {
         self.masks.iter().map(|(id, m)| (*id, m.as_slice()))
     }

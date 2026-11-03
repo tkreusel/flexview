@@ -25,6 +25,9 @@ pub fn view(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                 .iter()
                 .filter_map(|(id, mask)| {
                     let m = s.scene.get(id)?;
+                    if m.volume.is_some() {
+                        return m.bounds();
+                    }
                     m.structure.bounds(&m.position, Some(mask))
                 })
                 .collect();

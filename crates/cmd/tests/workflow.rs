@@ -993,3 +993,78 @@ fn for_loops() {
     assert!(run(&mut s, "for i in 1-3 tile").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A 32³ map of a Gaussian blob (peak 1 at the center), 1.5 Å voxels.
+fn blob_map(dir: &Path) -> PathBuf {
+    use flexview_core::volume::Grid;
+    let n = 32;
+    let c = (n - 1) as f32 / 2.0;
+    let data = (0..n * n * n)
+        .map(|i| {
+            let p = Vec3::new((i % n) as f32, ((i / n) % n) as f32, (i / (n * n)) as f32);
+            (-(p - Vec3::splat(c)).length_squared() / 30.0).exp()
+        })
+        .collect();
+    let grid = Grid::new([n; 3], data, Vec3::new(-5.0, 0.0, 0.0), Vec3::splat(1.5));
+    let path = dir.join("blob.mrc");
+    flexview_io::mrc::write_map(&path, &grid).unwrap();
+    path
+}
+
+#[test]
+fn density_maps() {
+    let dir = design_dir("maps");
+    blob_map(&dir);
+    let mut s = session();
+    s.cwd = dir.clone();
+    run(&mut s, "open design_1.pdb blob.mrc").unwrap();
+    let log = s.log.text();
+    assert!(
+        log.contains("Opened blob.mrc as #2, grid size 32,32,32, pixel 1.5, shown at level"),
+        "{log}"
+    );
+    assert!(log.contains("step 1, values float32"));
+    let map = |s: &Session| {
+        s.scene
+            .get(ModelId::new(2))
+            .unwrap()
+            .volume
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(map(&s).display.color, [178, 178, 178, 255]);
+
+    run(
+        &mut s,
+        "volume #2 level 0.5 style mesh step 2 transparency 0.5",
+    )
+    .unwrap();
+    let v = map(&s);
+    assert_eq!(v.display.level, 0.5);
+    assert_eq!(v.display.style, flexview_core::volume::VolumeStyle::Mesh);
+    assert_eq!((v.display.step, v.display.color[3]), (2, 128));
+    run(&mut s, "volume #2 sdLevel 2").unwrap();
+    let v = map(&s);
+    assert!((v.display.level - (v.stats.mean + 2.0 * v.stats.sd)).abs() < 1e-6);
+
+    // Model-level specs reach the map; atom-level ones do not.
+    run(&mut s, "color #2 red").unwrap();
+    assert_eq!(map(&s).display.color, [255, 0, 0, 128]);
+    run(&mut s, "color protein blue; hide #2 models").unwrap();
+    assert_eq!(map(&s).display.color[..3], [255, 0, 0]);
+    assert!(!s.scene.get(ModelId::new(2)).unwrap().shown);
+    run(
+        &mut s,
+        "volume #2 show; view #2; log clear; measure mapstats #2; volume #2",
+    )
+    .unwrap();
+    let log = s.log.text();
+    assert!(log.contains("blob.mrc #2, minimum"), "{log}");
+    assert!(log.contains("maximum 0.975,"), "{log}");
+    assert!(log.contains("blob.mrc #2, grid size 32,32,32"), "{log}");
+    assert!(run(&mut s, "volume #1 level 1").is_err(), "#1 is not a map");
+    assert!(run(&mut s, "volume #2 style dots").is_err());
+    run(&mut s, "close #2").unwrap();
+    assert_eq!(s.scene.ids(), vec![ModelId::new(1)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

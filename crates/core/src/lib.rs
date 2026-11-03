@@ -10,6 +10,7 @@ pub mod connectivity;
 pub mod dssp;
 pub mod element;
 mod grid;
+pub mod isosurface;
 pub mod metrics;
 pub mod motion;
 pub mod name;
@@ -20,6 +21,7 @@ pub mod selection;
 pub mod sequence;
 pub mod structure;
 pub mod templates;
+pub mod volume;
 
 pub use camera::Camera;
 pub use color::{Palette, Rgba};

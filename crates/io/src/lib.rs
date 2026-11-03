@@ -6,6 +6,7 @@
 
 pub mod fetch;
 pub mod mmcif;
+pub mod mrc;
 pub mod pae;
 pub mod pdb;
 

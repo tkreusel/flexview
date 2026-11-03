@@ -19,6 +19,7 @@ pub(crate) use loops::for_line;
 pub(crate) use user::{alias_line, expand_alias};
 mod ss;
 mod view;
+mod volume;
 
 use flexview_core::atomspec::{Keyword, Spec};
 use flexview_core::{ModelId, Selection};
@@ -278,6 +279,20 @@ pub static COMMANDS: &[CommandDef] = &[
         "info models [spec] | info sequence [spec]",
         "list models with length, mean pLDDT and RMSD, or print sequences",
         series::info,
+    ),
+    def(
+        "volume",
+        &[],
+        "volume [spec] [level v | rmsLevel x | sdLevel x] [color c] [style surface|mesh] [step n] [transparency 0-1] [show|hide]",
+        "show density maps: contour level, color, style",
+        volume::volume,
+    ),
+    def(
+        "measure",
+        &[],
+        "measure mapstats [spec]",
+        "map value statistics",
+        volume::measure,
     ),
     def(
         "alphafold",

@@ -530,9 +530,35 @@ impl Spec {
     pub fn resolve(&self, scene: &Scene) -> Selection {
         let mut sel = Selection::new();
         for m in scene.models() {
-            sel.set_mask(m.id, self.eval(scene, m));
+            if m.structure.atoms.is_empty() {
+                // Maps have no atoms: they match model-level specs only.
+                if self.whole_model(scene, m) {
+                    sel.include_model(m.id);
+                }
+            } else {
+                sel.set_mask(m.id, self.eval(scene, m));
+            }
         }
         sel
+    }
+
+    /// Whether a model without atoms is specified: by model number (`#2`,
+    /// `~#1`), `all` or `sel`, not by atom-level parts (`protein`, `:10`).
+    fn whole_model(&self, scene: &Scene, m: &Model) -> bool {
+        match self {
+            Spec::Hier(h) => {
+                h.chains.is_none()
+                    && h.residues.is_none()
+                    && h.atoms.is_none()
+                    && h.models.as_ref().is_none_or(|ms| ms.matches(m.id))
+            }
+            Spec::Keyword(Keyword::All) => true,
+            Spec::Keyword(Keyword::Sel) => scene.selection.mask(m.id).is_some(),
+            Spec::Keyword(_) | Spec::Element(_) | Spec::Attr(_) => false,
+            Spec::Not(s) => !s.whole_model(scene, m),
+            Spec::Union(v) => v.iter().any(|s| s.whole_model(scene, m)),
+            Spec::Intersect(v) => v.iter().all(|s| s.whole_model(scene, m)),
+        }
     }
 
     fn eval(&self, scene: &Scene, m: &Model) -> Vec<bool> {
@@ -637,6 +663,25 @@ fn keyword_mask(k: Keyword, scene: &Scene, m: &Model) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_match_model_level_specs_only() {
+        use crate::glam::Vec3;
+        use crate::scene::ModelId;
+        use crate::volume::Grid;
+        let mut scene = Scene::new();
+        let grid = Grid::new([2, 2, 2], vec![0.0; 8], Vec3::ZERO, Vec3::ONE);
+        let id = scene.add_volume("map", grid);
+        assert_eq!(id, ModelId::new(1));
+        let has = |spec: &str, scene: &Scene| parse(spec).unwrap().resolve(scene).models() == [id];
+        assert!(has("#1", &scene) && has("all", &scene) && has("~#2", &scene));
+        assert!(!has("#2", &scene) && !has("protein", &scene) && !has("#1:10", &scene));
+        assert!(!has("sel", &scene));
+        scene.selection.include_model(id);
+        assert!(has("sel", &scene));
+        assert_eq!(scene.selection.atom_count(), 0);
+        assert!(scene.get(id).unwrap().bounds().is_some());
+    }
 
     #[test]
     fn parses_hierarchy() {

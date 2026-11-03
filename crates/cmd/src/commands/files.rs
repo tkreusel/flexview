@@ -60,9 +60,12 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
     let (sessions, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| has_ext(p, "fvs"));
-    let (scripts, structures): (Vec<PathBuf>, Vec<PathBuf>) = paths
+    let (scripts, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .partition(|p| has_ext(p, "cxc") || has_ext(p, "py"));
+    let (maps, structures): (Vec<PathBuf>, Vec<PathBuf>) = paths
+        .into_iter()
+        .partition(|p| flexview_io::mrc::is_map_path(p));
     if sessions.len() > 1 {
         return Err(CmdError::Failed("open one session at a time".into()));
     }
@@ -73,7 +76,7 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     for p in &structures {
         if Format::from_path(p).is_none() {
             return Err(CmdError::Failed(format!(
-                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, also .gz, .cxc, .py and .fvs)",
+                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, maps .mrc .map .ccp4, also .gz, .cxc, .py and .fvs)",
                 p.display()
             )));
         }
@@ -81,6 +84,13 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
 
     if !structures.is_empty() {
         open_structures(s, &structures, &model_names)?;
+    }
+    if !maps.is_empty() {
+        let was_empty = s.scene.is_empty();
+        super::volume::open_maps(s, &maps, &model_names)?;
+        if was_empty {
+            s.scene.view_all();
+        }
     }
     for p in scripts {
         if has_ext(&p, "py") {

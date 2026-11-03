@@ -143,6 +143,7 @@ pub fn color(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let sel = resolve(s, spec.as_ref());
     require_models(&sel)?;
     paint(s, &sel, t, &|_, _| Some(c), &|_, _| Some(c));
+    super::volume::color_maps(s, &sel.models(), c);
     Ok(())
 }
 
