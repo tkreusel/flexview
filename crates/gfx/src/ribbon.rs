@@ -544,7 +544,7 @@ fn smoothstep(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-fn pack_normal(n: Vec3) -> [i8; 4] {
+pub(crate) fn pack_normal(n: Vec3) -> [i8; 4] {
     let q = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
     [q(n.x), q(n.y), q(n.z), 0]
 }

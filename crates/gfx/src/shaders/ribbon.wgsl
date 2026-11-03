@@ -39,6 +39,22 @@ fn fs_main(in: RibbonOut) -> FragOut {
     return out;
 }
 
+// Transparent surfaces (maps): blended over the opaque scene, no depth
+// write, no selection outline.
+@fragment
+fn fs_transparent(in: RibbonOut) -> FragOut {
+    let rc = residue_colors[in.residue];
+    let c = unpack_color(rc.x);
+    var n = normalize(in.normal);
+    if dot(n, in.vpos) > 0.0 {
+        n = -n;
+    }
+    var out: FragOut;
+    out.color = vec4<f32>(shade(c.rgb, n, in.vpos), c.a);
+    out.selected = 0.0;
+    return out;
+}
+
 @fragment
 fn fs_pick(in: RibbonOut) -> PickOut {
     let rc = residue_colors[in.residue];

@@ -268,11 +268,17 @@ pub enum PassMode {
     Shadow,
 }
 
-/// Sphere, cylinder and ribbon pipelines for one kind of pass.
+/// Sphere, cylinder, ribbon and surface pipelines for one kind of pass.
 pub struct ScenePipelines {
     pub sphere: wgpu::RenderPipeline,
     pub cylinder: wgpu::RenderPipeline,
     pub ribbon: wgpu::RenderPipeline,
+    /// Map and molecular surfaces: the ribbon shader, two-sided.
+    pub surface: wgpu::RenderPipeline,
+    /// Mesh-style maps: the surface's quad edges as lines.
+    pub mesh: wgpu::RenderPipeline,
+    /// Transparent surfaces (scene pass only): blended, no depth write.
+    pub transparent: Option<wgpu::RenderPipeline>,
 }
 
 /// Pipelines for one MSAA sample count.
@@ -363,15 +369,25 @@ impl ScenePipelines {
                     cull_mode: cull,
                     ..Default::default()
                 },
-                depth_stencil: depth.clone(),
-                multisample,
-                // Ribbons need no fragment shader for a depth-only pass.
-                fragment: (!(shadow && label == "ribbon")).then(|| wgpu::FragmentState {
-                    module: &m,
-                    entry_point: Some(fs_entry),
-                    compilation_options: Default::default(),
-                    targets: &targets,
+                depth_stencil: depth.clone().map(|mut d| {
+                    // Mesh lines are drawn last without depth writes, so they
+                    // do not darken what is behind them through ambient
+                    // occlusion or add silhouette edges.
+                    if label == "mesh" {
+                        d.depth_write_enabled = Some(false);
+                    }
+                    d
                 }),
+                multisample,
+                // Meshes need no fragment shader for a depth-only pass.
+                fragment: (!(shadow && matches!(label, "ribbon" | "surface" | "mesh"))).then(
+                    || wgpu::FragmentState {
+                        module: &m,
+                        entry_point: Some(fs_entry),
+                        compilation_options: Default::default(),
+                        targets: &targets,
+                    },
+                ),
                 multiview_mask: None,
                 cache: None,
             })
@@ -418,10 +434,84 @@ impl ScenePipelines {
             wgpu::PrimitiveTopology::TriangleList,
             Some(wgpu::Face::Back),
         );
+        let surface_layout = || {
+            [Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<RibbonVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &ribbon_attrs,
+            })]
+        };
+        let surface = scene_pipeline(
+            "surface",
+            RIBBON,
+            &surface_layout(),
+            wgpu::PrimitiveTopology::TriangleList,
+            None,
+        );
+        let mesh = scene_pipeline(
+            "mesh",
+            RIBBON,
+            &surface_layout(),
+            wgpu::PrimitiveTopology::LineList,
+            None,
+        );
+        let transparent = (mode == PassMode::Scene).then(|| {
+            let m = module(device, "transparent", scene_shader_source(RIBBON));
+            let blended = [
+                Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: SEL_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                }),
+            ];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("transparent"),
+                layout: Some(&scene_layout),
+                vertex: wgpu::VertexState {
+                    module: &m,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &surface_layout(),
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &m,
+                    entry_point: Some("fs_transparent"),
+                    compilation_options: Default::default(),
+                    targets: &blended,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         ScenePipelines {
             sphere,
             cylinder,
             ribbon,
+            surface,
+            mesh,
+            transparent,
         }
     }
 }

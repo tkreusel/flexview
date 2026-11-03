@@ -14,6 +14,7 @@ mod saver;
 mod sequence;
 mod theme;
 mod viewport;
+mod volume_panel;
 
 use flexview_cmd::{Level, Session, run_logged};
 

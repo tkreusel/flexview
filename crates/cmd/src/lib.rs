@@ -158,6 +158,7 @@ pub enum Tool {
     Log,
     Sequence,
     Pae,
+    Volume,
 }
 
 impl Tool {
@@ -167,6 +168,7 @@ impl Tool {
             "log" => Tool::Log,
             "sequence" | "sequences" | "sequence viewer" => Tool::Sequence,
             "pae" | "pae plot" | "alphafold error plot" => Tool::Pae,
+            "volume" | "volume viewer" | "maps" => Tool::Volume,
             _ => return None,
         })
     }

@@ -153,7 +153,8 @@ impl Viewport {
                 }
             }
         }
-        if r.pick_pending() {
+        // Pending pick readback or a map surface computing in the background.
+        if r.pick_pending() || r.busy() {
             ui.ctx().request_repaint();
         }
         let stats = r.stats();

@@ -30,6 +30,8 @@ pub struct FlexviewApp {
     viewport: Viewport,
     sequence: crate::sequence::SequenceView,
     pae_plot: crate::pae_plot::PaePlot,
+    volume_panel: crate::volume_panel::VolumePanel,
+    show_volume: bool,
     /// Selection from before a drag in the sequence viewer or PAE plot,
     /// restored when the drag ends (the release runs the real command),
     /// and the preview currently applied.
@@ -110,6 +112,8 @@ impl FlexviewApp {
             show_sequence: false,
             sequence: Default::default(),
             pae_plot: Default::default(),
+            volume_panel: Default::default(),
+            show_volume: false,
             drag_base: None,
             applied_preview: None,
             show_pae: false,
@@ -139,6 +143,7 @@ impl FlexviewApp {
                     Tool::Log => self.show_log = show,
                     Tool::Sequence => self.show_sequence = show,
                     Tool::Pae => self.show_pae = show,
+                    Tool::Volume => self.show_volume = show,
                 },
             }
         }
@@ -498,6 +503,7 @@ impl FlexviewApp {
             ui.checkbox(&mut self.show_log, "Log panel");
             ui.checkbox(&mut self.show_sequence, "Sequence panel");
             ui.checkbox(&mut self.show_pae, "PAE plot");
+            ui.checkbox(&mut self.show_volume, "Volume viewer");
             ui.separator();
             let g = self.session.scene.graphics;
             let mut sil = g.silhouettes;
@@ -1111,6 +1117,34 @@ impl eframe::App for FlexviewApp {
             self.pae_plot.hovered = None;
             self.pae_plot.preview = None;
         }
+        if self.show_volume {
+            let mut open = true;
+            let mut actions = Vec::new();
+            egui::Window::new("Volume viewer")
+                .open(&mut open)
+                .default_size([380.0, 240.0])
+                .default_pos(ctx.content_rect().right_top() + egui::vec2(-380.0, 60.0))
+                .resizable(true)
+                .show(&ctx, |ui| {
+                    actions = self.volume_panel.show(ui, &self.session.scene);
+                });
+            self.show_volume = open;
+            for a in actions {
+                match a {
+                    crate::volume_panel::VolumeAction::Preview(id, level) => {
+                        if let Some(v) = self
+                            .session
+                            .scene
+                            .get_mut(id)
+                            .and_then(|m| m.volume.as_mut())
+                        {
+                            v.display.level = level;
+                        }
+                    }
+                    crate::volume_panel::VolumeAction::Command(c) => panel_commands.push(c),
+                }
+            }
+        }
         let preview = self
             .sequence
             .preview
@@ -1392,13 +1426,27 @@ fn model_row(
         ids.dedup();
         ids.len()
     };
-    let info = format!(
-        "{} chain{} · {} res · {} atoms",
-        chains,
-        if chains == 1 { "" } else { "s" },
-        st.residues.len(),
-        st.atoms.len()
-    );
+    let info = match &m.volume {
+        // Maps: grid size, voxel size and contour level.
+        Some(v) => {
+            let g = &v.grid;
+            format!(
+                "map {}×{}×{} · {} Å · level {}",
+                g.size[0],
+                g.size[1],
+                g.size[2],
+                flexview_core::volume::fmt_g3(g.step.x),
+                flexview_core::volume::fmt_g3(v.display.level)
+            )
+        }
+        None => format!(
+            "{} chain{} · {} res · {} atoms",
+            chains,
+            if chains == 1 { "" } else { "s" },
+            st.residues.len(),
+            st.atoms.len()
+        ),
+    };
     p.text(
         egui::pos2(text_x, rect.bottom() - 8.0),
         egui::Align2::LEFT_BOTTOM,

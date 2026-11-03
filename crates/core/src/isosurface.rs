@@ -68,6 +68,41 @@ const EDGES: [(usize, usize); 12] = [
     (3, 7),
 ];
 
+/// Move `f` (cell coordinates, 0..1) onto the `level` contour of the
+/// trilinear interpolation of the corner values `v`.
+fn project(v: &[f32; 8], level: f32, mut f: Vec3) -> Vec3 {
+    for _ in 0..3 {
+        let (x, y, z) = (f.x, f.y, f.z);
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        // Value and gradient of the trilinear field.
+        let x00 = lerp(v[0], v[1], x);
+        let x10 = lerp(v[2], v[3], x);
+        let x01 = lerp(v[4], v[5], x);
+        let x11 = lerp(v[6], v[7], x);
+        let y0 = lerp(x00, x10, y);
+        let y1 = lerp(x01, x11, y);
+        let value = lerp(y0, y1, z);
+        let dx = lerp(
+            lerp(v[1] - v[0], v[3] - v[2], y),
+            lerp(v[5] - v[4], v[7] - v[6], y),
+            z,
+        );
+        let dy = lerp(x10 - x00, x11 - x01, z);
+        let dz = y1 - y0;
+        let g = Vec3::new(dx, dy, dz);
+        let g2 = g.length_squared();
+        if g2 < 1e-20 {
+            break;
+        }
+        let delta = g * ((value - level) / g2);
+        f = (f - delta).clamp(Vec3::ZERO, Vec3::ONE);
+        if delta.length_squared() < 1e-8 {
+            break;
+        }
+    }
+    f
+}
+
 /// The grid sampled at every `step`-th point.
 struct Sampled<'a> {
     grid: &'a Grid,
@@ -144,7 +179,10 @@ pub fn isosurface(grid: &Grid, level: f32, step: usize) -> SurfaceMesh {
                             n += 1;
                         }
                     }
-                    let f = sum / n as f32; // within the cell, 0..1
+                    // Mean of the crossings, then onto the contour of the
+                    // trilinear field (Newton steps along its gradient):
+                    // much closer to the true surface than the mean alone.
+                    let f = project(&v, level, sum / n as f32);
                     // Gradient: trilinear blend of the corner gradients.
                     let mut grad = Vec3::ZERO;
                     for [a, b, cz] in CORNERS.iter() {
@@ -244,6 +282,106 @@ pub fn isosurface(grid: &Grid, level: f32, step: usize) -> SurfaceMesh {
     mesh
 }
 
+/// Target edge length of drawn surfaces (Å).
+const FINE_SPACING: f32 = 1.0;
+
+/// The surface as drawn (`refine_coarse`: false for mesh style, which
+/// shows the map's own grid). Coarse samplings (voxel × step above ~1 Å, e.g.
+/// molmap's resolution/3) are contoured on the trilinear field resampled
+/// finer, within the shown-voxel budget: large flat triangles would show
+/// as creases under ambient occlusion. Then two rounds of [`smooth`].
+pub fn contour(grid: &Grid, level: f32, step: usize, refine_coarse: bool) -> SurfaceMesh {
+    let step = step.max(1);
+    let coarse = grid.step.max_element() * step as f32;
+    let shown: usize = grid.size.iter().map(|&n| n.div_ceil(step)).product();
+    let mut refine = if refine_coarse {
+        ((coarse / FINE_SPACING).ceil() as usize).clamp(1, 4)
+    } else {
+        1
+    };
+    while refine > 1 && shown * refine.pow(3) > crate::volume::VOXEL_LIMIT {
+        refine -= 1;
+    }
+    let mut mesh = if refine > 1 {
+        isosurface(&resample(grid, step, refine), level, 1)
+    } else {
+        isosurface(grid, level, step)
+    };
+    smooth(&mut mesh, 2);
+    mesh
+}
+
+/// The grid sampled at every `step`-th point, then `refine` times finer by
+/// trilinear interpolation.
+fn resample(grid: &Grid, step: usize, refine: usize) -> Grid {
+    let m = grid.size.map(|n| (n - 1) / step + 1);
+    let size = m.map(|n| (n - 1) * refine + 1);
+    let spacing = grid.step * step as f32 / refine as f32;
+    let [nx, ny, _] = size;
+    let mut data = vec![0f32; size.iter().product()];
+    data.par_chunks_mut(nx * ny)
+        .enumerate()
+        .for_each(|(k, plane)| {
+            for j in 0..ny {
+                for i in 0..nx {
+                    let p = grid.origin + Vec3::new(i as f32, j as f32, k as f32) * spacing;
+                    plane[i + nx * j] = grid.interpolate(p).unwrap_or(f32::MIN);
+                }
+            }
+        });
+    Grid::new(size, data, grid.origin, spacing)
+}
+
+/// Taubin smoothing (λ = 0.5, μ = -0.53 per iteration): relaxes the
+/// vertices toward their quad-edge neighbors without shrinking the surface.
+/// Removes the small facets of coarse grids (which ambient occlusion would
+/// otherwise darken as creases); normals stay the density gradient.
+pub fn smooth(mesh: &mut SurfaceMesh, iterations: usize) {
+    let n = mesh.positions.len();
+    if n == 0 || iterations == 0 {
+        return;
+    }
+    // Neighbor lists (CSR) from the quad edges.
+    let mut degree = vec![0u32; n + 1];
+    for e in mesh.lines.chunks_exact(2) {
+        degree[e[0] as usize + 1] += 1;
+        degree[e[1] as usize + 1] += 1;
+    }
+    for i in 0..n {
+        degree[i + 1] += degree[i];
+    }
+    let start = degree;
+    let mut fill = start.clone();
+    let mut neighbors = vec![0u32; start[n] as usize];
+    for e in mesh.lines.chunks_exact(2) {
+        for (a, b) in [(e[0], e[1]), (e[1], e[0])] {
+            neighbors[fill[a as usize] as usize] = b;
+            fill[a as usize] += 1;
+        }
+    }
+    let mut pos: Vec<Vec3> = mesh.positions.iter().map(|&p| Vec3::from(p)).collect();
+    for _ in 0..iterations {
+        for factor in [0.5f32, -0.53] {
+            pos = (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    // Interior edges appear twice (two quads share them),
+                    // which leaves the average unchanged: no dedup needed.
+                    let l = &neighbors[start[i] as usize..start[i + 1] as usize];
+                    if l.is_empty() {
+                        return pos[i];
+                    }
+                    let avg = l.iter().map(|&j| pos[j as usize]).sum::<Vec3>() / l.len() as f32;
+                    pos[i] + factor * (avg - pos[i])
+                })
+                .collect();
+        }
+    }
+    for (p, q) in mesh.positions.iter_mut().zip(pos) {
+        *p = q.to_array();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,7 +419,7 @@ mod tests {
         let center = Vec3::splat(10.0);
         for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
             let d = Vec3::from(*p) - center;
-            assert!((d.length() - 7.0).abs() < 0.3);
+            assert!((d.length() - 7.0).abs() < 0.1, "{}", d.length());
             assert!(d.normalize().dot(Vec3::from(*n)) > 0.95);
         }
         // Watertight: every edge is shared by exactly two triangles.
@@ -293,6 +431,45 @@ mod tests {
         }
         assert!(edges.values().all(|&c| c == 2));
         assert_eq!(mesh.lines.len(), mesh.triangles.len() / 6 * 8);
+    }
+
+    #[test]
+    fn smoothing_keeps_the_sphere() {
+        let g = sphere_grid(21, 1.5); // coarse: 1.5 Å cells
+        let mut mesh = isosurface(&g, -10.0, 1);
+        let before = mesh.volume_area().0;
+        smooth(&mut mesh, 3);
+        let after = mesh.volume_area().0;
+        assert!((after / before - 1.0).abs() < 0.02, "{before} → {after}");
+        let center = Vec3::splat(15.0);
+        for p in &mesh.positions {
+            assert!(((Vec3::from(*p) - center).length() - 10.0).abs() < 0.3);
+        }
+    }
+
+    /// `cargo test --release -p flexview-core contour_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn contour_speed() {
+        let n = 256;
+        let data = (0..n * n * n)
+            .map(|i| {
+                let (x, y, z) = ((i % n) as f32, ((i / n) % n) as f32, (i / (n * n)) as f32);
+                (x * 0.21).sin() + (y * 0.17).sin() * (z * 0.13).cos() + (x * 0.05 + z * 0.11).sin()
+            })
+            .collect();
+        let g = Grid::new([n; 3], data, Vec3::ZERO, Vec3::splat(1.06));
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            let mut m = isosurface(&g, 1.2, 1);
+            let iso = t.elapsed();
+            smooth(&mut m, 2);
+            println!(
+                "256³: {} triangles, surface {iso:?}, + smoothing {:?}",
+                m.triangle_count(),
+                t.elapsed()
+            );
+        }
     }
 
     #[test]

@@ -288,6 +288,13 @@ pub static COMMANDS: &[CommandDef] = &[
         volume::volume,
     ),
     def(
+        "molmap",
+        &[],
+        "molmap spec resolution [gridSpacing s] [edgePadding p] [sigmaFactor f] [cutoffRange c]",
+        "simulate a density map from atoms",
+        volume::molmap,
+    ),
+    def(
         "measure",
         &[],
         "measure mapstats [spec]",

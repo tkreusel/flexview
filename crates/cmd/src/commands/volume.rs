@@ -48,6 +48,11 @@ pub(crate) fn open_maps(
     if ids.is_empty() && !paths.is_empty() {
         return Err(CmdError::Failed("no maps could be opened".into()));
     }
+    // As ChimeraX opens the Volume Viewer with a map.
+    s.effects.push(crate::Effect::Tool {
+        tool: crate::Tool::Volume,
+        show: true,
+    });
     Ok(ids)
 }
 
@@ -217,5 +222,68 @@ pub fn measure(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         ));
     }
     s.log.info(lines.join("\n"));
+    Ok(())
+}
+
+/// `molmap spec resolution [gridSpacing s] [edgePadding p] [sigmaFactor f]
+/// [cutoffRange c]` (ChimeraX): a map simulated from the atoms (Gaussians
+/// weighted by atomic number), shown at the level enclosing 95% of its mass.
+pub fn molmap(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    use flexview_core::gaussian::{GaussianParams, gaussian_grid};
+    let spec = a.spec()?;
+    let resolution: f32 = a
+        .take()
+        .ok_or_else(|| CmdError::Usage("no resolution given".into()))?
+        .parse()
+        .map_err(|_| CmdError::Usage("resolution must be a number".into()))?;
+    if resolution.is_nan() || resolution <= 0.0 {
+        return Err(CmdError::Usage("resolution must be positive".into()));
+    }
+    let kw = a.keywords(&["gridSpacing", "edgePadding", "sigmaFactor", "cutoffRange"])?;
+    let mut p = GaussianParams::for_resolution(resolution);
+    p.spacing = kw.parse("gridSpacing")?.unwrap_or(p.spacing);
+    p.pad = kw.parse("edgePadding")?.unwrap_or(p.pad);
+    p.sigma_factor = kw.parse("sigmaFactor")?.unwrap_or(p.sigma_factor);
+    p.cutoff = kw.parse("cutoffRange")?.unwrap_or(p.cutoff);
+    if p.spacing <= 0.0 {
+        return Err(CmdError::Usage("gridSpacing must be positive".into()));
+    }
+    let sel = resolve(s, spec.as_ref());
+    let ids = require_models(&sel)?;
+    // Coordinates in the frame of the first structure.
+    let first = ids
+        .iter()
+        .filter_map(|id| s.scene.get(*id))
+        .find(|m| !m.structure.atoms.is_empty())
+        .ok_or_else(|| CmdError::Failed("no atoms specified".into()))?;
+    let (frame, base_name) = (first.position, first.structure.name.clone());
+    let inv = frame.inverse();
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for (id, mask) in sel.iter() {
+        let Some(m) = s.scene.get(id) else { continue };
+        for (i, &on) in mask.iter().enumerate() {
+            if on {
+                points.push(inv.transform_point3(m.scene_coord(i)));
+                weights.push(m.structure.atoms.element[i].0 as f32);
+            }
+        }
+    }
+    if points.is_empty() {
+        return Err(CmdError::Failed("no atoms specified".into()));
+    }
+    let grid = gaussian_grid(&points, &weights, &p);
+    let name = format!("{base_name} map {}", fmt_g3(resolution));
+    let id = s.scene.add_volume(&name, grid);
+    s.scene.set_position(id, frame);
+    let m = s.scene.get_mut(id).expect("just added");
+    let vol = m.volume.as_mut().expect("map");
+    vol.display.level = vol.stats.mass_rank_value(0.05);
+    let info = vol.info();
+    s.log.info(format!("Opened {name} as {id}, {info}"));
+    s.effects.push(crate::Effect::Tool {
+        tool: crate::Tool::Volume,
+        show: true,
+    });
     Ok(())
 }

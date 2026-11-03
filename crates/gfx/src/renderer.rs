@@ -22,7 +22,7 @@ use crate::instances::{
     CylinderInstance, SphereInstance, build_atoms, residue_colors, ribbon_fingerprint,
 };
 use crate::labels::{ATLAS_SIZE, LabelInstance, TextAtlas};
-use crate::ribbon::{self, Lod, RibbonMesh};
+use crate::ribbon::{self, Lod, RibbonMesh, RibbonVertex};
 use crate::{GfxError, Hit, HitKind};
 
 /// MSAA sample count of offscreen images without supersampling.
@@ -61,6 +61,32 @@ struct GpuModel {
     spheres: Option<(wgpu::Buffer, u32)>,
     cylinders: Option<(wgpu::Buffer, u32)>,
     ribbon: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// Map or molecular surface, kept across rebuilds (made by a job).
+    surface: Option<GpuSurface>,
+    surface_draw: SurfaceDraw,
+}
+
+/// A contour surface on the GPU: shared vertices, triangles and lines.
+struct GpuSurface {
+    key: u64,
+    vertices: wgpu::Buffer,
+    triangles: Option<(wgpu::Buffer, u32)>,
+    lines: Option<(wgpu::Buffer, u32)>,
+}
+
+/// How a model's surface is drawn this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceDraw {
+    Hidden,
+    Opaque,
+    Transparent,
+    Mesh,
+}
+
+/// A surface being computed on another thread.
+struct SurfaceJob {
+    key: u64,
+    result: std::sync::mpsc::Receiver<flexview_core::isosurface::SurfaceMesh>,
 }
 
 /// A model to rebuild: previous (ribbon key, LOD) if any, and the target LOD.
@@ -76,6 +102,7 @@ struct Built {
     /// None: geometry unchanged, keep the old mesh.
     ribbon: Option<(u64, Lod, RibbonMesh)>,
     local_bounds: Option<Sphere>,
+    surface_draw: SurfaceDraw,
 }
 
 const PICK_IDLE: u8 = 0;
@@ -114,6 +141,10 @@ pub struct Renderer {
     slots: Vec<ModelId>,
     stats: FrameStats,
     adapter_info: String,
+    surface_jobs: HashMap<ModelId, SurfaceJob>,
+    /// Compute surfaces on this thread (images: the result must be in the
+    /// picture) or in the background (the window: keep drawing the old one).
+    blocking_surfaces: bool,
 }
 
 /// Shadow map of the key light, its depth-only pipelines (created on first
@@ -343,7 +374,14 @@ impl Renderer {
             slots: Vec::new(),
             stats: FrameStats::default(),
             adapter_info,
+            surface_jobs: HashMap::new(),
+            blocking_surfaces: true,
         }
+    }
+
+    /// Surfaces are being computed in the background: draw again soon.
+    pub fn busy(&self) -> bool {
+        !self.surface_jobs.is_empty()
     }
 
     /// A renderer with its own device and no window (`--nogui`, tests,
@@ -410,6 +448,7 @@ impl Renderer {
         scale: f32,
         pick: Option<[u32; 2]>,
     ) -> &wgpu::TextureView {
+        self.blocking_surfaces = false;
         let size = [size[0].max(1), size[1].max(1)];
         let samples = if scene.graphics.quality.antialias > 1 {
             4
@@ -540,6 +579,7 @@ impl Renderer {
         supersample: u32,
         opts: PassOptions,
     ) -> Result<Vec<u8>, GfxError> {
+        self.blocking_surfaces = true;
         if width == 0 || height == 0 {
             return Err(GfxError::Size(width, height));
         }
@@ -664,6 +704,7 @@ impl Renderer {
         scale: f32,
         want_light: bool,
     ) -> Result<TraceImages, GfxError> {
+        self.blocking_surfaces = true;
         let light = if want_light {
             self.pipelines(1);
             let target = Target::new(&self.device, &self.pipelines[&1], size);
@@ -895,18 +936,133 @@ impl Renderer {
                 }
             })
             .collect();
-        if jobs.is_empty() {
-            self.stats.rebuild_ms = 0.0;
+        if !jobs.is_empty() {
+            let built: Vec<Built> = jobs
+                .par_iter()
+                .map(|(m, prev, lod)| build_model(m, scene.selection.mask(m.id), *prev, *lod))
+                .collect();
+            for b in built {
+                self.upload(b, sel_rev);
+            }
+        }
+        self.sync_surfaces(scene);
+        self.stats.rebuild_ms = if jobs.is_empty() {
+            0.0
+        } else {
+            start.elapsed().as_secs_f32() * 1000.0
+        };
+    }
+
+    /// Bring each shown map's surface up to date: compute it here when
+    /// blocking, else in the background (one job per model at a time; a
+    /// finished job is shown even if the level moved on, then the next
+    /// starts), keeping the previous surface on screen meanwhile.
+    fn sync_surfaces(&mut self, scene: &Scene) {
+        use flexview_core::isosurface::contour;
+        self.surface_jobs.retain(|id, _| scene.get(*id).is_some());
+        for m in scene.models().iter().filter(|m| m.shown) {
+            let Some(v) = &m.volume else { continue };
+            if !v.display.surface_shown {
+                continue;
+            }
+            let key = surface_key(v);
+            let have = self
+                .models
+                .get(&m.id)
+                .and_then(|g| g.surface.as_ref())
+                .map(|s| s.key);
+            if have == Some(key) {
+                self.surface_jobs.remove(&m.id);
+                continue;
+            }
+            if let Some(job) = self.surface_jobs.get(&m.id) {
+                match job.result.try_recv() {
+                    Ok(mesh) => {
+                        let done = job.key;
+                        self.surface_jobs.remove(&m.id);
+                        self.upload_surface(m.id, done, &mesh);
+                        if done == key {
+                            continue;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) if !self.blocking_surfaces => {
+                        continue;
+                    }
+                    Err(_) => {
+                        self.surface_jobs.remove(&m.id);
+                    }
+                }
+            }
+            let (grid, level, step) = (v.grid.clone(), v.display.level, v.display.step);
+            // Meshes follow the map's own grid; surfaces may be refined.
+            let refine = v.display.style == flexview_core::volume::VolumeStyle::Surface;
+            if self.blocking_surfaces {
+                let mesh = contour(&grid, level, step, refine);
+                self.upload_surface(m.id, key, &mesh);
+            } else {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(contour(&grid, level, step, refine));
+                });
+                self.surface_jobs
+                    .insert(m.id, SurfaceJob { key, result: rx });
+            }
+        }
+    }
+
+    fn upload_surface(
+        &mut self,
+        id: ModelId,
+        key: u64,
+        mesh: &flexview_core::isosurface::SurfaceMesh,
+    ) {
+        let Some(gm) = self.models.get_mut(&id) else {
             return;
-        }
-        let built: Vec<Built> = jobs
-            .par_iter()
-            .map(|(m, prev, lod)| build_model(m, scene.selection.mask(m.id), *prev, *lod))
+        };
+        let device = &self.device;
+        let vertices: Vec<RibbonVertex> = mesh
+            .positions
+            .iter()
+            .zip(&mesh.normals)
+            .map(|(p, n)| RibbonVertex {
+                pos: *p,
+                normal: ribbon::pack_normal(Vec3::from(*n)),
+                residue: 0,
+            })
             .collect();
-        for b in built {
-            self.upload(b, sel_rev);
-        }
-        self.stats.rebuild_ms = start.elapsed().as_secs_f32() * 1000.0;
+        let buffer = |label: &str, data: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: data,
+                usage,
+            })
+        };
+        let indices = |label: &str, idx: &[u32]| {
+            (!idx.is_empty()).then(|| {
+                (
+                    buffer(label, bytemuck::cast_slice(idx), wgpu::BufferUsages::INDEX),
+                    idx.len() as u32,
+                )
+            })
+        };
+        gm.surface = Some(GpuSurface {
+            key,
+            vertices: buffer(
+                "surface vertices",
+                bytemuck::cast_slice(if vertices.is_empty() {
+                    &[RibbonVertex {
+                        pos: [0.0; 3],
+                        normal: [0; 4],
+                        residue: 0,
+                    }]
+                } else {
+                    &vertices[..]
+                }),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            triangles: indices("surface triangles", &mesh.triangles),
+            lines: indices("surface lines", &mesh.lines),
+        });
     }
 
     fn upload(&mut self, b: Built, sel_rev: u64) {
@@ -932,7 +1088,8 @@ impl Renderer {
             colors.push([0, 0]); // storage buffers cannot be empty
         }
 
-        let existing = self.models.remove(&b.id);
+        let mut existing = self.models.remove(&b.id);
+        let surface = existing.as_mut().and_then(|g| g.surface.take());
         let (uniform, residues, bind_group) = match existing.as_ref() {
             Some(g) if g.residue_count == colors.len() => {
                 self.queue
@@ -1005,6 +1162,8 @@ impl Renderer {
                 spheres,
                 cylinders,
                 ribbon,
+                surface,
+                surface_draw: b.surface_draw,
             },
         );
     }
@@ -1577,6 +1736,24 @@ fn draw_models(
     drawn: &[&GpuModel],
     mut stats: Option<&mut FrameStats>,
 ) {
+    let surfaces = |draw: SurfaceDraw| {
+        drawn
+            .iter()
+            .filter(move |gm| gm.surface_draw == draw)
+            .filter_map(|gm| Some((gm, gm.surface.as_ref()?)))
+    };
+    pass.set_pipeline(&pipes.surface);
+    for (gm, s) in surfaces(SurfaceDraw::Opaque) {
+        if let Some((ib, n)) = &s.triangles {
+            pass.set_bind_group(1, &gm.bind_group, &[]);
+            pass.set_vertex_buffer(0, s.vertices.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*n, 0, 0..1);
+            if let Some(st) = stats.as_deref_mut() {
+                st.triangles += *n as usize / 3;
+            }
+        }
+    }
     pass.set_pipeline(&pipes.ribbon);
     for gm in drawn {
         if let Some((vb, ib, n)) = &gm.ribbon {
@@ -1611,6 +1788,55 @@ fn draw_models(
             }
         }
     }
+    // Transparent surfaces last, over everything opaque (scene pass only;
+    // picks and shadows go through them).
+    if let Some(tp) = &pipes.transparent {
+        // Mesh lines after all opaque geometry (they write no depth).
+        pass.set_pipeline(&pipes.mesh);
+        for (gm, s) in surfaces(SurfaceDraw::Mesh) {
+            if let Some((ib, n)) = &s.lines {
+                pass.set_bind_group(1, &gm.bind_group, &[]);
+                pass.set_vertex_buffer(0, s.vertices.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*n, 0, 0..1);
+            }
+        }
+        pass.set_pipeline(tp);
+        for (gm, s) in surfaces(SurfaceDraw::Transparent) {
+            if let Some((ib, n)) = &s.triangles {
+                pass.set_bind_group(1, &gm.bind_group, &[]);
+                pass.set_vertex_buffer(0, s.vertices.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*n, 0, 0..1);
+                if let Some(st) = stats.as_deref_mut() {
+                    st.triangles += *n as usize / 3;
+                }
+            }
+        }
+    }
+}
+
+/// Identity of a map surface: grid, level and step.
+fn surface_key(v: &flexview_core::volume::Volume) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (Arc::as_ptr(&v.grid) as usize).hash(&mut h);
+    v.display.level.to_bits().hash(&mut h);
+    v.display.step.hash(&mut h);
+    (v.display.style == flexview_core::volume::VolumeStyle::Surface).hash(&mut h);
+    h.finish() | 1
+}
+
+fn surface_draw(m: &Model) -> SurfaceDraw {
+    use flexview_core::volume::VolumeStyle;
+    match &m.volume {
+        Some(v) if v.display.surface_shown => match v.display.style {
+            VolumeStyle::Mesh => SurfaceDraw::Mesh,
+            VolumeStyle::Surface if v.display.color[3] < 255 => SurfaceDraw::Transparent,
+            VolumeStyle::Surface => SurfaceDraw::Opaque,
+        },
+        _ => SurfaceDraw::Hidden,
+    }
 }
 
 fn build_model(m: &Model, selected: Option<&[bool]>, prev: Option<(u64, Lod)>, lod: Lod) -> Built {
@@ -1621,14 +1847,30 @@ fn build_model(m: &Model, selected: Option<&[bool]>, prev: Option<(u64, Lod)>, l
         Some((k, _)) if k == key => None,
         _ => Some((key, lod, ribbon::build(st, lod))),
     };
+    // A map's surface color (with its alpha) is its one "residue" color.
+    let colors = match &m.volume {
+        Some(v) => vec![[
+            u32::from_le_bytes(v.display.color),
+            if selected.is_some() {
+                crate::instances::FLAG_SELECTED
+            } else {
+                0
+            },
+        ]],
+        None => residue_colors(st, selected),
+    };
     Built {
         id: m.id,
         revision: m.revision,
         spheres,
         cylinders,
-        colors: residue_colors(st, selected),
+        colors,
         ribbon,
-        local_bounds: st.bounds(&Affine3A::IDENTITY, None),
+        local_bounds: match &m.volume {
+            Some(v) => Some(v.grid.bounds()),
+            None => st.bounds(&Affine3A::IDENTITY, None),
+        },
+        surface_draw: surface_draw(m),
     }
 }
 

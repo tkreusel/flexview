@@ -9,6 +9,7 @@ pub mod color;
 pub mod connectivity;
 pub mod dssp;
 pub mod element;
+pub mod gaussian;
 mod grid;
 pub mod isosurface;
 pub mod metrics;

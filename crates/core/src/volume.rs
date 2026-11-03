@@ -102,6 +102,8 @@ pub struct MapStats {
     pub rms: f32,
     /// Counts in `HISTOGRAM_BINS` equal bins from `min` to `max`.
     pub histogram: Vec<u64>,
+    /// Sum of the values in each bin (for mass-based levels).
+    pub bin_sums: Vec<f64>,
 }
 
 pub const HISTOGRAM_BINS: usize = 10_000;
@@ -132,25 +134,28 @@ impl MapStats {
         let mean = sum / n;
         let width = (max - min) as f64;
         let bins = HISTOGRAM_BINS;
-        let histogram = data
+        let (histogram, bin_sums) = data
             .par_chunks(1 << 16)
             .map(|c| {
                 let mut h = vec![0u64; bins];
-                if width > 0.0 {
-                    for &v in c {
-                        let b = (((v - min) as f64 / width) * bins as f64) as usize;
-                        h[b.min(bins - 1)] += 1;
-                    }
-                } else {
-                    h[0] += c.len() as u64;
+                let mut sums = vec![0f64; bins];
+                for &v in c {
+                    let b = if width > 0.0 {
+                        ((((v - min) as f64 / width) * bins as f64) as usize).min(bins - 1)
+                    } else {
+                        0
+                    };
+                    h[b] += 1;
+                    sums[b] += v as f64;
                 }
-                h
+                (h, sums)
             })
             .reduce(
-                || vec![0u64; bins],
-                |mut a, b| {
+                || (vec![0u64; bins], vec![0f64; bins]),
+                |(mut a, mut sa), (b, sb)| {
                     a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
-                    a
+                    sa.iter_mut().zip(sb).for_each(|(x, y)| *x += y);
+                    (a, sa)
                 },
             );
         MapStats {
@@ -160,7 +165,26 @@ impl MapStats {
             sd: (sum2 / n - mean * mean).max(0.0).sqrt() as f32,
             rms: (sum2 / n).sqrt() as f32,
             histogram,
+            bin_sums,
         }
+    }
+
+    /// Level enclosing `1 - fraction` of the total (positive) mass: the
+    /// value where the cumulative mass of lower values reaches `fraction`
+    /// (ChimeraX molmap uses 0.05: the surface holds 95% of the mass).
+    pub fn mass_rank_value(&self, fraction: f64) -> f32 {
+        let bins = self.histogram.len();
+        let width = (self.max - self.min) as f64 / bins as f64;
+        let mass = |b: usize| self.bin_sums[b].max(0.0);
+        let total: f64 = (0..bins).map(mass).sum();
+        let mut acc = 0.0;
+        for b in 0..bins {
+            acc += mass(b);
+            if acc >= fraction * total {
+                return (self.min as f64 + (b as f64 + 1.0) * width) as f32;
+            }
+        }
+        self.max
     }
 
     /// Value below which `fraction` of the voxels lie (right edge of the
