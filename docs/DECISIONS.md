@@ -1,0 +1,101 @@
+# Decisions
+
+Append-only. Newest last. Each entry: what was decided, why, alternatives.
+
+## 2026-11-03: Rust host application, Python embedded later
+
+The slowness of ChimeraX comes mostly from Python sitting in the hot path
+(startup, per-frame work, tool refreshes) and from an older OpenGL renderer,
+not from C++. A compiled host gives instant startup and smooth interaction.
+Python stays available for scripting (M4) but is never in hot loops.
+Alternative considered: Python host with Rust extensions (ChimeraX with C++
+swapped for Rust). Rejected because it keeps the startup and per-frame overhead.
+
+## 2026-11-03: eframe/egui + wgpu
+
+Immediate-mode UI fits a tool with a few panels, a log and a command line.
+eframe ships a wgpu backend, so the 3D view and UI share one device.
+Alternatives: Qt (heavy, C++ bindings), Tauri/web (two languages, IPC for
+large arrays).
+
+## 2026-11-03: ChimeraX command language as the primary interface
+
+The user knows it, it is scriptable, and it keeps the GUI thin. GUI actions
+issue commands. Behavior and log wording follow ChimeraX. Code is written
+from scratch (ChimeraX license).
+
+## 2026-11-03: Struct-of-arrays data model with index ranges
+
+Cache-friendly, cheap to upload to the GPU, and easy to expose to numpy later.
+Residues and chains are contiguous index ranges instead of object graphs.
+
+## 2026-11-03: Distance-based bonds for now
+
+Design models have clean geometry, so covalent radii + 0.4 Å reproduces
+template bonding. CCD templates are on the roadmap for bond orders and
+messy experimental structures.
+
+## 2026-11-03: glam for graphics math, nalgebra only for SVD
+
+glam is the standard f32 math crate for wgpu work. nalgebra is used only in
+`align` for the 3×3 SVD in f64.
+
+## 2026-11-03: Temporary CPU preview viewport
+
+The full workflow can be used and checked visually before the GPU renderer
+exists. It will be deleted in M1.
+
+## 2026-11-03: Natural sort for globbed `open`
+
+Design pipelines number outputs without zero padding. ChimeraX sorts
+lexicographically. This is a deliberate difference.
+
+## 2026-11-03: Render to our own textures, not an egui paint callback
+
+The 3D view renders into renderer-owned textures with eframe's device and
+egui shows the result as a native texture. A paint callback would draw
+into egui's render pass, which has no depth buffer or MSAA of our choosing
+and cannot host the extra passes (post-processing, picking, offscreen
+images). With our own targets, the window and `save` share one code path.
+
+## 2026-11-03: On-demand 1-pixel pick pass instead of a per-frame ID buffer
+
+A multisampled ID target cost several ms per frame on the user's Intel
+Iris Xe at 1080p (bandwidth). Picks now redraw the scene into a 1×1 target
+through a projection zoomed onto the pixel, only when the pointer rests and
+something changed. The selection outline uses a 1-byte mask instead.
+
+## 2026-11-03: Silhouettes on by default
+
+They make tiled ribbons much easier to read, especially on white
+backgrounds. ChimeraX defaults to off; `graphics silhouettes false` restores
+that. Documented as a difference in COMMANDS.md.
+
+## 2026-11-03: Ribbon LOD from the total residue count
+
+Simple and predictable: 12 segments per residue for normal scenes, 2 (and
+6-sided tubes) at 100 designs of 1000 residues, where a residue covers a
+pixel or two. A screen-space LOD would be better when zooming into one of
+many models; it is on the roadmap.
+
+## 2026-11-03: Matte, occluded default look; thicker helices
+
+The user found the ChimeraX-default look too shiny ("metallic") and the
+helices too flat, and pointed to ChimeraX's nicer presets and Mol* as the
+target. Both get their look from matte materials and ambient occlusion
+(Mol*: roughness 1, SSAO on by default; ChimeraX: `lighting soft/full`
+multishadow). flexview now defaults to specular 0.06, a softer key light,
+screen-space AO, and cartoon sizes helix 2.0 × 0.8 (ChimeraX 2.0 × 0.4),
+strand thickness 0.5, coil radius 0.25. `lighting simple` + `material
+default specular 0.3 exponent 30` restore ChimeraX's default. AO uses a
+separate half-resolution linear-depth pass because sampling the MSAA
+depth directly doubled the frame time on the Iris Xe.
+
+## 2026-11-03: Helices follow their axis, not a spline through the CAs
+
+Seen down the axis, a Catmull-Rom spline through CAs 100° apart is a
+rounded triangle (midway between CAs it sits 1.7 Å from the axis instead of
+2.3 Å), which the user found dated (NGL-like). Inside helices the path now
+rotates the radial vector about a local axis between consecutive CAs
+(cylindrical interpolation), so helices are round from every direction.
+Short helices (< 4 residues) keep the spline.

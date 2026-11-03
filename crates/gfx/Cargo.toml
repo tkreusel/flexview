@@ -1,0 +1,25 @@
+[package]
+name = "flexview-gfx"
+description = "GPU renderer (wgpu): sphere/cylinder impostors, ribbons, picking, offscreen images."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+flexview-core.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+# Same major version as eframe's, so the app can hand us eframe's device.
+wgpu.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+png = "0.18"
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }
+flexview-io.workspace = true
+
+[lints]
+workspace = true

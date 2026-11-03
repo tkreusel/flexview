@@ -1,0 +1,468 @@
+//! Atomic structure data model.
+//!
+//! Layout is struct-of-arrays: every per-atom property is its own `Vec`, all
+//! indexed by atom index (`u32`). Residues and chains are index ranges:
+//!
+//! * atoms of residue `r` are `residues.atom_start[r]..residues.atom_start[r + 1]`
+//! * residues of chain `c` are `chains.residue_start[c]..chains.residue_start[c + 1]`
+//!
+//! so atoms are always contiguous per residue and residues per chain. A chain
+//! here is a *contiguous segment* with one chain ID; if a file returns to chain
+//! "A" later (e.g. waters after another chain) that becomes a second chain
+//! entry with ID "A". Atom specifiers match by ID, so `/A` still finds both.
+//!
+//! Coordinates are in the structure's own frame; the model's placement in the
+//! scene is `Model::position` (see `scene.rs`).
+
+use std::ops::Range;
+
+use glam::{Affine3A, Vec3};
+
+use crate::color::{Rgba, chain_color};
+use crate::connectivity::compute_bonds;
+use crate::element::Element;
+use crate::name::Name;
+use crate::residue::{ResidueKind, SecStruct, amino_acid_letter, is_water, nucleotide_letter};
+
+/// Sentinel for "no index" in `u32` index arrays.
+pub const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AtomStyle {
+    #[default]
+    Stick,
+    Ball,
+    Sphere,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Atoms {
+    pub name: Vec<Name>,
+    pub element: Vec<Element>,
+    pub coord: Vec<Vec3>,
+    pub bfactor: Vec<f32>,
+    pub occupancy: Vec<f32>,
+    pub residue: Vec<u32>,
+    /// HETATM record (PDB) / group_PDB HETATM (mmCIF).
+    pub hetero: Vec<bool>,
+}
+
+impl Atoms {
+    pub fn len(&self) -> usize {
+        self.name.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Residues {
+    pub name: Vec<Name>,
+    pub number: Vec<i32>,
+    /// Insertion code, `b' '` when absent.
+    pub insertion: Vec<u8>,
+    pub chain: Vec<u32>,
+    /// Prefix offsets into atoms; length is `len() + 1`.
+    pub atom_start: Vec<u32>,
+    pub kind: Vec<ResidueKind>,
+    pub ss: Vec<SecStruct>,
+    /// Atom used for ribbons, traces and alignment: CA (protein), C4' or P
+    /// (nucleic). [`NONE`] for other residues.
+    pub principal: Vec<u32>,
+}
+
+impl Residues {
+    pub fn len(&self) -> usize {
+        self.name.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty()
+    }
+
+    pub fn atoms(&self, r: usize) -> Range<usize> {
+        self.atom_start[r] as usize..self.atom_start[r + 1] as usize
+    }
+
+    /// One-letter code for sequence alignment (`X` for unknown polymer residues).
+    pub fn letter(&self, r: usize) -> u8 {
+        let n = self.name[r].as_str();
+        match self.kind[r] {
+            ResidueKind::Protein => amino_acid_letter(n).unwrap_or(b'X'),
+            ResidueKind::Nucleic => nucleotide_letter(n).unwrap_or(b'N'),
+            _ => b'?',
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Chains {
+    pub id: Vec<Name>,
+    /// Prefix offsets into residues; length is `len() + 1`.
+    pub residue_start: Vec<u32>,
+}
+
+impl Chains {
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+
+    pub fn residues(&self, c: usize) -> Range<usize> {
+        self.residue_start[c] as usize..self.residue_start[c + 1] as usize
+    }
+}
+
+/// How the structure is drawn. Renderers read this; commands write it.
+#[derive(Clone, Debug, Default)]
+pub struct Display {
+    pub atom_color: Vec<Rgba>,
+    pub atom_shown: Vec<bool>,
+    pub atom_style: Vec<AtomStyle>,
+    /// Per residue.
+    pub ribbon_shown: Vec<bool>,
+    /// Per residue.
+    pub ribbon_color: Vec<Rgba>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sphere {
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Structure {
+    pub name: String,
+    pub atoms: Atoms,
+    pub residues: Residues,
+    pub chains: Chains,
+    /// Atom index pairs, `a < b`.
+    pub bonds: Vec<[u32; 2]>,
+    pub display: Display,
+    /// True if the file provided secondary structure (HELIX/SHEET records or
+    /// struct_conf/struct_sheet_range). Otherwise it must be computed (DSSP).
+    pub ss_from_file: bool,
+}
+
+impl Structure {
+    pub fn chain_of_atom(&self, a: usize) -> usize {
+        self.residues.chain[self.atoms.residue[a] as usize] as usize
+    }
+
+    pub fn has_polymer(&self) -> bool {
+        self.residues.kind.iter().any(|k| k.is_polymer())
+    }
+
+    /// Bounding sphere of the atoms selected by `mask` (all atoms if
+    /// `None`), transformed by `position`: centered on the bounding box,
+    /// with the radius reaching the farthest atom.
+    pub fn bounds(&self, position: &Affine3A, mask: Option<&[bool]>) -> Option<Sphere> {
+        let picked = || {
+            self.atoms
+                .coord
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask.is_none_or(|m| m[*i]))
+                .map(|(_, c)| *c)
+        };
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        let mut any = false;
+        for c in picked() {
+            lo = lo.min(c);
+            hi = hi.max(c);
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        let center = (lo + hi) * 0.5;
+        let r2 = picked()
+            .map(|c| c.distance_squared(center))
+            .fold(0.0f32, f32::max);
+        // Rigid placement: transform only the center.
+        Some(Sphere {
+            center: position.transform_point3(center),
+            radius: r2.sqrt().max(1.0),
+        })
+    }
+
+    /// Average B-factor of each residue's atoms.
+    pub fn residue_bfactors(&self) -> Vec<f32> {
+        (0..self.residues.len())
+            .map(|r| {
+                let range = self.residues.atoms(r);
+                let n = range.len().max(1) as f32;
+                self.atoms.bfactor[range].iter().sum::<f32>() / n
+            })
+            .collect()
+    }
+
+    /// ChimeraX-like initial look: ribbons for polymers, ligands as sticks,
+    /// ions as balls, waters hidden; carbons and ribbons in `model_color`
+    /// (or by chain when there are several polymer chains), other elements
+    /// by element color.
+    pub fn apply_default_display(&mut self, model_color: Rgba) {
+        let n_atoms = self.atoms.len();
+        let n_res = self.residues.len();
+        let polymer = self.has_polymer();
+        let polymer_chains = (0..self.chains.len())
+            .filter(|&c| {
+                self.chains
+                    .residues(c)
+                    .any(|r| self.residues.kind[r].is_polymer())
+            })
+            .map(|c| self.chains.id[c])
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let by_chain = polymer_chains > 1;
+
+        let d = &mut self.display;
+        d.atom_color = vec![model_color; n_atoms];
+        d.atom_shown = vec![false; n_atoms];
+        d.atom_style = vec![AtomStyle::Stick; n_atoms];
+        d.ribbon_shown = vec![false; n_res];
+        d.ribbon_color = vec![model_color; n_res];
+
+        for r in 0..n_res {
+            let kind = self.residues.kind[r];
+            let base = if by_chain {
+                chain_color(self.chains.id[self.residues.chain[r] as usize].as_str())
+            } else {
+                model_color
+            };
+            d.ribbon_color[r] = base;
+            let has_ribbon = kind.is_polymer() && self.residues.principal[r] != NONE;
+            d.ribbon_shown[r] = has_ribbon;
+            let atoms = self.residues.atoms(r);
+            let single = atoms.len() == 1;
+            for a in atoms {
+                let el = self.atoms.element[a];
+                d.atom_color[a] = if el == Element::C {
+                    base
+                } else {
+                    element_color(el)
+                };
+                d.atom_shown[a] = match kind {
+                    _ if !polymer => true,
+                    ResidueKind::Water => false,
+                    ResidueKind::Protein | ResidueKind::Nucleic => !has_ribbon,
+                    ResidueKind::Other => true,
+                };
+                if single && kind == ResidueKind::Other {
+                    d.atom_style[a] = AtomStyle::Ball;
+                }
+            }
+        }
+        // Hide hydrogens on carbon (nonpolar), as ChimeraX does by default.
+        for &[a, b] in &self.bonds {
+            let (a, b) = (a as usize, b as usize);
+            if self.atoms.element[a].is_hydrogen() && self.atoms.element[b] == Element::C {
+                self.display.atom_shown[a] = false;
+            }
+            if self.atoms.element[b].is_hydrogen() && self.atoms.element[a] == Element::C {
+                self.display.atom_shown[b] = false;
+            }
+        }
+    }
+}
+
+pub fn element_color(el: Element) -> Rgba {
+    let [r, g, b] = el.data().color;
+    [r, g, b, 255]
+}
+
+/// One atom as read from a file, in file order.
+#[derive(Clone, Copy, Debug)]
+pub struct AtomRecord<'a> {
+    pub chain_id: &'a str,
+    pub residue_name: &'a str,
+    pub residue_number: i32,
+    pub insertion: u8,
+    pub atom_name: &'a str,
+    pub element: Element,
+    pub coord: Vec3,
+    pub bfactor: f32,
+    pub occupancy: f32,
+    pub hetero: bool,
+}
+
+/// Builds a [`Structure`] from atoms in file order. Parsers use this so that
+/// the residue/chain grouping invariants live in one place.
+pub struct StructureBuilder {
+    s: Structure,
+    ss_ranges: Vec<(SecStruct, Name, i32, i32)>,
+}
+
+impl StructureBuilder {
+    pub fn new(name: impl Into<String>) -> Self {
+        StructureBuilder {
+            s: Structure {
+                name: name.into(),
+                ..Default::default()
+            },
+            ss_ranges: Vec::new(),
+        }
+    }
+
+    pub fn atom_count(&self) -> usize {
+        self.s.atoms.len()
+    }
+
+    pub fn add_atom(&mut self, rec: AtomRecord<'_>) {
+        let s = &mut self.s;
+        let chain_id = Name::new(rec.chain_id);
+        let res_name = Name::new(rec.residue_name);
+
+        let new_chain = s.chains.id.last() != Some(&chain_id);
+        if new_chain {
+            s.chains.id.push(chain_id);
+            s.chains.residue_start.push(s.residues.len() as u32);
+        }
+        let last = s.residues.len().wrapping_sub(1);
+        let new_residue = new_chain
+            || s.residues.number[last] != rec.residue_number
+            || s.residues.insertion[last] != rec.insertion
+            || s.residues.name[last] != res_name;
+        if new_residue {
+            let r = &mut s.residues;
+            r.name.push(res_name);
+            r.number.push(rec.residue_number);
+            r.insertion.push(rec.insertion);
+            r.chain.push((s.chains.len() - 1) as u32);
+            r.atom_start.push(s.atoms.len() as u32);
+        }
+        let a = &mut s.atoms;
+        a.name.push(Name::new(rec.atom_name));
+        a.element.push(rec.element);
+        a.coord.push(rec.coord);
+        a.bfactor.push(rec.bfactor);
+        a.occupancy.push(rec.occupancy);
+        a.residue.push((s.residues.len() - 1) as u32);
+        a.hetero.push(rec.hetero);
+    }
+
+    /// Secondary structure from the file, applied by chain ID and residue
+    /// number range (inclusive) in [`StructureBuilder::finish`].
+    pub fn add_ss_range(&mut self, ss: SecStruct, chain_id: &str, first: i32, last: i32) {
+        self.ss_ranges.push((ss, Name::new(chain_id), first, last));
+    }
+
+    pub fn finish(mut self) -> Structure {
+        let s = &mut self.s;
+        s.residues.atom_start.push(s.atoms.len() as u32);
+        s.chains.residue_start.push(s.residues.len() as u32);
+
+        let n_res = s.residues.len();
+        s.residues.kind = Vec::with_capacity(n_res);
+        s.residues.principal = Vec::with_capacity(n_res);
+        for r in 0..n_res {
+            let (kind, principal) = classify(s, r);
+            s.residues.kind.push(kind);
+            s.residues.principal.push(principal);
+        }
+
+        s.residues.ss = vec![SecStruct::Coil; n_res];
+        s.ss_from_file = !self.ss_ranges.is_empty();
+        if !self.ss_ranges.is_empty() {
+            let mut by_key: std::collections::HashMap<(Name, i32), Vec<usize>> =
+                std::collections::HashMap::new();
+            for r in 0..n_res {
+                if s.residues.kind[r] == ResidueKind::Protein {
+                    let chain = s.chains.id[s.residues.chain[r] as usize];
+                    by_key
+                        .entry((chain, s.residues.number[r]))
+                        .or_default()
+                        .push(r);
+                }
+            }
+            for (ss, chain, first, last) in &self.ss_ranges {
+                for n in *first..=*last {
+                    for &r in by_key.get(&(*chain, n)).map_or(&[][..], |v| v) {
+                        s.residues.ss[r] = *ss;
+                    }
+                }
+            }
+        }
+
+        s.bonds = compute_bonds(&s.atoms);
+        s.apply_default_display(crate::color::model_color(0));
+        self.s
+    }
+}
+
+fn classify(s: &Structure, r: usize) -> (ResidueKind, u32) {
+    let name = s.residues.name[r].as_str();
+    let atoms = s.residues.atoms(r);
+    let find = |n: &str| {
+        atoms
+            .clone()
+            .find(|&a| s.atoms.name[a] == n)
+            .map(|a| a as u32)
+    };
+    if is_water(name) {
+        return (ResidueKind::Water, NONE);
+    }
+    if let Some(ca) = find("CA") {
+        if amino_acid_letter(name).is_some() || (find("N").is_some() && find("C").is_some()) {
+            return (ResidueKind::Protein, ca);
+        }
+    }
+    if nucleotide_letter(name).is_some() {
+        if let Some(p) = find("C4'").or_else(|| find("P")) {
+            return (ResidueKind::Nucleic, p);
+        }
+    }
+    (ResidueKind::Other, NONE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec<'a>(chain: &'a str, res: &'a str, num: i32, atom: &'a str, x: f32) -> AtomRecord<'a> {
+        AtomRecord {
+            chain_id: chain,
+            residue_name: res,
+            residue_number: num,
+            insertion: b' ',
+            atom_name: atom,
+            element: Element::from_symbol(&atom[..1]),
+            coord: Vec3::new(x, 0.0, 0.0),
+            bfactor: num as f32,
+            occupancy: 1.0,
+            hetero: false,
+        }
+    }
+
+    #[test]
+    fn builder_groups_residues_and_chains() {
+        let mut b = StructureBuilder::new("t");
+        for (i, atom) in ["N", "CA", "C"].iter().enumerate() {
+            b.add_atom(rec("A", "GLY", 1, atom, i as f32 * 1.4));
+        }
+        for (i, atom) in ["N", "CA", "C"].iter().enumerate() {
+            b.add_atom(rec("A", "ALA", 2, atom, 5.0 + i as f32 * 1.4));
+        }
+        b.add_atom(rec("B", "HOH", 1, "O", 20.0));
+        b.add_atom(rec("A", "HOH", 3, "O", 30.0));
+        let s = b.finish();
+        assert_eq!(s.atoms.len(), 8);
+        assert_eq!(s.residues.len(), 4);
+        assert_eq!(s.chains.len(), 3); // A, B, A again
+        assert_eq!(s.chains.residues(0), 0..2);
+        assert_eq!(s.residues.atoms(1), 3..6);
+        assert_eq!(s.residues.kind[0], ResidueKind::Protein);
+        assert_eq!(s.residues.principal[1], 4);
+        assert_eq!(s.residues.kind[2], ResidueKind::Water);
+        assert_eq!(s.residues.letter(1), b'A');
+        assert!(s.display.ribbon_shown[0]);
+        assert!(!s.display.atom_shown[7]);
+    }
+}

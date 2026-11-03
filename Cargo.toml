@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+flexview-core = { path = "crates/core" }
+flexview-io = { path = "crates/io" }
+flexview-align = { path = "crates/align" }
+flexview-cmd = { path = "crates/cmd" }
+flexview-gfx = { path = "crates/gfx" }
+
+glam = "0.34"
+nalgebra = "0.35"
+rayon = "1.12"
+thiserror = "2"
+glob = "0.3"
+eframe = "0.37"
+rfd = "0.17"
+wgpu = "30"
+
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+# Parsing and geometry are unusably slow unoptimized; keep our code debuggable
+# but optimize dependencies.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

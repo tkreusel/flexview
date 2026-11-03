@@ -1,0 +1,28 @@
+//! flexview-core: the data model shared by every other crate.
+//!
+//! No GUI, GPU or file-format code lives here. Everything is plain data plus
+//! the operations on it that are needed by more than one crate.
+
+pub mod atomspec;
+pub mod camera;
+pub mod color;
+pub mod connectivity;
+pub mod element;
+pub mod name;
+pub mod residue;
+pub mod scene;
+pub mod selection;
+pub mod structure;
+
+pub use camera::Camera;
+pub use color::{Palette, Rgba};
+pub use element::Element;
+pub use name::Name;
+pub use residue::{ResidueKind, SecStruct};
+pub use scene::{
+    Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, Scene,
+};
+pub use selection::Selection;
+pub use structure::{AtomRecord, AtomStyle, Sphere, Structure, StructureBuilder};
+
+pub use glam;

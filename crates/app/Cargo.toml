@@ -1,0 +1,21 @@
+[package]
+name = "flexview"
+description = "flexview desktop application (egui window, command line, viewport)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+flexview-core.workspace = true
+flexview-cmd.workspace = true
+flexview-gfx.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+
+[dev-dependencies]
+flexview-io.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,1021 @@
+//! The renderer: per-model GPU buffers cached by revision, the scene pass,
+//! the post pass, picking and offscreen images.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
+
+use flexview_core::glam::{Affine3A, Mat4, Vec3};
+use flexview_core::scene::union_spheres;
+use flexview_core::{Model, ModelId, Rgba, Scene, Sphere};
+use rayon::prelude::*;
+use wgpu::util::DeviceExt;
+
+use crate::gpu::{
+    FrameUniform, Layouts, ModelUniform, PickTarget, Pipelines, PostUniform, ScenePipelines,
+    SsaoUniform, Target,
+};
+use crate::instances::{
+    CylinderInstance, SphereInstance, build_atoms, residue_colors, ribbon_fingerprint,
+};
+use crate::ribbon::{self, Lod, RibbonMesh};
+use crate::{GfxError, Hit, HitKind};
+
+/// MSAA sample count of the interactive view.
+const VIEW_SAMPLES: u32 = 4;
+/// How much ambient occlusion darkens (0..1) and over what distance (Å).
+const AO_STRENGTH: f32 = 0.75;
+const AO_RADIUS: f32 = 12.0;
+const AO_BIAS: f32 = 0.3;
+/// ChimeraX selection outline color.
+const SELECTION_COLOR: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+
+/// What was drawn last frame, for the status bar.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameStats {
+    pub models: usize,
+    pub atoms: usize,
+    pub bonds: usize,
+    pub triangles: usize,
+    /// CPU time spent rebuilding buffers this frame.
+    pub rebuild_ms: f32,
+    /// CPU time to encode and submit the frame (not GPU time).
+    pub encode_ms: f32,
+}
+
+struct GpuModel {
+    revision: u64,
+    selection_rev: u64,
+    ribbon_key: u64,
+    lod: Lod,
+    /// Bounding sphere in the structure's own frame.
+    local_bounds: Option<Sphere>,
+    uniform: wgpu::Buffer,
+    residues: wgpu::Buffer,
+    residue_count: usize,
+    bind_group: wgpu::BindGroup,
+    spheres: Option<(wgpu::Buffer, u32)>,
+    cylinders: Option<(wgpu::Buffer, u32)>,
+    ribbon: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+}
+
+/// CPU-side result of rebuilding one model (made in parallel).
+struct Built {
+    id: ModelId,
+    revision: u64,
+    spheres: Vec<SphereInstance>,
+    cylinders: Vec<CylinderInstance>,
+    colors: Vec<[u32; 2]>,
+    /// None: geometry unchanged, keep the old mesh.
+    ribbon: Option<(u64, Lod, RibbonMesh)>,
+    local_bounds: Option<Sphere>,
+}
+
+const PICK_IDLE: u8 = 0;
+const PICK_PENDING: u8 = 1;
+const PICK_READY: u8 = 2;
+const PICK_FAILED: u8 = 3;
+
+struct PickReadback {
+    buffer: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+    pos: [u32; 2],
+}
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layouts: Layouts,
+    pipelines: HashMap<u32, Pipelines>,
+    frame_buffer: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
+    /// Frame uniform of the pick pass (projection zoomed onto one pixel).
+    pick_frame_buffer: wgpu::Buffer,
+    pick_frame_bind_group: wgpu::BindGroup,
+    pick_pipelines: Option<(ScenePipelines, PickTarget)>,
+    models: HashMap<ModelId, GpuModel>,
+    view: Option<Target>,
+    view_generation: u64,
+    pick: PickReadback,
+    stats: FrameStats,
+    adapter_info: String,
+}
+
+/// Camera-derived values for one frame.
+struct FrameSetup {
+    view: Mat4,
+    uniform: FrameUniform,
+    near: f32,
+    far: f32,
+}
+
+impl Renderer {
+    /// Use an existing device (eframe's), so the 3D view and the UI share it.
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, adapter_info: String) -> Renderer {
+        let layouts = Layouts::new(&device);
+        let frame_uniform = |label| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size_of::<FrameUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &layouts.frame,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            (buffer, group)
+        };
+        let (frame_buffer, frame_bind_group) = frame_uniform("frame");
+        let (pick_frame_buffer, pick_frame_bind_group) = frame_uniform("pick frame");
+        let pick = PickReadback {
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("pick readback"),
+                size: 256,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            state: Arc::new(AtomicU8::new(PICK_IDLE)),
+            pos: [0, 0],
+        };
+        Renderer {
+            device,
+            queue,
+            layouts,
+            pipelines: HashMap::new(),
+            frame_buffer,
+            frame_bind_group,
+            pick_frame_buffer,
+            pick_frame_bind_group,
+            pick_pipelines: None,
+            models: HashMap::new(),
+            view: None,
+            view_generation: 0,
+            pick,
+            stats: FrameStats::default(),
+            adapter_info,
+        }
+    }
+
+    /// A renderer with its own device and no window (`--nogui`, tests,
+    /// benchmarks).
+    pub fn headless() -> Result<Renderer, GfxError> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .map_err(|e| GfxError::NoAdapter(e.to_string()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("flexview headless"),
+            ..Default::default()
+        }))
+        .map_err(|e| GfxError::Device(e.to_string()))?;
+        let info = adapter.get_info();
+        Ok(Renderer::new(
+            device,
+            queue,
+            format!("{} ({:?})", info.name, info.backend),
+        ))
+    }
+
+    pub fn adapter_info(&self) -> &str {
+        &self.adapter_info
+    }
+
+    pub fn stats(&self) -> FrameStats {
+        self.stats
+    }
+
+    /// Changes whenever the view texture is recreated (window resize), so
+    /// the app knows to re-register it with egui.
+    pub fn view_generation(&self) -> u64 {
+        self.view_generation
+    }
+
+    /// The texture written by the last [`Self::render`].
+    pub fn view_texture(&self) -> Option<&wgpu::TextureView> {
+        self.view.as_ref().map(|t| &t.out_color_view)
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    fn pipelines(&mut self, samples: u32) -> &Pipelines {
+        let (device, layouts) = (&self.device, &self.layouts);
+        self.pipelines
+            .entry(samples)
+            .or_insert_with(|| Pipelines::new(device, layouts, samples))
+    }
+
+    /// Render the scene into the interactive view texture of `size` pixels
+    /// and return its view (an sRGB texture). `scale` is the UI scale
+    /// (pixels per point), used for line widths. If `pick` is a pixel
+    /// position, its pick ID is read back; collect it with [`Self::poll_pick`].
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        size: [u32; 2],
+        scale: f32,
+        pick: Option<[u32; 2]>,
+    ) -> &wgpu::TextureView {
+        let size = [size[0].max(1), size[1].max(1)];
+        if self.view.as_ref().is_none_or(|t| t.size != size) {
+            self.pipelines(VIEW_SAMPLES);
+            let target = Target::new(&self.device, &self.pipelines[&VIEW_SAMPLES], size);
+            self.view = Some(target);
+            self.view_generation += 1;
+        }
+        let target = self.view.take().expect("view target");
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("view"),
+            });
+        let frame = self.encode(&mut encoder, &target, scene, scale);
+
+        let pick = pick.filter(|p| {
+            p[0] < size[0] && p[1] < size[1] && self.pick.state.load(Ordering::Acquire) == PICK_IDLE
+        });
+        if let Some(p) = pick {
+            self.encode_pick(&mut encoder, scene, frame, size, p);
+            let (_, pick_target) = self.pick_pipelines.as_ref().expect("pick pipelines");
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &pick_target.id,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.pick.buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(1),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some(p) = pick {
+            self.pick.pos = p;
+            self.pick.state.store(PICK_PENDING, Ordering::Release);
+            let state = self.pick.state.clone();
+            self.pick
+                .buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| {
+                    state.store(
+                        if r.is_ok() { PICK_READY } else { PICK_FAILED },
+                        Ordering::Release,
+                    );
+                });
+        }
+        self.view = Some(target);
+        &self.view.as_ref().expect("view target").out_color_view
+    }
+
+    /// The result of the last pick request, once the GPU has delivered it:
+    /// `Some((pixel, hit))`, where `hit` is None over the background.
+    pub fn poll_pick(&mut self) -> Option<([u32; 2], Option<Hit>)> {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        match self.pick.state.load(Ordering::Acquire) {
+            PICK_READY => {
+                let raw: Option<[u16; 4]> = {
+                    let data = self.pick.buffer.slice(..8).get_mapped_range().ok();
+                    data.map(|data| {
+                        let mut raw = [0u16; 4];
+                        for (i, v) in raw.iter_mut().enumerate() {
+                            *v = u16::from_le_bytes([data[2 * i], data[2 * i + 1]]);
+                        }
+                        raw
+                    })
+                };
+                self.pick.buffer.unmap();
+                self.pick.state.store(PICK_IDLE, Ordering::Release);
+                raw.map(|raw| (self.pick.pos, decode_pick(raw)))
+            }
+            PICK_FAILED => {
+                self.pick.state.store(PICK_IDLE, Ordering::Release);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// True while a pick readback is in flight (keep repainting to collect it).
+    pub fn pick_pending(&self) -> bool {
+        self.pick.state.load(Ordering::Acquire) != PICK_IDLE
+    }
+
+    /// Block until the GPU has finished all submitted work (benchmarks).
+    pub fn wait_idle(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// Render an image offscreen: `width`×`height` pixels of RGBA8 (sRGB),
+    /// supersampled `supersample`× in each direction.
+    pub fn render_image(
+        &mut self,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+        supersample: u32,
+    ) -> Result<Vec<u8>, GfxError> {
+        if width == 0 || height == 0 {
+            return Err(GfxError::Size(width, height));
+        }
+        let max = self.device.limits().max_texture_dimension_2d;
+        if width > max || height > max {
+            return Err(GfxError::Size(width, height));
+        }
+        let mut ss = supersample.max(1);
+        while ss > 1 && (width * ss > max || height * ss > max) {
+            ss -= 1;
+        }
+        // Supersampling already antialiases; skip MSAA then to save memory.
+        let samples = if ss > 1 { 1 } else { VIEW_SAMPLES };
+        let size = [width * ss, height * ss];
+        self.pipelines(samples);
+        let target = Target::new(&self.device, &self.pipelines[&samples], size);
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("image"),
+            });
+        self.encode(&mut encoder, &target, scene, ss as f32);
+        let row = size[0] as u64 * 4;
+        let padded = row.div_ceil(256) * 256;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("image readback"),
+            size: padded * size[1] as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.out_color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded as u32),
+                    rows_per_image: Some(size[1]),
+                },
+            },
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+        let state = Arc::new(AtomicU8::new(PICK_PENDING));
+        let s2 = state.clone();
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            s2.store(
+                if r.is_ok() { PICK_READY } else { PICK_FAILED },
+                Ordering::Release,
+            );
+        });
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if state.load(Ordering::Acquire) != PICK_READY {
+            return Err(GfxError::Readback);
+        }
+        let big: Vec<u8> = {
+            let data = readback
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|_| GfxError::Readback)?;
+            let mut out = Vec::with_capacity((row * size[1] as u64) as usize);
+            for y in 0..size[1] as usize {
+                let start = y * padded as usize;
+                out.extend_from_slice(&data[start..start + row as usize]);
+            }
+            out
+        };
+        readback.unmap();
+        Ok(downsample(&big, size[0], size[1], ss))
+    }
+
+    /// [`Self::render_image`] and write it as PNG.
+    pub fn save_png(
+        &mut self,
+        scene: &Scene,
+        path: &Path,
+        width: u32,
+        height: u32,
+        supersample: u32,
+    ) -> Result<(), GfxError> {
+        let pixels = self.render_image(scene, width, height, supersample)?;
+        write_png(path, width, height, &pixels)
+    }
+
+    /// Bring GPU buffers up to date with the scene (shown models only).
+    fn sync(&mut self, scene: &Scene) {
+        let start = Instant::now();
+        self.models.retain(|id, _| scene.get(*id).is_some());
+        let sel_rev = scene.selection.revision();
+        let total: usize = scene
+            .models()
+            .iter()
+            .filter(|m| m.shown)
+            .map(|m| m.structure.residues.len())
+            .sum();
+        let lod = Lod::for_total_residues(total);
+        let jobs: Vec<(&Model, Option<(u64, Lod)>)> = scene
+            .models()
+            .iter()
+            .filter(|m| m.shown)
+            .filter_map(|m| match self.models.get(&m.id) {
+                None => Some((m, None)),
+                Some(g) if g.revision != m.revision || g.selection_rev != sel_rev => {
+                    Some((m, Some((g.ribbon_key, g.lod))))
+                }
+                Some(_) => None,
+            })
+            .collect();
+        if jobs.is_empty() {
+            self.stats.rebuild_ms = 0.0;
+            return;
+        }
+        let built: Vec<Built> = jobs
+            .par_iter()
+            .map(|(m, prev)| build_model(m, scene.selection.mask(m.id), *prev, lod))
+            .collect();
+        for b in built {
+            self.upload(b, sel_rev);
+        }
+        self.stats.rebuild_ms = start.elapsed().as_secs_f32() * 1000.0;
+    }
+
+    fn upload(&mut self, b: Built, sel_rev: u64) {
+        let device = &self.device;
+        let instance_buffer = |label: &str, data: &[u8], count: usize| {
+            (count > 0).then(|| {
+                let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: data,
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buf, count as u32)
+            })
+        };
+        let spheres = instance_buffer("spheres", bytemuck::cast_slice(&b.spheres), b.spheres.len());
+        let cylinders = instance_buffer(
+            "cylinders",
+            bytemuck::cast_slice(&b.cylinders),
+            b.cylinders.len(),
+        );
+        let mut colors = b.colors;
+        if colors.is_empty() {
+            colors.push([0, 0]); // storage buffers cannot be empty
+        }
+
+        let existing = self.models.remove(&b.id);
+        let (uniform, residues, bind_group) = match existing.as_ref() {
+            Some(g) if g.residue_count == colors.len() => {
+                self.queue
+                    .write_buffer(&g.residues, 0, bytemuck::cast_slice(&colors));
+                (g.uniform.clone(), g.residues.clone(), g.bind_group.clone())
+            }
+            _ => {
+                let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("model"),
+                    size: size_of::<ModelUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let residues = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("residue colors"),
+                    contents: bytemuck::cast_slice(&colors),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                });
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("model"),
+                    layout: &self.layouts.model,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: residues.as_entire_binding(),
+                        },
+                    ],
+                });
+                (uniform, residues, bind_group)
+            }
+        };
+
+        let (ribbon_key, lod, ribbon) = match (b.ribbon, existing) {
+            (Some((key, lod, mesh)), _) => {
+                let gpu = (!mesh.indices.is_empty()).then(|| {
+                    let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("ribbon vertices"),
+                        contents: bytemuck::cast_slice(&mesh.vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("ribbon indices"),
+                        contents: bytemuck::cast_slice(&mesh.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
+                    (vb, ib, mesh.indices.len() as u32)
+                });
+                (key, lod, gpu)
+            }
+            (None, Some(old)) => (old.ribbon_key, old.lod, old.ribbon),
+            (None, None) => unreachable!("new models always build a ribbon"),
+        };
+
+        self.models.insert(
+            b.id,
+            GpuModel {
+                revision: b.revision,
+                selection_rev: sel_rev,
+                ribbon_key,
+                lod,
+                local_bounds: b.local_bounds,
+                uniform,
+                residues,
+                residue_count: colors.len(),
+                bind_group,
+                spheres,
+                cylinders,
+                ribbon,
+            },
+        );
+    }
+
+    fn setup_frame(&self, scene: &Scene, size: [u32; 2]) -> FrameSetup {
+        let mut cam = scene.camera;
+        cam.aspect = size[0] as f32 / size[1] as f32;
+        let spheres: Vec<Sphere> = scene
+            .models()
+            .iter()
+            .filter(|m| m.shown)
+            .filter_map(|m| {
+                let b = self.models.get(&m.id)?.local_bounds?;
+                Some(Sphere {
+                    center: m.position.transform_point3(b.center),
+                    radius: b.radius,
+                })
+            })
+            .collect();
+        let bounds = union_spheres(&spheres);
+        let (near, far) = cam.near_far(bounds);
+        let view = cam.view_matrix();
+        let proj = cam.projection(near, far);
+        let g = &scene.graphics;
+        let bg = rgba_f32(g.background);
+        let key = Vec3::new(0.577, -0.577, -0.577).normalize();
+        let fill = Vec3::new(-0.2, -0.2, -0.959).normalize();
+        let uniform = FrameUniform {
+            proj: proj.to_cols_array_2d(),
+            viewport: [
+                size[0] as f32,
+                size[1] as f32,
+                1.0 / size[0] as f32,
+                1.0 / size[1] as f32,
+            ],
+            key_dir: key.extend(0.0).to_array(),
+            fill_dir: fill.extend(0.0).to_array(),
+            // Light intensities times ChimeraX's reflectivity 0.8.
+            light: [
+                0.8 * g.lighting.key_intensity,
+                0.8 * g.lighting.fill_intensity,
+                0.8 * g.lighting.ambient_intensity,
+                g.material.specular,
+            ],
+            shade: [
+                g.material.exponent,
+                near + 0.5 * (far - near),
+                far,
+                if g.lighting.depth_cue { 1.0 } else { 0.0 },
+            ],
+            fog_color: bg,
+        };
+        FrameSetup {
+            view,
+            uniform,
+            near,
+            far,
+        }
+    }
+
+    /// Render the pick IDs of pixel `p` into the 1x1 pick target, using the
+    /// frame's projection zoomed so that this pixel fills the viewport.
+    fn encode_pick(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        frame: FrameUniform,
+        size: [u32; 2],
+        p: [u32; 2],
+    ) {
+        if self.pick_pipelines.is_none() {
+            self.pick_pipelines = Some((
+                ScenePipelines::new(&self.device, &self.layouts, 1, true),
+                PickTarget::new(&self.device),
+            ));
+        }
+        let (w, h) = (size[0] as f32, size[1] as f32);
+        // Pixel center in normalized device coordinates (y up).
+        let cx = (p[0] as f32 + 0.5) / w * 2.0 - 1.0;
+        let cy = 1.0 - (p[1] as f32 + 0.5) / h * 2.0;
+        let zoom = Mat4::from_cols_array_2d(&[
+            [w, 0.0, 0.0, 0.0],
+            [0.0, h, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [-cx * w, -cy * h, 0.0, 1.0],
+        ]);
+        let mut u = frame;
+        u.proj = (zoom * Mat4::from_cols_array_2d(&frame.proj)).to_cols_array_2d();
+        u.viewport = [1.0, 1.0, 1.0, 1.0];
+        self.queue
+            .write_buffer(&self.pick_frame_buffer, 0, bytemuck::bytes_of(&u));
+
+        let (pipes, target) = self.pick_pipelines.as_ref().expect("pick pipelines");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("pick"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.id_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &target.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.pick_frame_bind_group, &[]);
+        let drawn: Vec<&GpuModel> = scene
+            .models()
+            .iter()
+            .filter(|m| m.shown)
+            .filter_map(|m| self.models.get(&m.id))
+            .collect();
+        draw_models(&mut pass, pipes, &drawn, None);
+    }
+
+    /// Scene pass and post pass into `target`. Returns the frame uniform.
+    fn encode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        scene: &Scene,
+        scale: f32,
+    ) -> FrameUniform {
+        self.sync(scene);
+        let start = Instant::now();
+        let setup = self.setup_frame(scene, target.size);
+        self.queue
+            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&setup.uniform));
+        let g = &scene.graphics;
+        let post = PostUniform {
+            params: [
+                setup.near,
+                setup.far,
+                g.silhouette_width * scale,
+                g.silhouette_depth_jump * (setup.far - setup.near),
+            ],
+            sil_color: rgba_f32(g.silhouette_color),
+            sel_color: SELECTION_COLOR,
+            flags: [
+                if g.silhouettes { 1.0 } else { 0.0 },
+                (2.0 * scale).round(),
+                if scene.selection.is_empty() { 0.0 } else { 1.0 },
+                if g.lighting.ambient_occlusion {
+                    AO_STRENGTH
+                } else {
+                    0.0
+                },
+            ],
+        };
+        self.queue
+            .write_buffer(&target.post_buffer, 0, bytemuck::bytes_of(&post));
+
+        let mut drawn: Vec<&GpuModel> = Vec::new();
+        for m in scene.models().iter().filter(|m| m.shown) {
+            let Some(gm) = self.models.get(&m.id) else {
+                continue;
+            };
+            let model_view = setup.view * Mat4::from(m.position);
+            let u = ModelUniform {
+                model_view: model_view.to_cols_array_2d(),
+                normal_mat: model_view.inverse().transpose().to_cols_array_2d(),
+                id: [m.id.0.min(u16::MAX as u32), 0, 0, 0],
+            };
+            self.queue
+                .write_buffer(&gm.uniform, 0, bytemuck::bytes_of(&u));
+            drawn.push(gm);
+        }
+
+        let mut stats = FrameStats {
+            models: drawn.len(),
+            rebuild_ms: self.stats.rebuild_ms,
+            ..Default::default()
+        };
+        let pipelines = &self.pipelines[&target.samples];
+        let bg = g.background;
+        {
+            let (color_view, resolve) = match &target.color_ms {
+                Some(ms) => (ms, Some(&target.color)),
+                None => (&target.color, None),
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: color_view,
+                        depth_slice: None,
+                        resolve_target: resolve,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: bg[0] as f64 / 255.0,
+                                g: bg[1] as f64 / 255.0,
+                                b: bg[2] as f64 / 255.0,
+                                a: 1.0,
+                            }),
+                            // Only the resolved color is read afterwards.
+                            store: if resolve.is_some() {
+                                wgpu::StoreOp::Discard
+                            } else {
+                                wgpu::StoreOp::Store
+                            },
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &target.selection,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            draw_models(&mut pass, &pipelines.scene, &drawn, Some(&mut stats));
+        }
+        if g.lighting.ambient_occlusion && !drawn.is_empty() {
+            let u = SsaoUniform {
+                proj: setup.uniform.proj,
+                size: [
+                    target.size[0] as f32,
+                    target.size[1] as f32,
+                    target.size[0].div_ceil(2) as f32,
+                    target.size[1].div_ceil(2) as f32,
+                ],
+                params: [setup.near, setup.far, AO_RADIUS, AO_BIAS],
+            };
+            self.queue
+                .write_buffer(&target.ssao_buffer, 0, bytemuck::bytes_of(&u));
+            for (label, view, pipeline, group) in [
+                (
+                    "ssao depth",
+                    &target.half_depth,
+                    &pipelines.ssao_depth,
+                    &target.ssao_depth_bind_group,
+                ),
+                ("ssao", &target.ao, &pipelines.ssao, &target.ssao_bind_group),
+            ] {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("post"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.out_color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipelines.post);
+            pass.set_bind_group(0, &target.post_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        stats.encode_ms = start.elapsed().as_secs_f32() * 1000.0;
+        self.stats = stats;
+        setup.uniform
+    }
+}
+
+/// Ribbons first (plain depth lets them reject hidden fragments early),
+/// then atoms, then bonds.
+fn draw_models(
+    pass: &mut wgpu::RenderPass<'_>,
+    pipes: &ScenePipelines,
+    drawn: &[&GpuModel],
+    mut stats: Option<&mut FrameStats>,
+) {
+    pass.set_pipeline(&pipes.ribbon);
+    for gm in drawn {
+        if let Some((vb, ib, n)) = &gm.ribbon {
+            pass.set_bind_group(1, &gm.bind_group, &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*n, 0, 0..1);
+            if let Some(s) = stats.as_deref_mut() {
+                s.triangles += *n as usize / 3;
+            }
+        }
+    }
+    pass.set_pipeline(&pipes.sphere);
+    for gm in drawn {
+        if let Some((buf, n)) = &gm.spheres {
+            pass.set_bind_group(1, &gm.bind_group, &[]);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..4, 0..*n);
+            if let Some(s) = stats.as_deref_mut() {
+                s.atoms += *n as usize;
+            }
+        }
+    }
+    pass.set_pipeline(&pipes.cylinder);
+    for gm in drawn {
+        if let Some((buf, n)) = &gm.cylinders {
+            pass.set_bind_group(1, &gm.bind_group, &[]);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..36, 0..*n);
+            if let Some(s) = stats.as_deref_mut() {
+                s.bonds += *n as usize;
+            }
+        }
+    }
+}
+
+fn build_model(m: &Model, selected: Option<&[bool]>, prev: Option<(u64, Lod)>, lod: Lod) -> Built {
+    let st = &m.structure;
+    let (spheres, cylinders) = build_atoms(st, selected);
+    let key = ribbon_fingerprint(st);
+    let ribbon = match prev {
+        Some((k, _)) if k == key => None,
+        _ => Some((key, lod, ribbon::build(st, lod))),
+    };
+    Built {
+        id: m.id,
+        revision: m.revision,
+        spheres,
+        cylinders,
+        colors: residue_colors(st, selected),
+        ribbon,
+        local_bounds: st.bounds(&Affine3A::IDENTITY, None),
+    }
+}
+
+fn decode_pick(raw: [u16; 4]) -> Option<Hit> {
+    let [model, flags, lo, hi] = raw;
+    if model == 0 {
+        return None;
+    }
+    let kind = match flags >> 1 {
+        1 => HitKind::Atom,
+        2 => HitKind::Bond,
+        3 => HitKind::Residue,
+        _ => return None,
+    };
+    Some(Hit {
+        model: ModelId(model as u32),
+        kind,
+        index: lo as u32 | (hi as u32) << 16,
+    })
+}
+
+fn rgba_f32(c: Rgba) -> [f32; 4] {
+    c.map(|v| v as f32 / 255.0)
+}
+
+/// Box-filter an RGBA8 image by an integer factor (sRGB values averaged
+/// directly, like ChimeraX's supersampling).
+fn downsample(src: &[u8], w: u32, h: u32, f: u32) -> Vec<u8> {
+    if f == 1 {
+        return src.to_vec();
+    }
+    let (ow, oh) = (w / f, h / f);
+    let mut out = vec![0u8; (ow * oh * 4) as usize];
+    out.par_chunks_mut((ow * 4) as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for x in 0..ow as usize {
+                let mut acc = [0u32; 4];
+                for dy in 0..f as usize {
+                    let sy = y * f as usize + dy;
+                    for dx in 0..f as usize {
+                        let sx = x * f as usize + dx;
+                        let i = (sy * w as usize + sx) * 4;
+                        for c in 0..4 {
+                            acc[c] += src[i + c] as u32;
+                        }
+                    }
+                }
+                let n = f * f;
+                for c in 0..4 {
+                    row[x * 4 + c] = ((acc[c] + n / 2) / n) as u8;
+                }
+            }
+        });
+    out
+}
+
+pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), GfxError> {
+    let file = std::fs::File::create(path)?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut writer = enc
+        .write_header()
+        .map_err(|e| GfxError::Png(e.to_string()))?;
+    writer
+        .write_image_data(rgba)
+        .map_err(|e| GfxError::Png(e.to_string()))?;
+    writer.finish().map_err(|e| GfxError::Png(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_decoding() {
+        assert_eq!(decode_pick([0, 0, 0, 0]), None);
+        let h = decode_pick([3, 1 | (3 << 1), 5, 1]).unwrap();
+        assert_eq!(h.model, ModelId(3));
+        assert_eq!(h.kind, HitKind::Residue);
+        assert_eq!(h.index, 5 + 65536);
+    }
+
+    #[test]
+    fn downsample_averages() {
+        let src: Vec<u8> = [0u8, 0, 0, 255, 255, 255, 255, 255].repeat(2);
+        let out = downsample(&src, 2, 2, 2);
+        assert_eq!(out, vec![128, 128, 128, 255]);
+    }
+}

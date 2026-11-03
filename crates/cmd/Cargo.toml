@@ -1,0 +1,19 @@
+[package]
+name = "flexview-cmd"
+description = "Command language: parses and executes ChimeraX-style commands against a Scene. No GUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+flexview-core.workspace = true
+flexview-io.workspace = true
+flexview-align.workspace = true
+glob.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

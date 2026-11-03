@@ -1,0 +1,97 @@
+// Shared by the sphere, cylinder and ribbon shaders. Lighting follows
+// ChimeraX `lighting default`: key + fill directional lights fixed to the
+// camera, ambient, specular from the key light, depth cue toward the
+// background. Shading happens on sRGB values like ChimeraX's OpenGL path.
+
+struct Frame {
+    proj: mat4x4<f32>,
+    // width, height, 1/width, 1/height (pixels)
+    viewport: vec4<f32>,
+    // View-space directions the lights travel in (normalized).
+    key_dir: vec4<f32>,
+    fill_dir: vec4<f32>,
+    // key diffuse, fill diffuse, ambient, specular
+    light: vec4<f32>,
+    // specular exponent, depth cue start, depth cue end (view depth), depth cue on
+    shade: vec4<f32>,
+    fog_color: vec4<f32>,
+};
+
+struct ModelU {
+    model_view: mat4x4<f32>,
+    normal_mat: mat4x4<f32>,
+    // x: model id (written to the pick buffer)
+    id: vec4<u32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(1) @binding(0) var<uniform> model: ModelU;
+// Per residue: packed RGBA8 color, flags (bit 0 selected).
+@group(1) @binding(1) var<storage, read> residue_colors: array<vec2<u32>>;
+
+const KIND_ATOM: u32 = 1u;
+const KIND_BOND: u32 = 2u;
+const KIND_RIBBON: u32 = 3u;
+
+// Scene pass: color plus a selection mask for the outline.
+struct FragOut {
+    @location(0) color: vec4<f32>,
+    @location(1) selected: f32,
+};
+
+struct FragOutDepth {
+    @location(0) color: vec4<f32>,
+    @location(1) selected: f32,
+    @builtin(frag_depth) depth: f32,
+};
+
+// Pick pass (one pixel, on demand): what is under the pointer.
+// model id, flags (bit 0 selected, bits 1-2 kind), item low, item high
+struct PickOut {
+    @location(0) id: vec4<u32>,
+};
+
+struct PickOutDepth {
+    @location(0) id: vec4<u32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+fn pick_id(selected: bool, kind: u32, item: u32) -> vec4<u32> {
+    let flags = select(0u, 1u, selected) | (kind << 1u);
+    return vec4<u32>(model.id.x, flags, item & 0xffffu, item >> 16u);
+}
+
+// `p` is the view-space position (camera at the origin looking down -z).
+fn shade(color: vec3<f32>, n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    let v = normalize(p);
+    let kd = max(-dot(n, frame.key_dir.xyz), 0.0);
+    let fd = max(-dot(n, frame.fill_dir.xyz), 0.0);
+    let r = reflect(frame.key_dir.xyz, n);
+    var spec = 0.0;
+    if kd > 0.0 {
+        spec = pow(max(-dot(r, v), 0.0), frame.shade.x);
+    }
+    // Ambient a little brighter from above (sky) than from below.
+    let ambient = frame.light.z * (0.85 + 0.15 * n.y);
+    var c = color * (frame.light.x * kd + frame.light.y * fd + ambient) + vec3<f32>(frame.light.w * spec);
+    if frame.shade.w > 0.5 {
+        let d = -p.z;
+        let dim = clamp((frame.shade.z - d) / max(frame.shade.z - frame.shade.y, 1e-4), 0.0, 1.0);
+        c = mix(frame.fog_color.rgb, c, dim);
+    }
+    return c;
+}
+
+fn clip_depth(p: vec3<f32>) -> f32 {
+    let c = frame.proj * vec4<f32>(p, 1.0);
+    return c.z / c.w;
+}
+
+// Size of one pixel in Å at view depth `d`.
+fn pixel_size(d: f32) -> f32 {
+    return 2.0 * d / (frame.proj[1][1] * frame.viewport.y);
+}
+
+fn unpack_color(c: u32) -> vec4<f32> {
+    return unpack4x8unorm(c);
+}

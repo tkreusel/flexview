@@ -1,0 +1,129 @@
+//! flexview-cmd: the command language.
+//!
+//! Every user action (typed, scripted, or triggered by a GUI widget) goes
+//! through [`run`] as command text, mirroring ChimeraX. That keeps the GUI
+//! thin, makes everything scriptable and lets tests drive the program
+//! without a window. Command syntax is documented in docs/COMMANDS.md.
+//!
+//! Commands mutate the [`Session`]. Things only the app can do (quitting)
+//! are queued as [`Effect`]s for the app to carry out. Rendering images
+//! goes through an [`ImageSaver`] the front end installs, so `save` runs in
+//! order with the commands around it (`save a.png; turn y 90; save b.png`)
+//! while this crate stays free of GPU code.
+
+pub mod args;
+mod commands;
+pub mod log;
+
+use std::path::{Path, PathBuf};
+
+use flexview_core::Scene;
+use flexview_core::atomspec::SpecError;
+use thiserror::Error;
+
+pub use commands::{COMMANDS, CommandDef};
+pub use log::{Level, Log};
+
+pub struct Session {
+    pub scene: Scene,
+    pub log: Log,
+    /// Relative paths in commands resolve against this (`cd` changes it).
+    pub cwd: PathBuf,
+    pub effects: Vec<Effect>,
+    /// Renders images for `save`; installed by the app (window or headless).
+    pub image_saver: Option<Box<dyn ImageSaver>>,
+}
+
+/// An image to render, as given to `save`. Missing width/height are filled
+/// in by the saver from the window size, keeping its aspect ratio.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageRequest {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub supersample: u32,
+}
+
+/// Something that can render the scene to an image file.
+pub trait ImageSaver {
+    fn save_image(&mut self, scene: &Scene, path: &Path, req: &ImageRequest) -> Result<(), String>;
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Session {
+            scene: Scene::new(),
+            log: Log::default(),
+            cwd: std::env::current_dir().unwrap_or_default(),
+            effects: Vec::new(),
+            image_saver: None,
+        }
+    }
+
+    pub fn resolve_path(&self, p: &str) -> PathBuf {
+        let path = PathBuf::from(p);
+        if path.is_absolute() {
+            path
+        } else {
+            self.cwd.join(path)
+        }
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Requests from commands that need the app (renderer, window).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Quit,
+}
+
+#[derive(Debug, Error)]
+pub enum CmdError {
+    #[error("unknown command \"{0}\"")]
+    UnknownCommand(String),
+    #[error("{0}")]
+    Usage(String),
+    #[error(transparent)]
+    Spec(#[from] SpecError),
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Run one line of commands separated by `;`. Stops at the first error.
+/// The caller is responsible for echoing the command and logging the error.
+pub fn run(session: &mut Session, text: &str) -> Result<(), CmdError> {
+    for cmd in args::split_commands(text) {
+        run_one(session, cmd)?;
+    }
+    Ok(())
+}
+
+/// [`run`], plus echo of the command and error into the log. This is what
+/// interactive front ends call.
+pub fn run_logged(session: &mut Session, text: &str) -> bool {
+    session.log.command(text);
+    match run(session, text) {
+        Ok(()) => true,
+        Err(e) => {
+            session.log.error(e.to_string());
+            false
+        }
+    }
+}
+
+fn run_one(session: &mut Session, text: &str) -> Result<(), CmdError> {
+    let toks = args::tokenize(text)?;
+    let Some((name, rest)) = toks.split_first() else {
+        return Ok(());
+    };
+    let def = commands::find(name).ok_or_else(|| CmdError::UnknownCommand(name.clone()))?;
+    let mut a = args::Args::new(rest.to_vec());
+    (def.handler)(session, &mut a).map_err(|e| match e {
+        CmdError::Usage(msg) => CmdError::Usage(format!("{msg}\nUsage: {}", def.usage)),
+        other => other,
+    })
+}

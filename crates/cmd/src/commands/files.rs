@@ -1,0 +1,263 @@
+//! open, close, save, cd
+
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+
+use flexview_io::{Format, read_many};
+
+use super::{id_list, plural, require_models, resolve};
+use crate::args::Args;
+use crate::{CmdError, ImageRequest, Session};
+
+/// Above this many files, `open` logs one summary line instead of one per model.
+const DETAIL_LIMIT: usize = 10;
+
+pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let names = a.rest();
+    if names.is_empty() {
+        return Err(CmdError::Usage("no file given".into()));
+    }
+    let mut paths = Vec::new();
+    for name in &names {
+        paths.extend(expand(s, name)?);
+    }
+
+    let (scripts, structures): (Vec<PathBuf>, Vec<PathBuf>) = paths
+        .into_iter()
+        .partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cxc")));
+    for p in &structures {
+        if Format::from_path(p).is_none() {
+            return Err(CmdError::Failed(format!(
+                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif .cxc)",
+                p.display()
+            )));
+        }
+    }
+
+    if !structures.is_empty() {
+        open_structures(s, &structures)?;
+    }
+    for p in scripts {
+        run_script(s, &p)?;
+    }
+    Ok(())
+}
+
+fn open_structures(s: &mut Session, paths: &[PathBuf]) -> Result<(), CmdError> {
+    let was_empty = s.scene.is_empty();
+    let results = read_many(paths);
+    let detail = paths.len() <= DETAIL_LIMIT;
+    let mut ids = Vec::new();
+    let mut atoms = 0;
+    let mut failures = 0;
+    for (path, result) in paths.iter().zip(results) {
+        match result {
+            Ok(parsed) => {
+                let st = &parsed.structure;
+                let line = format!(
+                    "{}, {}, {}",
+                    plural(
+                        st.chains
+                            .id
+                            .iter()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len(),
+                        "chain"
+                    ),
+                    plural(st.residues.len(), "residue"),
+                    plural(st.atoms.len(), "atom"),
+                );
+                atoms += st.atoms.len();
+                let name = st.name.clone();
+                let id = s.scene.add(parsed.structure);
+                ids.push(id);
+                if detail {
+                    s.log.info(format!("Opened {name} as {id}: {line}"));
+                }
+                for w in parsed.warnings {
+                    s.log.warn(format!("{name}: {w}"));
+                }
+            }
+            Err(e) => {
+                failures += 1;
+                s.log.error(format!("{}: {e}", path.display()));
+            }
+        }
+    }
+    if !detail && !ids.is_empty() {
+        s.log.info(format!(
+            "Opened {} as {} ({} total)",
+            plural(ids.len(), "model"),
+            id_list(&ids),
+            plural(atoms, "atom")
+        ));
+    }
+    if was_empty && !ids.is_empty() {
+        s.scene.view_all();
+    }
+    if ids.is_empty() && failures > 0 {
+        return Err(CmdError::Failed("no files could be opened".into()));
+    }
+    Ok(())
+}
+
+fn run_script(s: &mut Session, path: &Path) -> Result<(), CmdError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| CmdError::Failed(format!("{}: {e}", path.display())))?;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        s.log.command(line);
+        crate::run(s, line)?;
+    }
+    Ok(())
+}
+
+/// A path or glob pattern, relative to the session directory. Globs are
+/// sorted naturally (design_2 before design_10).
+fn expand(s: &Session, name: &str) -> Result<Vec<PathBuf>, CmdError> {
+    let full = s.resolve_path(name);
+    if !name.contains(['*', '?', '[']) {
+        if !full.exists() {
+            return Err(CmdError::Failed(format!(
+                "no such file: {}",
+                full.display()
+            )));
+        }
+        return Ok(vec![full]);
+    }
+    let pattern = full.to_string_lossy().replace('\\', "/");
+    let mut found: Vec<PathBuf> = glob::glob(&pattern)
+        .map_err(|e| CmdError::Usage(format!("bad pattern \"{name}\": {e}")))?
+        .filter_map(Result::ok)
+        .filter(|p| p.is_file())
+        .collect();
+    if found.is_empty() {
+        return Err(CmdError::Failed(format!("no files match {name}")));
+    }
+    found.sort_by(|a, b| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+    Ok(found)
+}
+
+pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    loop {
+        match (a.first(), b.first()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let la = a.iter().take_while(|c| c.is_ascii_digit()).count();
+                let lb = b.iter().take_while(|c| c.is_ascii_digit()).count();
+                let (da, db) = (&a[..la], &b[..lb]);
+                let ta = trim_zeros(da);
+                let tb = trim_zeros(db);
+                let ord = ta
+                    .len()
+                    .cmp(&tb.len())
+                    .then_with(|| ta.cmp(tb))
+                    .then(la.cmp(&lb));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                a = &a[la..];
+                b = &b[lb..];
+            }
+            (Some(x), Some(y)) => {
+                let ord = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                a = &a[1..];
+                b = &b[1..];
+            }
+        }
+    }
+}
+
+fn trim_zeros(d: &[u8]) -> &[u8] {
+    let z = d.iter().take_while(|&&c| c == b'0').count();
+    &d[z.min(d.len().saturating_sub(1))..]
+}
+
+pub fn close(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let spec = a.spec()?;
+    a.finish()?;
+    let ids = match spec {
+        None => s.scene.ids(),
+        Some(spec) => require_models(&resolve(s, Some(&spec)))?,
+    };
+    for id in &ids {
+        s.scene.remove(*id);
+    }
+    Ok(())
+}
+
+pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let file = a
+        .take()
+        .ok_or_else(|| CmdError::Usage("no file name given".into()))?;
+    let kw = a.keywords(&["width", "height", "supersample"])?;
+    let path = s.resolve_path(&file);
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    if ext.as_deref() != Some("png") {
+        return Err(CmdError::Failed(
+            "only .png images can be saved so far".into(),
+        ));
+    }
+    let req = ImageRequest {
+        width: kw.parse("width")?,
+        height: kw.parse("height")?,
+        supersample: kw.parse("supersample")?.unwrap_or(3),
+    };
+    if req.width == Some(0) || req.height == Some(0) || req.supersample == 0 {
+        return Err(CmdError::Usage(
+            "width, height and supersample must be positive".into(),
+        ));
+    }
+    let saver = s
+        .image_saver
+        .as_mut()
+        .ok_or_else(|| CmdError::Failed("cannot save images: no renderer".into()))?;
+    saver
+        .save_image(&s.scene, &path, &req)
+        .map_err(|e| CmdError::Failed(format!("cannot save {}: {e}", path.display())))
+}
+
+pub fn cd(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if let Some(dir) = a.take() {
+        a.finish()?;
+        let p = s.resolve_path(&dir);
+        if !p.is_dir() {
+            return Err(CmdError::Failed(format!(
+                "not a directory: {}",
+                p.display()
+            )));
+        }
+        // Not canonicalize(): on Windows it yields verbatim (\\?\C:\...) paths
+        // that glob cannot handle.
+        s.cwd = p;
+    }
+    s.log
+        .info(format!("Current working directory is: {}", s.cwd.display()));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_order() {
+        let mut v = vec!["d_10.pdb", "d_2.pdb", "d_1.pdb", "D_3.pdb", "d_02.pdb"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            v,
+            vec!["d_1.pdb", "d_2.pdb", "d_02.pdb", "D_3.pdb", "d_10.pdb"]
+        );
+    }
+}

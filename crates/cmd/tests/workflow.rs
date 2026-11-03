@@ -1,0 +1,269 @@
+//! The core design-review workflow, driven purely through commands:
+//! open many files → matchmaker → tile → color bfactor.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use flexview_cmd::{Effect, ImageRequest, ImageSaver, Session, run};
+use flexview_core::glam::{Affine3A, Quat, Vec3};
+use flexview_core::{ModelId, Palette};
+
+fn testdata() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
+}
+
+fn session() -> Session {
+    let mut s = Session::new();
+    s.cwd = testdata();
+    s
+}
+
+/// Copies of 1a0m.pdb named design_1, design_2, design_10 in a temp dir.
+fn design_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("flexview-test-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in [10, 2, 1] {
+        std::fs::copy(
+            testdata().join("1a0m.pdb"),
+            dir.join(format!("design_{n}.pdb")),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn open_glob_in_natural_order() {
+    let dir = design_dir("glob");
+    let mut s = session();
+    run(
+        &mut s,
+        &format!("cd \"{}\"; open design_*.pdb", dir.display()),
+    )
+    .unwrap();
+    let names: Vec<_> = s
+        .scene
+        .models()
+        .iter()
+        .map(|m| m.structure.name.clone())
+        .collect();
+    assert_eq!(names, ["design_1.pdb", "design_2.pdb", "design_10.pdb"]);
+    assert_eq!(s.scene.ids(), [ModelId(1), ModelId(2), ModelId(3)]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn matchmaker_undoes_a_displacement() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.cif").unwrap();
+    let moved = Affine3A::from_rotation_translation(
+        Quat::from_rotation_y(1.2) * Quat::from_rotation_x(-0.4),
+        Vec3::new(30.0, -5.0, 8.0),
+    );
+    s.scene.set_position(ModelId(2), moved);
+    run(&mut s, "matchmaker #2 to #1").unwrap();
+    let log = s.log.text();
+    assert!(log.contains("RMSD between"), "{log}");
+    assert!(log.contains("is 0.000 angstroms"), "{log}");
+    let m1 = s.scene.get(ModelId(1)).unwrap();
+    let m2 = s.scene.get(ModelId(2)).unwrap();
+    for a in [0, 50, 200] {
+        assert!(m1.scene_coord(a).distance(m2.scene_coord(a)) < 1e-2);
+    }
+}
+
+#[test]
+fn matchmaker_chain_restriction_and_errors() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.cif").unwrap();
+    run(&mut s, "mm #2/B to #1/A").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("chain A (#1) with 1a0m.cif, chain B (#2)"),
+        "{}",
+        s.log.text()
+    );
+    assert!(run(&mut s, "matchmaker #2 to #1-2").is_err()); // two references
+    assert!(run(&mut s, "matchmaker #2 #1").is_err()); // missing "to"
+}
+
+#[test]
+fn tile_places_models_on_a_grid() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.pdb 1a0m.pdb 1a0m.pdb; tile").unwrap();
+    assert!(s.scene.independent_rotation);
+    let c: Vec<Vec3> = s
+        .scene
+        .models()
+        .iter()
+        .map(|m| m.bounds().unwrap().center)
+        .collect();
+    let (right, up) = (s.scene.camera.right(), s.scene.camera.up());
+    // 2 columns: #2 right of #1, #3 below #1, #4 diagonal.
+    assert!((c[1] - c[0]).dot(right) > 1.0 && (c[1] - c[0]).dot(up).abs() < 1e-3);
+    assert!((c[2] - c[0]).dot(up) < -1.0 && (c[2] - c[0]).dot(right).abs() < 1e-3);
+    assert!((c[3] - c[1]).dot(up) < -1.0);
+    // Everything fits in view afterwards.
+    let b = s.scene.bounds(None).unwrap();
+    assert!((s.scene.camera.center - b.center).length() < 1e-3);
+}
+
+#[test]
+fn color_bfactor_with_palette() {
+    let mut s = session();
+    run(
+        &mut s,
+        "open 1a0m.pdb; color bfactor palette 0,red:100,blue",
+    )
+    .unwrap();
+    let m = s.scene.get(ModelId(1)).unwrap();
+    let st = &m.structure;
+    let stops = Palette::parse("0,red:100,blue").unwrap().stops((0.0, 1.0));
+    for a in [0, 10, 100] {
+        assert_eq!(
+            st.display.atom_color[a],
+            Palette::map(&stops, st.atoms.bfactor[a])
+        );
+    }
+    let avg = st.residue_bfactors();
+    assert_eq!(st.display.ribbon_color[3], Palette::map(&stops, avg[3]));
+    assert!(s.log.text().contains("atom bfactor range"));
+
+    run(&mut s, "color bfactor #1/A palette alphafold").unwrap();
+    assert!(run(&mut s, "color bfactor palette nosuch").is_err());
+}
+
+#[test]
+fn display_and_selection_commands() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb").unwrap();
+    run(
+        &mut s,
+        "show :5-7 atoms; style :5-7 sphere; hide #1 cartoons",
+    )
+    .unwrap();
+    let st = &s.scene.get(ModelId(1)).unwrap().structure;
+    assert!(st.display.ribbon_shown.iter().all(|&b| !b));
+    let r5 = (0..st.residues.len())
+        .find(|&r| st.residues.number[r] == 5)
+        .unwrap();
+    let a = st.residues.atoms(r5).start;
+    assert!(st.display.atom_shown[a]);
+
+    run(&mut s, "select /A & backbone").unwrap();
+    assert!(s.log.text().contains("selected"));
+    let n = s.scene.selection.atom_count();
+    assert!(n > 0);
+    run(&mut s, "select add /B@CA; ~select /A").unwrap();
+    assert!(s.scene.selection.atom_count() < n + 20);
+    run(&mut s, "color sel red; select clear").unwrap();
+    assert!(s.scene.selection.is_empty());
+}
+
+/// Records `save` requests instead of rendering.
+struct Recorder(Rc<RefCell<Vec<(PathBuf, ImageRequest)>>>);
+
+impl ImageSaver for Recorder {
+    fn save_image(
+        &mut self,
+        _scene: &flexview_core::Scene,
+        path: &Path,
+        req: &ImageRequest,
+    ) -> Result<(), String> {
+        self.0.borrow_mut().push((path.to_path_buf(), req.clone()));
+        Ok(())
+    }
+}
+
+#[test]
+fn graphics_settings() {
+    let mut s = session();
+    run(&mut s, "set bgColor white; graphics silhouettes false").unwrap();
+    assert_eq!(s.scene.graphics.background, [255, 255, 255, 255]);
+    assert!(!s.scene.graphics.silhouettes);
+    run(
+        &mut s,
+        "graphics silhouettes true width 2 color red depthJump 0.05",
+    )
+    .unwrap();
+    let g = s.scene.graphics;
+    assert!(g.silhouettes);
+    assert_eq!(g.silhouette_width, 2.0);
+    assert_eq!(g.silhouette_color, [255, 0, 0, 255]);
+    assert_eq!(g.silhouette_depth_jump, 0.05);
+    run(&mut s, "graphics silhouettes; lighting depthCue false").unwrap();
+    assert!(s.log.text().contains("Silhouettes: true"));
+    assert!(!s.scene.graphics.lighting.depth_cue);
+    assert!(run(&mut s, "set bgColor notacolor").is_err());
+    assert!(run(&mut s, "set").is_err());
+    assert!(run(&mut s, "graphics silhouettes width -1").is_err());
+
+    // Lighting presets keep the depth-cue setting; keywords adjust them.
+    run(&mut s, "lighting simple").unwrap();
+    let l = s.scene.graphics.lighting;
+    assert!(!l.ambient_occlusion && !l.depth_cue);
+    assert_eq!(l.key_intensity, 1.0);
+    run(&mut s, "lighting soft intensity 0.2 multiShadow 64").unwrap();
+    let l = s.scene.graphics.lighting;
+    assert!(l.ambient_occlusion);
+    assert_eq!((l.key_intensity, l.ambient_intensity), (0.2, 1.5));
+    run(&mut s, "lighting multiShadow 0; lighting").unwrap();
+    assert!(!s.scene.graphics.lighting.ambient_occlusion);
+    assert!(s.log.text().contains("ambient occlusion false"));
+    assert!(run(&mut s, "lighting fillIntensity -1").is_err());
+    assert!(run(&mut s, "lighting bogus").is_err());
+
+    run(&mut s, "material shiny").unwrap();
+    assert_eq!(s.scene.graphics.material.specular, 1.0);
+    run(&mut s, "material dull exponent 10; material").unwrap();
+    let m = s.scene.graphics.material;
+    assert_eq!((m.specular, m.exponent), (0.0, 10.0));
+    assert!(s.log.text().contains("Specular reflectivity 0"));
+    assert!(run(&mut s, "material exponent 0").is_err());
+}
+
+#[test]
+fn errors_and_effects() {
+    let mut s = session();
+    assert!(run(&mut s, "frobnicate").is_err());
+    assert!(run(&mut s, "open nosuchfile.pdb").is_err());
+    assert!(run(&mut s, "open 1a0m.pdb; color #1 notacolor").is_err());
+    // No renderer installed: save fails cleanly.
+    assert!(run(&mut s, "save out.png").is_err());
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    s.image_saver = Some(Box::new(Recorder(saved.clone())));
+    run(&mut s, "save out.png supersample 2 width 640; exit").unwrap();
+    let (path, req) = saved.borrow()[0].clone();
+    assert!(path.ends_with("out.png"));
+    assert_eq!(
+        req,
+        ImageRequest {
+            width: Some(640),
+            height: None,
+            supersample: 2
+        }
+    );
+    assert!(run(&mut s, "save out.jpg").is_err());
+    assert!(run(&mut s, "save out.png width 0").is_err());
+    assert_eq!(s.effects[0], Effect::Quit);
+    run(&mut s, "close; help; help tile").unwrap();
+    assert!(s.scene.is_empty());
+}
+
+#[test]
+fn cxc_scripts_run_commands() {
+    let dir = design_dir("cxc");
+    std::fs::write(
+        dir.join("review.cxc"),
+        "# comment\nopen design_*.pdb\nmm #2-3 to #1\ntile\n",
+    )
+    .unwrap();
+    let mut s = session();
+    s.cwd = dir.clone();
+    run(&mut s, "open review.cxc").unwrap();
+    assert_eq!(s.scene.models().len(), 3);
+    assert!(s.log.text().contains("Superposed 2 models") || s.log.text().contains("RMSD"));
+    std::fs::remove_dir_all(dir).ok();
+}

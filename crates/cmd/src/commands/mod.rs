@@ -1,0 +1,266 @@
+//! Command table and shared helpers. One module per command family.
+
+mod color;
+mod display;
+mod files;
+mod graphics;
+mod matchmaker;
+mod misc;
+mod select;
+mod view;
+
+use flexview_core::atomspec::{Keyword, Spec};
+use flexview_core::{ModelId, Selection};
+
+use crate::args::Args;
+use crate::{CmdError, Session};
+
+pub type Handler = fn(&mut Session, &mut Args) -> Result<(), CmdError>;
+
+pub struct CommandDef {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub usage: &'static str,
+    pub synopsis: &'static str,
+    pub handler: Handler,
+}
+
+const fn def(
+    name: &'static str,
+    aliases: &'static [&'static str],
+    usage: &'static str,
+    synopsis: &'static str,
+    handler: Handler,
+) -> CommandDef {
+    CommandDef {
+        name,
+        aliases,
+        usage,
+        synopsis,
+        handler,
+    }
+}
+
+/// All commands. Keep docs/COMMANDS.md in sync when adding one.
+pub static COMMANDS: &[CommandDef] = &[
+    def(
+        "open",
+        &[],
+        "open path|glob ...",
+        "open structure files (.pdb .cif) or command scripts (.cxc)",
+        files::open,
+    ),
+    def(
+        "close",
+        &[],
+        "close [spec]",
+        "close models (all if no spec)",
+        files::close,
+    ),
+    def(
+        "save",
+        &[],
+        "save file.png [width w] [height h] [supersample n]",
+        "save an image",
+        files::save,
+    ),
+    def(
+        "cd",
+        &[],
+        "cd [directory]",
+        "change or show the working directory",
+        files::cd,
+    ),
+    def(
+        "matchmaker",
+        &["mm"],
+        "matchmaker spec to spec [cutoffDistance d|none] [gapOpen n] [gapExtend n]",
+        "superpose models by sequence alignment",
+        matchmaker::matchmaker,
+    ),
+    def(
+        "tile",
+        &[],
+        "tile [spec] [columns n] [spacingFactor f] [independentRotation true|false]",
+        "arrange models in a grid",
+        view::tile,
+    ),
+    def(
+        "view",
+        &[],
+        "view [spec]",
+        "fit the view to the spec or all shown models",
+        view::view,
+    ),
+    def(
+        "color",
+        &["colour"],
+        "color [spec] color [atoms|cartoons] | color bfactor|bychain|byelement|byhetero [spec] ...",
+        "color atoms and cartoons",
+        color::color,
+    ),
+    def(
+        "rainbow",
+        &[],
+        "rainbow [spec] [palette p]",
+        "color each chain N- to C-terminus",
+        color::rainbow,
+    ),
+    def(
+        "show",
+        &["display"],
+        "show [spec] [atoms|cartoons|models]",
+        "show atoms, cartoons or models",
+        display::show,
+    ),
+    def(
+        "hide",
+        &["~show", "~display"],
+        "hide [spec] [atoms|cartoons|models]",
+        "hide atoms, cartoons or models",
+        display::hide,
+    ),
+    def(
+        "cartoon",
+        &[],
+        "cartoon [hide] [spec]",
+        "show (or hide) cartoons",
+        display::cartoon,
+    ),
+    def(
+        "~cartoon",
+        &[],
+        "~cartoon [spec]",
+        "hide cartoons",
+        display::uncartoon,
+    ),
+    def(
+        "style",
+        &[],
+        "style [spec] stick|ball|sphere",
+        "set atom style",
+        display::style,
+    ),
+    def(
+        "select",
+        &["sel"],
+        "select [spec] | select clear | select add|subtract spec",
+        "set the selection",
+        select::select,
+    ),
+    def(
+        "~select",
+        &["unselect"],
+        "~select [spec]",
+        "deselect (all if no spec)",
+        select::unselect,
+    ),
+    def(
+        "set",
+        &[],
+        "set bgColor color",
+        "set the background color",
+        graphics::set,
+    ),
+    def(
+        "graphics",
+        &[],
+        "graphics silhouettes [true|false] [width w] [color c] [depthJump f]",
+        "outline edges where depth jumps",
+        graphics::graphics,
+    ),
+    def(
+        "lighting",
+        &[],
+        "lighting [default|simple|soft|flat] [intensity x] [fillIntensity x] [ambientIntensity x] [multiShadow n] [depthCue true|false]",
+        "lighting presets and intensities",
+        graphics::lighting,
+    ),
+    def(
+        "material",
+        &[],
+        "material [default|dull|shiny] [specular x] [exponent x]",
+        "surface reflectivity (highlights)",
+        graphics::material,
+    ),
+    def("log", &[], "log clear", "manage the log", misc::log),
+    def(
+        "help",
+        &["usage"],
+        "help [command]",
+        "list commands or show usage",
+        misc::help,
+    ),
+    def("exit", &["quit"], "exit", "quit flexview", misc::exit),
+];
+
+pub fn find(name: &str) -> Option<&'static CommandDef> {
+    COMMANDS.iter().find(|c| {
+        c.name.eq_ignore_ascii_case(name) || c.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Resolve an optional spec; no spec means every atom of every model.
+pub(crate) fn resolve(session: &Session, spec: Option<&Spec>) -> Selection {
+    match spec {
+        Some(s) => s.resolve(&session.scene),
+        None => Spec::Keyword(Keyword::All).resolve(&session.scene),
+    }
+}
+
+pub(crate) fn require_models(sel: &Selection) -> Result<Vec<ModelId>, CmdError> {
+    let ids = sel.models();
+    if ids.is_empty() {
+        return Err(CmdError::Failed(
+            "no atoms specified (or no models open)".into(),
+        ));
+    }
+    Ok(ids)
+}
+
+/// "#1-3,5" style compact list for log messages.
+pub(crate) fn id_list(ids: &[ModelId]) -> String {
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < ids.len() {
+        let mut j = i;
+        while j + 1 < ids.len() && ids[j + 1].0 == ids[j].0 + 1 {
+            j += 1;
+        }
+        parts.push(if i == j {
+            ids[i].0.to_string()
+        } else {
+            format!("{}-{}", ids[i].0, ids[j].0)
+        });
+        i = j + 1;
+    }
+    format!("#{}", parts.join(","))
+}
+
+pub(crate) fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_lists() {
+        let ids: Vec<ModelId> = [1, 2, 3, 5, 7, 8].into_iter().map(ModelId).collect();
+        assert_eq!(id_list(&ids), "#1-3,5,7-8");
+    }
+
+    #[test]
+    fn names_are_unique() {
+        let mut all: Vec<String> = COMMANDS
+            .iter()
+            .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()))
+            .map(str::to_lowercase)
+            .collect();
+        let n = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), n);
+    }
+}
