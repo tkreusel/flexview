@@ -117,7 +117,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "tile",
         &[],
-        "tile [spec] [columns n] [spacingFactor f] [independentRotation true|false]",
+        "tile [spec] [columns n] [spacingFactor f] [independentRotation true|false] | tile off [spec]",
         "arrange models in a grid",
         view::tile,
     ),
@@ -218,6 +218,13 @@ pub static COMMANDS: &[CommandDef] = &[
         "transparency [spec] percent [target s]",
         "make molecular and map surfaces transparent",
         surface::transparency,
+    ),
+    def(
+        "~tile",
+        &[],
+        "~tile [spec]",
+        "put tiled models back where they were (tile off)",
+        view::untile,
     ),
     def(
         "~cartoon",

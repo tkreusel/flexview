@@ -258,6 +258,7 @@ impl FlexviewApp {
             separator(ui);
 
             let empty = self.session.scene.is_empty();
+            let tiled = self.session.scene.tiling.is_some();
             let mut cmd = None;
             ui.add_enabled_ui(!empty, |ui| {
                 for (label, tip, c) in [
@@ -267,7 +268,15 @@ impl FlexviewApp {
                         "Superpose every model on #1 (matchmaker all to #1)",
                         "matchmaker all to #1",
                     ),
-                    ("Tile", "Arrange models in a grid (tile)", "tile"),
+                    if tiled {
+                        (
+                            "Untile",
+                            "Put the models back where they were before tiling (tile off)",
+                            "tile off",
+                        )
+                    } else {
+                        ("Tile", "Arrange models in a grid (tile)", "tile")
+                    },
                     (
                         "Prev",
                         "Previous model only (mseries previous, PageUp)",

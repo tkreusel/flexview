@@ -259,6 +259,9 @@ fn parse_axis(t: &str) -> Option<Vec3> {
 /// `spacingFactor`. Turns on independent rotation (mouse rotation turns each
 /// model about its own center) unless `independentRotation false`.
 pub fn tile(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if a.eat("off") {
+        return untile(s, a);
+    }
     let spec = a.spec()?;
     let kw = a.keywords(&["columns", "spacingFactor", "independentRotation"])?;
     let ids: Vec<ModelId> = match spec {
@@ -275,28 +278,49 @@ pub fn tile(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         return Err(CmdError::Failed("no models to tile".into()));
     }
     let spacing_factor: f32 = kw.parse("spacingFactor")?.unwrap_or(1.3);
-    let columns: usize = match kw.parse::<usize>("columns")? {
-        Some(0) => return Err(CmdError::Usage("columns must be at least 1".into())),
-        Some(c) => c,
-        None => (ids.len() as f32).sqrt().ceil() as usize,
-    };
+    if kw.parse::<usize>("columns")? == Some(0) {
+        return Err(CmdError::Usage("columns must be at least 1".into()));
+    }
 
-    let bounds: Vec<Sphere> = ids
+    // A map tiles with the structure it surrounds, as one unit.
+    let groups = tile_groups(s, &ids);
+    let columns = match kw.parse::<usize>("columns")? {
+        Some(c) => c,
+        None => (groups.len() as f32).sqrt().ceil() as usize,
+    };
+    let bounds: Vec<Sphere> = groups
         .iter()
-        .map(|&id| s.scene.get(id).and_then(|m| m.bounds()))
+        .map(|g| s.scene.get(g[0]).and_then(|m| m.bounds()))
         .collect::<Option<_>>()
         .ok_or_else(|| CmdError::Failed("cannot tile empty models".into()))?;
-    let spacing = bounds.iter().map(|b| b.radius).fold(0.0f32, f32::max) * spacing_factor;
+    let spacing = groups
+        .iter()
+        .filter_map(|g| s.scene.bounds(Some(g)))
+        .map(|b| b.radius)
+        .fold(0.0f32, f32::max)
+        * spacing_factor;
     let anchor = bounds[0].center;
     let (right, up) = (s.scene.camera.right(), s.scene.camera.up());
 
-    for (i, (&id, b)) in ids.iter().zip(&bounds).enumerate().skip(1) {
+    // Remember where everything was (kept across repeated tiles).
+    let mut tiling = s.scene.tiling.take().unwrap_or_default();
+    for &id in &ids {
+        if !tiling.saved.iter().any(|(m, _)| *m == id) {
+            let pos = s.scene.get(id).map(|m| m.position).unwrap_or_default();
+            tiling.saved.push((id, pos));
+        }
+    }
+    for (i, (group, b)) in groups.iter().zip(&bounds).enumerate().skip(1) {
         let (row, col) = (i / columns, i % columns);
         let target = anchor + right * (col as f32 * spacing) - up * (row as f32 * spacing);
-        let pos = s.scene.get(id).map(|m| m.position).unwrap_or_default();
-        s.scene
-            .set_position(id, Affine3A::from_translation(target - b.center) * pos);
+        let shift = Affine3A::from_translation(target - b.center);
+        for &id in group {
+            let pos = s.scene.get(id).map(|m| m.position).unwrap_or_default();
+            s.scene.set_position(id, shift * pos);
+        }
     }
+    tiling.groups = groups.iter().filter(|g| g.len() > 1).cloned().collect();
+    s.scene.tiling = Some(tiling);
     s.scene.independent_rotation = kw
         .str("independentRotation")
         .map(crate::args::parse_bool)
@@ -305,10 +329,92 @@ pub fn tile(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     s.log.info(format!(
         "Tiled {} in {} columns",
         plural(ids.len(), "model"),
-        columns.min(ids.len())
+        columns.min(groups.len())
     ));
     let sphere = s.scene.bounds(Some(&ids));
     if let Some(sp) = sphere {
+        s.scene.camera.fit(Sphere {
+            radius: sp.radius * VIEW_PAD,
+            ..sp
+        });
+    }
+    Ok(())
+}
+
+/// Tile units: each structure, with the maps whose box contains its center
+/// (nearest such structure); other maps tile on their own.
+fn tile_groups(s: &Session, ids: &[ModelId]) -> Vec<Vec<ModelId>> {
+    let structures: Vec<ModelId> = ids
+        .iter()
+        .copied()
+        .filter(|id| s.scene.get(*id).is_some_and(|m| m.volume.is_none()))
+        .collect();
+    let mut groups: Vec<Vec<ModelId>> = structures.iter().map(|&id| vec![id]).collect();
+    for &id in ids {
+        let Some(map) = s.scene.get(id) else { continue };
+        let Some(v) = &map.volume else { continue };
+        let g = &v.grid;
+        let inv = map.position.inverse();
+        let far = g.point(Vec3::new(
+            (g.size[0] - 1) as f32,
+            (g.size[1] - 1) as f32,
+            (g.size[2] - 1) as f32,
+        ));
+        let inside = |p: Vec3| {
+            let q = inv.transform_point3(p);
+            q.cmpge(g.origin.min(far)).all() && q.cmple(g.origin.max(far)).all()
+        };
+        let map_center = map.bounds().map_or(Vec3::ZERO, |b| b.center);
+        let host = structures
+            .iter()
+            .enumerate()
+            .filter_map(|(k, sid)| Some((k, s.scene.get(*sid)?.bounds()?.center)))
+            .filter(|(_, c)| inside(*c))
+            .min_by(|a, b| {
+                a.1.distance(map_center)
+                    .total_cmp(&b.1.distance(map_center))
+            })
+            .map(|(k, _)| k);
+        match host {
+            Some(k) => groups[k].push(id),
+            None => groups.push(vec![id]),
+        }
+    }
+    groups.sort_by_key(|g| g[0]);
+    groups
+}
+
+/// `tile off [spec]`, `~tile` (ChimeraX): put tiled models back. **Δ**
+/// flexview restores the exact positions from before `tile` (so
+/// superpositions survive); ChimeraX moves all models onto the first.
+pub fn untile(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let spec = a.spec()?;
+    a.finish()?;
+    let only: Option<Vec<ModelId>> = match spec {
+        Some(spec) => Some(require_models(&resolve(s, Some(&spec)))?),
+        None => None,
+    };
+    let Some(mut tiling) = s.scene.tiling.take() else {
+        s.scene.independent_rotation = false;
+        s.log.info("Models are not tiled");
+        return Ok(());
+    };
+    let mut restored = 0;
+    tiling.saved.retain(|(id, pos)| {
+        let wanted = only.as_ref().is_none_or(|o| o.contains(id));
+        if wanted && s.scene.get(*id).is_some() {
+            s.scene.set_position(*id, *pos);
+            restored += 1;
+        }
+        !wanted
+    });
+    if tiling.saved.is_empty() {
+        s.scene.independent_rotation = false;
+    } else {
+        s.scene.tiling = Some(tiling);
+    }
+    s.log.info(format!("Untiled {}", plural(restored, "model")));
+    if let Some(sp) = s.scene.bounds(None) {
         s.scene.camera.fit(Sphere {
             radius: sp.radius * VIEW_PAD,
             ..sp

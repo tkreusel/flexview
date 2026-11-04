@@ -1001,6 +1001,35 @@ fn molecular_surfaces() {
 }
 
 #[test]
+fn tile_keeps_maps_with_structures_and_untiles() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 3fx2.pdb; molmap #1 5; mm #2 to #1").unwrap();
+    let pos = |s: &Session, id: u32| s.scene.get(ModelId::new(id)).unwrap().position;
+    let before: Vec<Affine3A> = (1..=3).map(|i| pos(&s, i)).collect();
+    run(&mut s, "tile").unwrap();
+    // The map (#3, made from #1) is one tile with #1: neither moved; #2 did.
+    assert!(
+        s.log.text().contains("Tiled 3 models in 2 columns"),
+        "{}",
+        s.log.text()
+    );
+    assert_eq!(pos(&s, 1), before[0]);
+    assert_eq!(pos(&s, 3), before[2]);
+    assert_ne!(pos(&s, 2), before[1]);
+    // Independent rotation turns the map with its structure.
+    s.scene.rotate_independently(Quat::from_rotation_y(0.7));
+    assert!(pos(&s, 1).abs_diff_eq(pos(&s, 3) * before[2].inverse() * before[0], 1e-4));
+    // Untile restores exact positions, superposition included.
+    run(&mut s, "~tile").unwrap();
+    for i in 1..=3 {
+        assert!(pos(&s, i as u32).abs_diff_eq(before[i - 1], 1e-6), "#{i}");
+    }
+    assert!(s.scene.tiling.is_none() && !s.scene.independent_rotation);
+    run(&mut s, "tile off").unwrap();
+    assert!(s.log.text().contains("Models are not tiled"));
+}
+
+#[test]
 fn for_loops() {
     let dir = design_dir("for");
     let mut s = session();

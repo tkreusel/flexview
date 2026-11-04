@@ -112,7 +112,13 @@ attributes (`##name`), more than one attribute test per word.
 - `tile [spec] [columns n] [spacingFactor 1.3] [independentRotation true]`:
   the first model stays fixed and the others go on a grid in the screen
   plane, as in ChimeraX. Dragging then rotates each model about its own
-  center.
+  center. **Δ** A map tiles together with the structure whose center lies
+  inside it (one tile, rotating about the structure's center), so density
+  stays on its model; ChimeraX tiles the map separately.
+- `tile off [spec]`, `~tile [spec]` (ChimeraX): put tiled models back; also
+  the toolbar's **Untile** button (the Tile button while tiled). **Δ**
+  flexview restores the exact positions from before `tile`, so
+  superpositions survive; ChimeraX moves every model onto the first one.
 - `view [spec]`: fit the view to the spec (or all shown models).
 - `turn [x|y|z|ax,ay,az] [angle] [frames] [models spec] [center x,y,z|spec]`:
   rotate by `angle` degrees per frame about a screen axis (x right, y up,

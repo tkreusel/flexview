@@ -14,7 +14,7 @@ use std::rc::Rc;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2,
 };
-use flexview_core::glam::{Affine3A, Vec3};
+use flexview_core::glam::Vec3;
 use flexview_core::structure::NONE;
 use flexview_core::{ModelId, Scene, Structure};
 use flexview_gfx::{Hit, HitKind, Renderer, wgpu};
@@ -250,21 +250,7 @@ fn handle_navigation(ui: &egui::Ui, response: &egui::Response, rect: Rect, scene
 /// Rotate each shown model about its own center (after `tile`).
 fn rotate_models_independently(scene: &mut Scene, axis_view: Vec3, angle: f32) {
     let q = scene.camera.world_rotation(axis_view, angle);
-    let updates: Vec<_> = scene
-        .models()
-        .iter()
-        .filter(|m| m.shown)
-        .filter_map(|m| {
-            let c = m.bounds()?.center;
-            let about = Affine3A::from_translation(c)
-                * Affine3A::from_quat(q)
-                * Affine3A::from_translation(-c);
-            Some((m.id, about * m.position))
-        })
-        .collect();
-    for (id, pos) in updates {
-        scene.set_position(id, pos);
-    }
+    scene.rotate_independently(q);
 }
 
 /// Changes when anything that could change what is under the pointer

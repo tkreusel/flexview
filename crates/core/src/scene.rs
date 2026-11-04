@@ -262,6 +262,15 @@ impl Material {
     }
 }
 
+/// What `tile` changed, so `tile off` can undo it.
+#[derive(Clone, Debug, Default)]
+pub struct Tiling {
+    /// Positions before tiling.
+    pub saved: Vec<(ModelId, Affine3A)>,
+    /// Models tiled together; the first is the anchor (rotation center).
+    pub groups: Vec<Vec<ModelId>>,
+}
+
 #[derive(Default)]
 pub struct Scene {
     /// Kept sorted by id.
@@ -271,6 +280,9 @@ pub struct Scene {
     /// When true, mouse rotation turns each model about its own center
     /// (set by `tile`, as in ChimeraX).
     pub independent_rotation: bool,
+    /// Set by `tile`: positions to restore (`tile off`) and the models
+    /// that move and rotate as one (a map with its structure).
+    pub tiling: Option<Tiling>,
     pub graphics: Graphics,
     /// Running `turn`/`move`/`roll` motions, advanced once per frame.
     pub motions: Vec<crate::motion::Motion>,
@@ -420,6 +432,37 @@ impl Scene {
         m.revision = self.revision;
         m.local_bounds = OnceLock::new();
         Some(m)
+    }
+
+    /// Rotate each shown model by `q` (world frame) about its own center,
+    /// or each tile group about its anchor's center (independent rotation
+    /// after `tile`).
+    pub fn rotate_independently(&mut self, q: glam::Quat) {
+        let group_of = |id: ModelId| -> Option<&Vec<ModelId>> {
+            self.tiling
+                .as_ref()
+                .and_then(|t| t.groups.iter().find(|g| g.contains(&id)))
+        };
+        let updates: Vec<(ModelId, Affine3A)> = self
+            .models
+            .iter()
+            .filter(|m| m.shown)
+            .filter_map(|m| {
+                let anchor = group_of(m.id).map_or(m.id, |g| g[0]);
+                let c = self
+                    .get(anchor)
+                    .and_then(Model::bounds)
+                    .or_else(|| m.bounds())?
+                    .center;
+                let about = Affine3A::from_translation(c)
+                    * Affine3A::from_quat(q)
+                    * Affine3A::from_translation(-c);
+                Some((m.id, about * m.position))
+            })
+            .collect();
+        for (id, pos) in updates {
+            self.set_position(id, pos);
+        }
     }
 
     /// Show or hide a model (no buffer rebuild needed).
