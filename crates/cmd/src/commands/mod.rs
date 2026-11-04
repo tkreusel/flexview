@@ -167,7 +167,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "color",
         &["colour"],
-        "color [spec] color [atoms|cartoons] | color bfactor|bychain|byelement|byhetero [spec] ...",
+        "color [spec] color [atoms|cartoons] | color bfactor|bychain|byelement|byhetero|byhydrophobicity [spec] ...",
         "color atoms and cartoons",
         color::color,
     ),
@@ -205,6 +205,13 @@ pub static COMMANDS: &[CommandDef] = &[
         "surface [spec] [probeRadius 1.4] [gridSpacing 0.5] [resolution r] [transparency 0-1] | surface hide|close [spec]",
         "molecular surfaces (solvent excluded, or Gaussian with resolution)",
         surface::surface,
+    ),
+    def(
+        "coulombic",
+        &[],
+        "coulombic [spec] [offset 1.4] [distDep true] [dielectric 4] [palette red-white-blue] [range -10,10]",
+        "color molecular surfaces by electrostatic potential",
+        surface::coulombic,
     ),
     def(
         "~surface",

@@ -3,13 +3,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use flexview_core::ModelId;
 use flexview_core::glam::Vec3;
 use flexview_core::isosurface::SurfaceMesh;
 use flexview_core::molsurf::{
     MolSurface, SurfaceParams, surface as chain_surface, vertex_residues,
 };
 use flexview_core::residue::ResidueKind;
+use flexview_core::{ModelId, Rgba};
 use rayon::prelude::*;
 
 use super::{require_models, resolve};
@@ -176,6 +176,8 @@ pub(crate) fn compute(
             shown: true,
             params: p,
             chains,
+            vertex_colors: None,
+            residue_colors: None,
         });
         done.push(id);
     }
@@ -238,5 +240,123 @@ pub fn transparency(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             v.display.color[3] = ((1.0 - t) * 255.0).round() as u8;
         }
     }
+    Ok(())
+}
+
+/// `coulombic [spec] [offset 1.4] [distDep true] [dielectric 4]
+/// [palette red-white-blue] [range -10,10]` (ChimeraX): color molecular
+/// surfaces by the Coulombic potential just outside them (surfaces are
+/// made first where missing).
+pub fn coulombic(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    use flexview_core::coulombic::{charges, potential};
+    let spec = a.spec()?;
+    let kw = a.keywords(&["offset", "distDep", "dielectric", "palette", "range"])?;
+    let offset: f32 = kw.parse("offset")?.unwrap_or(1.4);
+    let dist_dep = kw
+        .str("distDep")
+        .map(crate::args::parse_bool)
+        .transpose()?
+        .unwrap_or(true);
+    let dielectric: f32 = kw.parse("dielectric")?.unwrap_or(4.0);
+    let palette_name = kw.str("palette").unwrap_or("red-white-blue");
+    let palette = flexview_core::Palette::builtin(palette_name)
+        .ok_or_else(|| CmdError::Usage(format!("unknown palette \"{palette_name}\"")))?;
+    let range = match kw.str("range") {
+        None => (-10.0, 10.0),
+        Some(r) => {
+            let v: Vec<f32> = r.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            match v.as_slice() {
+                [lo, hi] if lo < hi => (*lo, *hi),
+                _ => return Err(CmdError::Usage("range is low,high".into())),
+            }
+        }
+    };
+    let stops = palette.stops(range);
+    let sel = resolve(s, spec.as_ref());
+    let ids: Vec<ModelId> = sel
+        .models()
+        .into_iter()
+        .filter(|id| {
+            s.scene
+                .get(*id)
+                .is_some_and(|m| !m.structure.atoms.is_empty())
+        })
+        .collect();
+    if ids.is_empty() {
+        return Err(CmdError::Failed("no atoms specified".into()));
+    }
+    // Surfaces where missing (default SES of the specified chains).
+    let missing: Vec<ModelId> = ids
+        .iter()
+        .copied()
+        .filter(|id| s.scene.get(*id).is_some_and(|m| m.surface.is_none()))
+        .collect();
+    if !missing.is_empty() {
+        let text = missing
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        crate::run(s, &format!("surface {text}"))?;
+    }
+    let mut lines = Vec::new();
+    for id in ids {
+        let Some(m) = s.scene.get(id) else { continue };
+        let Some(surf) = &m.surface else { continue };
+        let st = &m.structure;
+        let q: Vec<(Vec3, f32)> = charges(st)
+            .into_iter()
+            .map(|(a, q)| (st.atoms.coord[a as usize], q))
+            .collect();
+        let mesh = &surf.mesh;
+        let points: Vec<Vec3> = mesh
+            .positions
+            .iter()
+            .zip(&mesh.normals)
+            .map(|(p, n)| Vec3::from(*p) + Vec3::from(*n) * offset)
+            .collect();
+        let values = potential(&points, &q, dist_dep, dielectric);
+        let colors: Vec<Rgba> = values
+            .iter()
+            .map(|&v| flexview_core::Palette::map(&stops, v))
+            .collect();
+        // Mean color per residue, for SVG export.
+        let mut sums: std::collections::HashMap<u32, ([u32; 3], u32)> = Default::default();
+        for (c, &r) in colors.iter().zip(surf.vertex_residue.iter()) {
+            let e = sums.entry(r).or_default();
+            for (sum, &v) in e.0.iter_mut().zip(c) {
+                *sum += v as u32;
+            }
+            e.1 += 1;
+        }
+        let means = sums
+            .into_iter()
+            .map(|(r, (sum, n))| {
+                (
+                    r,
+                    [
+                        (sum[0] / n) as u8,
+                        (sum[1] / n) as u8,
+                        (sum[2] / n) as u8,
+                        255,
+                    ],
+                )
+            })
+            .collect();
+        let (lo, hi) = values
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| {
+                (a.min(v), b.max(v))
+            });
+        let mean = values.iter().sum::<f32>() / values.len().max(1) as f32;
+        lines.push(format!(
+            "Coulombic values for {id} surface: minimum {lo:.2}, mean {mean:.2}, maximum {hi:.2}"
+        ));
+        let m = s.scene.get_mut(id).expect("model");
+        let surf = m.surface.as_mut().expect("surface");
+        surf.vertex_colors = Some(std::sync::Arc::new(colors));
+        surf.residue_colors = Some(std::sync::Arc::new(means));
+    }
+    s.log.info(lines.join("\n"));
     Ok(())
 }

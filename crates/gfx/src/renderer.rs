@@ -70,6 +70,8 @@ struct GpuModel {
 struct GpuSurface {
     key: u64,
     vertices: wgpu::Buffer,
+    /// Per-vertex colors (RGBA8; alpha 0 = use the residue color).
+    colors: wgpu::Buffer,
     triangles: Option<(wgpu::Buffer, u32)>,
     lines: Option<(wgpu::Buffer, u32)>,
 }
@@ -868,6 +870,7 @@ impl Renderer {
                         if let Some((ib, n)) = &s.triangles {
                             pass.set_bind_group(1, &gm.bind_group, &[]);
                             pass.set_vertex_buffer(0, s.vertices.slice(..));
+                            pass.set_vertex_buffer(1, s.colors.slice(..));
                             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                             pass.draw_indexed(0..*n, 0, 0..1);
                         }
@@ -1146,8 +1149,18 @@ impl Renderer {
         self.surface_jobs.retain(|id, _| scene.get(*id).is_some());
         for m in scene.models().iter().filter(|m| m.shown) {
             if let Some(ms) = &m.surface {
-                // Computed by the `surface` command: just upload new meshes.
-                let key = (Arc::as_ptr(&ms.mesh) as usize as u64) | 1;
+                // Computed by the `surface` command: just upload new meshes
+                // (or new per-vertex colors).
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (Arc::as_ptr(&ms.mesh) as usize).hash(&mut h);
+                    ms.vertex_colors
+                        .as_ref()
+                        .map(|c| Arc::as_ptr(c) as usize)
+                        .hash(&mut h);
+                    h.finish() | 1
+                };
                 let have = self
                     .models
                     .get(&m.id)
@@ -1155,7 +1168,14 @@ impl Renderer {
                     .map(|s| s.key);
                 if ms.shown && have != Some(key) {
                     let (mesh, residues) = (ms.mesh.clone(), ms.vertex_residue.clone());
-                    self.upload_surface(m.id, key, &mesh, Some(&residues));
+                    let colors = ms.vertex_colors.clone();
+                    self.upload_surface(
+                        m.id,
+                        key,
+                        &mesh,
+                        Some(&residues),
+                        colors.as_deref().map(|v| &v[..]),
+                    );
                 }
                 continue;
             }
@@ -1178,7 +1198,7 @@ impl Renderer {
                     Ok(mesh) => {
                         let done = job.key;
                         self.surface_jobs.remove(&m.id);
-                        self.upload_surface(m.id, done, &mesh, None);
+                        self.upload_surface(m.id, done, &mesh, None, None);
                         if done == key {
                             continue;
                         }
@@ -1196,7 +1216,7 @@ impl Renderer {
             let refine = v.display.style == flexview_core::volume::VolumeStyle::Surface;
             if self.blocking_surfaces {
                 let mesh = contour(&grid, level, step, refine);
-                self.upload_surface(m.id, key, &mesh, None);
+                self.upload_surface(m.id, key, &mesh, None, None);
             } else {
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
@@ -1214,6 +1234,7 @@ impl Renderer {
         key: u64,
         mesh: &flexview_core::isosurface::SurfaceMesh,
         residues: Option<&[u32]>,
+        vertex_colors: Option<&[Rgba]>,
     ) {
         let Some(gm) = self.models.get_mut(&id) else {
             return;
@@ -1245,8 +1266,19 @@ impl Renderer {
                 )
             })
         };
+        let n = mesh.positions.len().max(1);
+        let colors: Vec<Rgba> = match vertex_colors {
+            Some(c) if c.len() == mesh.positions.len() => c.to_vec(),
+            _ => vec![[0; 4]; n],
+        };
+        let colors = buffer(
+            "surface colors",
+            bytemuck::cast_slice(&colors),
+            wgpu::BufferUsages::VERTEX,
+        );
         gm.surface = Some(GpuSurface {
             key,
+            colors,
             vertices: buffer(
                 "surface vertices",
                 bytemuck::cast_slice(if vertices.is_empty() {
@@ -2042,6 +2074,7 @@ fn draw_models(
         if let Some((ib, n)) = &s.triangles {
             pass.set_bind_group(1, &gm.bind_group, &[]);
             pass.set_vertex_buffer(0, s.vertices.slice(..));
+            pass.set_vertex_buffer(1, s.colors.slice(..));
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*n, 0, 0..1);
             if let Some(st) = stats.as_deref_mut() {
@@ -2092,6 +2125,7 @@ fn draw_models(
             if let Some((ib, n)) = &s.lines {
                 pass.set_bind_group(1, &gm.bind_group, &[]);
                 pass.set_vertex_buffer(0, s.vertices.slice(..));
+                pass.set_vertex_buffer(1, s.colors.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*n, 0, 0..1);
             }
@@ -2101,6 +2135,7 @@ fn draw_models(
             if let Some((ib, n)) = &s.triangles {
                 pass.set_bind_group(1, &gm.bind_group, &[]);
                 pass.set_vertex_buffer(0, s.vertices.slice(..));
+                pass.set_vertex_buffer(1, s.colors.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*n, 0, 0..1);
                 if let Some(st) = stats.as_deref_mut() {

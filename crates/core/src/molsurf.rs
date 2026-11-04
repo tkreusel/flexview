@@ -30,6 +30,11 @@ pub struct MolSurface {
     pub params: SurfaceParams,
     /// Chain IDs enclosed.
     pub chains: Vec<String>,
+    /// Per-vertex colors (`coulombic`), overriding the residue colors;
+    /// cleared when residues are recolored.
+    pub vertex_colors: Option<Arc<Vec<crate::color::Rgba>>>,
+    /// Mean vertex color per residue (for SVG export of colored surfaces).
+    pub residue_colors: Option<Arc<std::collections::HashMap<u32, crate::color::Rgba>>>,
 }
 
 /// Options of `surface`.

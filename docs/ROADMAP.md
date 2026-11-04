@@ -224,3 +224,16 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [ ] `fitmap` (later)
 - [x] Molecular surfaces: grid SES per chain (distance transform, as
       ChimeraX) and Gaussian surfaces with `resolution`; `transparency`
+
+## M6: analysis and display conveniences (from the ChimeraX/Mol* comparison)
+
+- [x] Zone specifiers `@<5`, `:<5`, `#<5`, `>` (spatial hash per evaluation)
+- [x] Measurements: `distance`, `angle`, `torsion`; `contacts`, `clashes`,
+      `hbonds` as dashed pseudobonds (window, PNG and SVG with occlusion)
+- [x] `measure sasa`, `measure buriedarea`, `interfaces` (Shrake–Rupley)
+- [x] Surface properties: `coulombic` (per-vertex surface colors; simple
+      charge set), `color byhydrophobicity`
+- [ ] Cartoon styles: `cartoon style` width/thickness, tube helices,
+      xsection, arrows
+- [ ] Biological assemblies (`sym #1 assembly 1`) from mmCIF/PDB REMARK 350,
+      crystal symmetry copies

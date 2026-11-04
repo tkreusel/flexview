@@ -362,7 +362,12 @@ impl ScenePipelines {
                 layout: Some(&scene_layout),
                 vertex: wgpu::VertexState {
                     module: &m,
-                    entry_point: Some("vs_main"),
+                    // Surfaces read a second buffer of per-vertex colors.
+                    entry_point: Some(if matches!(label, "surface" | "mesh") {
+                        "vs_surface"
+                    } else {
+                        "vs_main"
+                    }),
                     compilation_options: Default::default(),
                     buffers,
                 },
@@ -449,12 +454,20 @@ impl ScenePipelines {
             wgpu::PrimitiveTopology::TriangleList,
             Some(wgpu::Face::Back),
         );
+        let color_attrs = wgpu::vertex_attr_array![3 => Unorm8x4];
         let surface_layout = || {
-            [Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<RibbonVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &ribbon_attrs,
-            })]
+            [
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<RibbonVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &ribbon_attrs,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: 4,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &color_attrs,
+                }),
+            ]
         };
         let surface = scene_pipeline(
             "surface",
@@ -489,7 +502,7 @@ impl ScenePipelines {
                 layout: Some(&scene_layout),
                 vertex: wgpu::VertexState {
                     module: &m,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some("vs_surface"),
                     compilation_options: Default::default(),
                     buffers: &surface_layout(),
                 },

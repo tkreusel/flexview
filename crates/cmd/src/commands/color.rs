@@ -72,6 +72,12 @@ fn paint(
             }
         }
         if t.cartoons {
+            // Residue colors take over surfaces colored per vertex.
+            if let Some(x) = m.surface.as_mut() {
+                x.vertex_colors = None;
+                x.residue_colors = None;
+            }
+            let st = &mut m.structure;
             for r in 0..st.residues.len() {
                 let p = st.residues.principal[r];
                 if p != NONE && mask[p as usize] {
@@ -90,6 +96,10 @@ pub fn color(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         Some("bfactor") => {
             a.take();
             return bfactor(s, a);
+        }
+        Some("byhydrophobicity" | "byhydro") => {
+            a.take();
+            return by_hydrophobicity(s, a);
         }
         Some("bychain") => {
             a.take();
@@ -259,5 +269,52 @@ pub fn rainbow(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             }
         }
     }
+    Ok(())
+}
+
+/// `color byhydrophobicity [spec] [palette lipophilicity] [range -4.5,4.5]
+/// [atoms|cartoons]`: amino acids by Kyte–Doolittle hydropathy (ChimeraX:
+/// `color byattribute kdHydrophobicity palette lipophilicity`). Molecular
+/// surfaces follow the residue colors.
+fn by_hydrophobicity(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    use flexview_core::coulombic::kd_hydrophobicity;
+    let spec = a.spec()?;
+    // palette / range keywords; the remaining words are targets.
+    let (mut palette_name, mut range_text) = (None, None);
+    let mut rest = Vec::new();
+    while let Some(tok) = a.take() {
+        match tok.to_ascii_lowercase().as_str() {
+            "palette" => palette_name = a.take(),
+            "range" => range_text = a.take(),
+            _ => rest.push(tok),
+        }
+    }
+    let t = targets(&mut Args::new(rest))?;
+    let name = palette_name.as_deref().unwrap_or("lipophilicity");
+    let palette = Palette::builtin(name)
+        .ok_or_else(|| CmdError::Usage(format!("unknown palette \"{name}\"")))?;
+    let range = match range_text.as_deref() {
+        None => (-4.5, 4.5),
+        Some(r) => {
+            let v: Vec<f32> = r.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            match v.as_slice() {
+                [lo, hi] if lo < hi => (*lo, *hi),
+                _ => return Err(CmdError::Usage("range is low,high".into())),
+            }
+        }
+    };
+    let stops = palette.stops(range);
+    let sel = resolve(s, spec.as_ref());
+    require_models(&sel)?;
+    let of_residue = |st: &Structure, r: usize| {
+        kd_hydrophobicity(st.residues.name[r].as_str()).map(|v| Palette::map(&stops, v))
+    };
+    paint(
+        s,
+        &sel,
+        t,
+        &|st, at| of_residue(st, st.atoms.residue[at] as usize),
+        &of_residue,
+    );
     Ok(())
 }

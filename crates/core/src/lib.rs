@@ -8,6 +8,7 @@ pub mod camera;
 pub mod color;
 pub mod connectivity;
 pub mod contacts;
+pub mod coulombic;
 pub mod dssp;
 pub mod element;
 pub mod gaussian;

@@ -1342,3 +1342,59 @@ fn areas_and_interfaces() {
     // Across models: two copies of one chain side by side bury nothing.
     assert!(run(&mut s, "interfaces #2/A").is_err(), "one chain");
 }
+
+#[test]
+fn surface_properties() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb").unwrap();
+    // Makes the surface itself, then colors its vertices.
+    run(&mut s, "coulombic #1 & protein").unwrap();
+    let log = s.log.text();
+    assert!(
+        log.contains("Coulombic values for #1 surface: minimum "),
+        "{log}"
+    );
+    let surf = s
+        .scene
+        .get(ModelId::new(1))
+        .unwrap()
+        .surface
+        .as_ref()
+        .unwrap();
+    let colors = surf.vertex_colors.as_ref().expect("vertex colors");
+    assert_eq!(colors.len(), surf.mesh.positions.len());
+    // Flavodoxin is acidic: both ends of the palette appear.
+    assert!(colors.iter().any(|c| c[0] > 200 && c[2] < 150), "red");
+    assert!(surf.residue_colors.as_ref().is_some_and(|m| !m.is_empty()));
+    // Plain residue colors take the surface back.
+    run(&mut s, "color #1 tan").unwrap();
+    let surf = s
+        .scene
+        .get(ModelId::new(1))
+        .unwrap()
+        .surface
+        .as_ref()
+        .unwrap();
+    assert!(surf.vertex_colors.is_none() && surf.residue_colors.is_none());
+
+    run(&mut s, "color byhydrophobicity #1").unwrap();
+    let st = &s.scene.get(ModelId::new(1)).unwrap().structure;
+    let res = |name: &str| {
+        (0..st.residues.len())
+            .find(|&r| st.residues.name[r] == name)
+            .unwrap()
+    };
+    let (ile, arg) = (res("ILE"), res("ARG"));
+    let c = &st.display;
+    assert_eq!(
+        c.ribbon_color[ile],
+        [184, 134, 11, 255],
+        "Ile is hydrophobic"
+    );
+    assert_eq!(
+        c.ribbon_color[arg],
+        [0, 139, 139, 255],
+        "Arg is hydrophilic"
+    );
+    assert!(run(&mut s, "color byhydro #1 palette nope").is_err());
+}

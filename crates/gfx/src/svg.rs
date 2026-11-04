@@ -824,6 +824,16 @@ fn object_color(m: &flexview_core::Model, kind: u8, index: u32) -> [u8; 3] {
     if let Some(v) = &m.volume {
         return rgb(v.display.color);
     }
+    if kind == KIND_SURFACE {
+        if let Some(c) = m
+            .surface
+            .as_ref()
+            .and_then(|x| x.residue_colors.as_ref())
+            .and_then(|c| c.get(&index))
+        {
+            return rgb(*c);
+        }
+    }
     let d = &m.structure.display;
     let i = index as usize;
     match kind {

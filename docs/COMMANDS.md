@@ -180,6 +180,11 @@ models) get DSSP on open, as in ChimeraX.
 - `color bychain [spec]`: same chain ID gives the same color in every model.
 - `color byelement [spec]`, `color byhetero [spec]`: element colors (all atoms / non-carbon).
 - `rainbow [spec] [palette p]`: each chain blue (N) → red (C).
+- `color byhydrophobicity [spec] [palette lipophilicity] [range -4.5,4.5]
+  [atoms|cartoons]` (also `byhydro`): amino acids by Kyte–Doolittle
+  hydropathy, dark cyan (hydrophilic) → white → goldenrod (hydrophobic);
+  other residues keep their color. Surfaces follow. **Δ** ChimeraX writes
+  this `color byattribute kdHydrophobicity palette lipophilicity`.
 
 ## Display
 
@@ -444,6 +449,17 @@ front.
   `surface close [spec]`. **Δ** `transparency` as an option; no
   `enclose`/`include`/patches; surfaces do not follow later coordinate
   changes until `surface` is run again.
+- `coulombic [spec] [offset 1.4] [distDep true] [dielectric 4]
+  [palette red-white-blue] [range -10,10]` (ChimeraX): colors molecular
+  surfaces by the Coulombic potential (kcal/mol·e) `offset` Å outside each
+  vertex, ε = 4r by default; makes the surfaces first where missing. Logs
+  "Coulombic values for #1 surface: minimum …, mean …, maximum …". Any
+  later `color` of the residues replaces it. **Δ** charges are a simple
+  pH 7 set on heavy atoms (Asp/Glu −1, Lys/Arg +1, protonated His `HIP`,
+  chain termini, phosphates, common ions) instead of AMBER charges after
+  adding hydrogens: large patches and sign match ChimeraX, fine detail
+  does not. SVG export colors each residue's surface patch with its mean
+  color. Not kept in sessions (run it again).
 - `transparency [spec] percent [target s]` (ChimeraX): molecular and map
   surfaces. **Δ** only surfaces can be transparent.
 - Sessions keep maps (file, level, color, style, step) and molecular

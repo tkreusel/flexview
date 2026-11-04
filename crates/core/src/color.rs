@@ -234,6 +234,12 @@ impl Palette {
             "rainbow" => even(c(&["blue", "cyan", "lime", "yellow", "red"])),
             "grayscale" | "gray" => even(c(&["black", "white"])),
             "red-white-blue" | "redblue" => even(c(&["red", "white", "blue"])),
+            // ChimeraX: dark cyan (hydrophilic), white, dark goldenrod.
+            "lipophilicity" => even(vec![
+                rgb(0, 139, 139),
+                rgb(255, 255, 255),
+                rgb(184, 134, 11),
+            ]),
             "blue-white-red" | "bluered" => even(c(&["blue", "white", "red"])),
             "cyan-white-maroon" | "cyanmaroon" => even(vec![
                 rgb(15, 199, 207),
