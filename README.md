@@ -44,7 +44,8 @@ Plans: [docs/ROADMAP.md](docs/ROADMAP.md).
 ## Status
 
 M0 (foundation), M1 (GPU renderer), M2 (structure features), M3
-(design-review conveniences) and M4 (scripting) are done:
+(design-review conveniences), M4 (scripting) and M5 (density maps,
+surfaces) are done:
 
 - ribbons, sticks, spheres, matte lighting with ambient occlusion,
   silhouettes and optional shadows (`lighting full`); labels; image export
@@ -64,5 +65,9 @@ M0 (foundation), M1 (GPU renderer), M2 (structure features), M3
   scripts and plugins in the conda env `flexview`
   ([docs/PYTHON.md](docs/PYTHON.md))
 
-Next is M5 (EM density maps). Renderer benchmark:
+- density maps (`.mrc .map .ccp4`, `open emdb:1080`): contour surfaces or
+  mesh, Volume viewer with a draggable level, `molmap`; molecular surfaces
+  (`surface`), `transparency`
+
+All planned milestones are done; `fitmap` is the open item (docs/ROADMAP.md). Renderer benchmark:
 `cargo run --release -p flexview --example bench`.

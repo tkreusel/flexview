@@ -50,7 +50,9 @@ fn fs_transparent(in: RibbonOut) -> FragOut {
         n = -n;
     }
     var out: FragOut;
-    out.color = vec4<f32>(shade(c.rgb, n, in.vpos), c.a);
+    // Map surfaces carry alpha in their color, molecular surfaces in the
+    // model uniform (id.y, f32 bits).
+    out.color = vec4<f32>(shade(c.rgb, n, in.vpos), c.a * bitcast<f32>(model.id.y));
     out.selected = 0.0;
     return out;
 }

@@ -13,6 +13,7 @@ pub mod gaussian;
 mod grid;
 pub mod isosurface;
 pub mod metrics;
+pub mod molsurf;
 pub mod motion;
 pub mod name;
 pub mod pae;

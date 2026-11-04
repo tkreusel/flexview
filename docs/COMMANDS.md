@@ -314,6 +314,62 @@ one row per polymer chain:
   on the diagonal, both ranges off it (ChimeraX). PAE is kept in sessions
   (the JSON is re-read).
 
+## Density maps and surfaces
+
+- `open map.mrc` (also `.map .ccp4 .mrcs`, gzipped too), `open emdb:1080`
+  (downloads `emd_1080.map.gz` from EBI, cached in `~/.flexview/cache/emdb`):
+  maps open as models with ChimeraX's defaults: contour level enclosing
+  1% of the voxels, step chosen so at most 16 M voxels are shown, the
+  ChimeraX map color cycle, and its log line (`Opened emd_1080.map as #2,
+  grid size 256,256,256, pixel 1.06, shown at level 0.0193, step 1,
+  values float32`). Value types int8, int16, uint16, float16, float32;
+  axis order and origin from the header. **Δ** non-orthogonal cells are
+  shown as orthogonal (warned).
+- Maps have no atoms; they are specified by model (`#2`, `all`, `~#1`,
+  `sel`), not by atom-level specs, so `close #2`, `hide #2 models`,
+  `view #2` and `color #2 red` work on them and `color protein red` does
+  not touch them.
+- `volume [spec] [level v | rmsLevel x | sdLevel x] [color c]
+  [style surface|mesh] [step n] [transparency 0-1] [show|hide]`
+  (ChimeraX): `rmsLevel` is x × RMS, `sdLevel` mean + x × SD. Without
+  options it logs the map's info line. **Δ** one contour level per map;
+  no image style, regions or planes.
+- `measure mapstats [spec]` (ChimeraX): minimum, maximum, mean, SD, RMS.
+- `molmap spec resolution [gridSpacing r/3] [edgePadding 3r] [sigmaFactor
+  0.225] [cutoffRange 5]` (ChimeraX): a map simulated from the atoms
+  (Gaussians weighted by atomic number), shown at the level enclosing 95%
+  of its mass.
+- `save map.mrc [models #n]` (ChimeraX): write a map as float32 MRC.
+- **Volume viewer** (opens with a map; View ▸ Volume viewer, `ui tool show
+  volume`): per map a histogram of its values with the level as a
+  draggable marker, surface/mesh, transparency and step. The surface
+  follows the drag (computed in the background); releasing logs one
+  `volume #n level x`.
+- Surfaces: **Δ** surface nets instead of marching cubes (watertight,
+  about half the triangles, ChimeraX's square mesh in mesh style),
+  vertices projected onto the contour; grids coarser than about 1 Å are
+  resampled finer and lightly smoothed for display so ambient occlusion
+  shows no facet creases. Mesh style uses the map's own grid. A 256³ map
+  contours in about 0.4 s; in the window the previous surface stays until
+  the new one is ready.
+- `surface [spec] [probeRadius 1.4] [gridSpacing 0.5] [resolution r]
+  [transparency 0-1]` (ChimeraX): molecular surfaces, one per chain with
+  specified atoms, enclosing the chain's polymer atoms (no solvent,
+  ligands or ions), computed in parallel. Default: solvent excluded
+  surface on a grid (as ChimeraX). With `resolution`: a Gaussian surface
+  (grid 0.1 × resolution, level half the lowest density at an atom).
+  Colored by the residues' cartoon colors (`color`, `color bfactor`,
+  `color bychain` recolor it); hover shows the residue; selected
+  residues are outlined. `surface hide [spec]` / `~surface [spec]`,
+  `surface close [spec]`. **Δ** `transparency` as an option; no
+  `enclose`/`include`/patches; surfaces do not follow later coordinate
+  changes until `surface` is run again.
+- `transparency [spec] percent [target s]` (ChimeraX): molecular and map
+  surfaces. **Δ** only surfaces can be transparent.
+- Sessions keep maps (file, level, color, style, step) and molecular
+  surfaces (recomputed on open). Maps not read from a file (molmap) are
+  not saved: `save x.mrc` them first.
+
 ## Loops
 
 - `for var in values: commands…`: **Δ** (ChimeraX has no loop; its

@@ -205,11 +205,16 @@ what is visible, not with triangle count). See DECISIONS.md.
       Python needed): ranges, `range()`, lists, models, file globs;
       `{i+1}` arithmetic and `{i:03}` padding in the commands
 
-## M5: EM density maps
+## M5: EM density maps ✅ done 2026-11-04
 
-- [ ] MRC/CCP4 reader (memory-mapped), map models in the scene
-- [ ] Parallel marching-cubes isosurface; threshold changes interactive
-      (recompute in background, show previous meanwhile)
-- [ ] `volume #n level x color c style surface|mesh`, `fitmap` later
-- [ ] Molecular surfaces (Gaussian-density surface via the same marching
-      cubes; SES only if really needed)
+- [x] MRC/CCP4 reader (read into memory: mmap needs `unsafe`), map models
+      in the scene (no atoms; model-level specs), `open emdb:N`, `save x.mrc`
+- [x] Parallel isosurface (surface nets + contour projection, coarse grids
+      resampled and smoothed); threshold changes interactive (background
+      job per map, previous surface shown meanwhile); Volume viewer with a
+      draggable histogram level
+- [x] `volume #n level x color c style surface|mesh` (+ rmsLevel, sdLevel,
+      step, transparency), `measure mapstats`, `molmap`
+- [ ] `fitmap` (later)
+- [x] Molecular surfaces: grid SES per chain (distance transform, as
+      ChimeraX) and Gaussian surfaces with `resolution`; `transparency`

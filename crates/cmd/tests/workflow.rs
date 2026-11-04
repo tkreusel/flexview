@@ -954,6 +954,53 @@ fn pwd_ls_cd() {
 }
 
 #[test]
+fn molecular_surfaces() {
+    let dir = design_dir("surf");
+    let mut s = session();
+    s.cwd = dir.clone();
+    run(&mut s, "open design_1.pdb; surface").unwrap();
+    let surf = |s: &Session| {
+        s.scene
+            .get(ModelId::new(1))
+            .unwrap()
+            .surface
+            .clone()
+            .unwrap()
+    };
+    let x = surf(&s);
+    // 1a0m has chains A and B: one surface per chain, merged.
+    assert_eq!(x.chains, vec!["A".to_string(), "B".to_string()]);
+    assert!(x.mesh.triangle_count() > 1000);
+    assert_eq!(x.vertex_residue.len(), x.mesh.positions.len());
+    let (vol, area) = x.mesh.volume_area();
+    assert!(vol > 1000.0 && area > 500.0, "{vol} {area}");
+    // Vertices are colored by the residue of their nearest atom.
+    let st = &s.scene.get(ModelId::new(1)).unwrap().structure;
+    assert!(
+        x.vertex_residue
+            .iter()
+            .all(|&r| (r as usize) < st.residues.len())
+    );
+
+    run(&mut s, "transparency #1 40; ~surface #1").unwrap();
+    assert!((surf(&s).transparency - 0.4).abs() < 1e-6);
+    assert!(!surf(&s).shown);
+    run(&mut s, "surface #1/A resolution 5").unwrap();
+    assert_eq!(surf(&s).chains, vec!["A".to_string()]);
+    assert_eq!(surf(&s).params.resolution, Some(5.0));
+    assert!((surf(&s).transparency - 0.4).abs() < 1e-6, "kept");
+    // Sessions recompute the surface with the same chains and options.
+    run(&mut s, "save s.fvs; close; open s.fvs").unwrap();
+    assert_eq!(surf(&s).chains, vec!["A".to_string()]);
+    assert_eq!(surf(&s).params.resolution, Some(5.0));
+    run(&mut s, "surface close #1").unwrap();
+    assert!(s.scene.get(ModelId::new(1)).unwrap().surface.is_none());
+    assert!(run(&mut s, "surface #1 gridSpacing 0").is_err());
+    assert!(run(&mut s, "transparency #1 150").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn for_loops() {
     let dir = design_dir("for");
     let mut s = session();
@@ -1064,7 +1111,54 @@ fn density_maps() {
     assert!(log.contains("blob.mrc #2, grid size 32,32,32"), "{log}");
     assert!(run(&mut s, "volume #1 level 1").is_err(), "#1 is not a map");
     assert!(run(&mut s, "volume #2 style dots").is_err());
+    // Sessions keep the map and its display.
+    run(
+        &mut s,
+        "volume #2 level 0.3 style mesh color tan; save m.fvs; close; open m.fvs",
+    )
+    .unwrap();
+    let v = map(&s);
+    assert_eq!(
+        (v.display.level, v.display.style),
+        (0.3, flexview_core::volume::VolumeStyle::Mesh)
+    );
+    assert_eq!(v.display.color[..3], [210, 180, 140]);
+    assert_eq!(v.grid.size, [32, 32, 32]);
+    // molmap: a map from atoms, at the level enclosing 95% of its mass.
+    run(&mut s, "molmap #1 6").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("Opened design_1.pdb map 6 as #3, grid size")
+    );
+    let mm = s
+        .scene
+        .get(ModelId::new(3))
+        .unwrap()
+        .volume
+        .clone()
+        .unwrap();
+    assert!((mm.grid.step.x - 2.0).abs() < 1e-6);
+    assert!(mm.display.level > 0.0 && mm.display.level < mm.stats.max);
+    assert!(run(&mut s, "molmap #1 0").is_err());
+    // Save the simulated map and read it back.
+    run(&mut s, "save mm.mrc models #3; open mm.mrc").unwrap();
+    let back = s
+        .scene
+        .get(ModelId::new(4))
+        .unwrap()
+        .volume
+        .clone()
+        .unwrap();
+    assert_eq!(back.grid.size, mm.grid.size);
+    assert!(
+        run(&mut s, "save both.mrc").is_err(),
+        "two maps need models"
+    );
     run(&mut s, "close #2").unwrap();
-    assert_eq!(s.scene.ids(), vec![ModelId::new(1)]);
+    assert_eq!(
+        s.scene.ids(),
+        vec![ModelId::new(1), ModelId::new(3), ModelId::new(4)]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

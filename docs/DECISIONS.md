@@ -177,3 +177,26 @@ f-string braces (`{i+1}`, `{i:03}`) rather than alias-style `$1`, because
 arithmetic and zero padding are what loops need (file names, offsets).
 The body takes the rest of the line, as alias definitions do.
 
+## 2026-11-04: Density maps — surface nets, no mmap, background contours
+
+- Contours use surface nets rather than marching cubes: no 256-case
+  tables to get wrong, watertight by construction, half the triangles,
+  and its quads are the square mesh ChimeraX shows in mesh style. Accuracy
+  comes from projecting each vertex onto the trilinear contour (Newton
+  steps); a 7 Å test sphere is reproduced within 0.1 Å.
+- Large flat triangles from coarse grids (molmap's resolution/3, maps at
+  step 2+) showed as creases under the screen-space ambient occlusion,
+  though not under plain lighting. Drawn surfaces therefore resample such
+  grids to about 1 Å (within the 16 M-voxel budget) and are lightly
+  Taubin-smoothed. Mesh style keeps the map's own grid.
+- Maps are read into memory, not memory-mapped: mmap needs `unsafe`,
+  which the workspace denies, and the f32 conversion and axis reordering
+  need a copy anyway. A 64 MB 256³ map opens in about 0.35 s.
+- Map surfaces are computed by the renderer, not stored in the scene: the
+  window keeps showing the old surface while a background thread makes
+  the new one (dragging the level stays smooth), and saved images compute
+  in place so they never show a stale surface.
+- Molecular surfaces are grid SES like ChimeraX's, from an exact
+  Euclidean distance transform; near the atoms the exact atom depth is
+  used, removing the quarter-voxel outward bias of the grid distances.
+

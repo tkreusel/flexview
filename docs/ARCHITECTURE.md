@@ -199,6 +199,35 @@ is about 300 KB; 60 tiled copies about 5 MB).
 
 Depth cue and specular highlights are not exported (they are gradients).
 
+## Maps and surfaces (M5)
+
+- A map is a `Model` with an empty `Structure` and `volume:
+  Some(Volume)`: `Grid` (x-fastest f32 data, origin, voxel size; shared
+  `Arc`), `MapStats` (min/max/mean/SD/RMS, 10 000-bin histogram with
+  per-bin value sums) and `VolumeDisplay` (level, color with alpha,
+  style, step). Atom specs match atom-less models only at model level
+  (`Spec::whole_model`); `Selection` holds an empty mask for them.
+- Contours (`core/src/isosurface.rs`): surface nets, parallel over z
+  layers; vertices projected onto the trilinear contour, normals from the
+  interpolated gradient. `contour()` (what is drawn) resamples grids
+  coarser than ~1 Å within the 16 M-voxel budget and applies two Taubin
+  smoothing rounds; mesh style skips the resampling.
+- The renderer computes map surfaces itself: `sync_surfaces` keys them by
+  grid, level, step and style; in the window a background thread per map
+  (one at a time, previous surface kept, `Renderer::busy` asks for
+  repaints), for images in place. Surfaces use the ribbon shader through
+  the `surface` (two-sided), `transparent` (blended, no depth write, after
+  opaque) and `mesh` (lines, no depth write, drawn last so lines cause no
+  ambient occlusion) pipelines; a map's color is its single "residue"
+  color.
+- Molecular surfaces (`core/src/molsurf.rs`, `Model::surface`) are
+  computed by the `surface` command (chains in parallel): SES as the
+  contour of (distance to outside the SAS − probe), via an exact
+  separable distance transform, maxed with the exact atom depth near the
+  atoms; or Gaussian with `resolution`. Each vertex carries its nearest
+  atom's residue, so the per-residue color buffer colors it. Surface
+  opacity travels in the model uniform (`id.y`, f32 bits).
+
 ## Python (M4, `cmd/src/python/`)
 
 - Python runs in a **helper process**, not linked into flexview: the

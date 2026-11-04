@@ -16,8 +16,10 @@ mod user;
 
 pub(crate) use files::natural_cmp;
 pub(crate) use loops::for_line;
+pub(crate) use surface::compute as compute_surfaces;
 pub(crate) use user::{alias_line, expand_alias};
 mod ss;
+mod surface;
 mod view;
 mod volume;
 
@@ -195,6 +197,27 @@ pub static COMMANDS: &[CommandDef] = &[
         "cartoon [hide] [spec]",
         "show (or hide) cartoons",
         display::cartoon,
+    ),
+    def(
+        "surface",
+        &[],
+        "surface [spec] [probeRadius 1.4] [gridSpacing 0.5] [resolution r] [transparency 0-1] | surface hide|close [spec]",
+        "molecular surfaces (solvent excluded, or Gaussian with resolution)",
+        surface::surface,
+    ),
+    def(
+        "~surface",
+        &[],
+        "~surface [spec]",
+        "hide molecular surfaces",
+        surface::hide_surface,
+    ),
+    def(
+        "transparency",
+        &[],
+        "transparency [spec] percent [target s]",
+        "make molecular and map surfaces transparent",
+        surface::transparency,
     ),
     def(
         "~cartoon",

@@ -326,9 +326,10 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             a.finish()?;
             return crate::session_file::save(s, &path);
         }
+        Some("mrc" | "map" | "ccp4") => return save_map(s, a, &path),
         _ => {
             return Err(CmdError::Failed(
-                "can save .png and .svg images and .fvs sessions".into(),
+                "can save .png and .svg images, .fvs sessions and .mrc maps".into(),
             ));
         }
     };
@@ -521,6 +522,42 @@ pub fn ls(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         lines.push(format!("  … and {} more", entries.len() - LS_LIMIT));
     }
     s.log.info(lines.join("\n"));
+    Ok(())
+}
+
+/// `save file.mrc [models #n]` (ChimeraX): write a map as float32 MRC, in
+/// its own coordinates.
+fn save_map(s: &mut Session, a: &mut Args, path: &Path) -> Result<(), CmdError> {
+    let kw = a.keywords(&["models"])?;
+    let spec = kw
+        .str("models")
+        .map(flexview_core::atomspec::parse)
+        .transpose()?;
+    let ids: Vec<_> = super::resolve(s, spec.as_ref())
+        .models()
+        .into_iter()
+        .filter(|id| s.scene.get(*id).is_some_and(|m| m.volume.is_some()))
+        .collect();
+    let id = match ids.as_slice() {
+        [one] => *one,
+        [] => return Err(CmdError::Failed("no map to save".into())),
+        _ => {
+            return Err(CmdError::Usage(
+                "several maps: choose one with models #n".into(),
+            ));
+        }
+    };
+    let grid = &s
+        .scene
+        .get(id)
+        .expect("map")
+        .volume
+        .as_ref()
+        .expect("map")
+        .grid;
+    flexview_io::mrc::write_map(path, grid)
+        .map_err(|e| CmdError::Failed(format!("{}: {e}", path.display())))?;
+    s.log.info(format!("Saved {id} to {}", path.display()));
     Ok(())
 }
 

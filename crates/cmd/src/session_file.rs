@@ -129,6 +129,27 @@ fn model_json(m: &flexview_core::Model, dir: &Path) -> Option<Value> {
         "ribbon_color": rle(&d.ribbon_color, color_value),
         "labels": labels,
         "pae": m.pae.as_ref().and_then(|p| p.file.as_ref()).map(|f| f.to_string_lossy()),
+        "surface": m.surface.as_ref().map(|x| json!({
+            "probe": x.params.probe,
+            "spacing": x.params.spacing,
+            "resolution": x.params.resolution,
+            "transparency": x.transparency,
+            "shown": x.shown,
+            "chains": x.chains,
+        })),
+        "volume": m.volume.as_ref().map(|v| {
+            let d = &v.display;
+            json!({
+                "level": d.level,
+                "color": color_value(d.color),
+                "style": match d.style {
+                    flexview_core::volume::VolumeStyle::Surface => "surface",
+                    flexview_core::volume::VolumeStyle::Mesh => "mesh",
+                },
+                "step": d.step,
+                "surface_shown": d.surface_shown,
+            })
+        }),
     }))
 }
 
@@ -257,6 +278,50 @@ fn model_id(v: &Value) -> Option<ModelId> {
     Some(ModelId::sub(v[0].as_u64()? as u32, v[1].as_u64()? as u32))
 }
 
+/// Add a map model from its session entry.
+fn restore_map(
+    s: &mut Session,
+    id: ModelId,
+    m: &Value,
+    file: &Path,
+    grid: flexview_core::volume::Grid,
+    problems: &mut Vec<String>,
+) {
+    let name = m["name"].as_str().unwrap_or("map");
+    if !s.scene.add_volume_with_id(id, name, grid) {
+        problems.push(format!("{id} appears twice"));
+        return;
+    }
+    let model = s.scene.get_mut(id).expect("just added");
+    model.source = Some(ModelSource {
+        path: file.to_path_buf(),
+        index: 0,
+    });
+    model.shown = m["shown"].as_bool().unwrap_or(true);
+    if let Some(c) = color_of(&m["color"]) {
+        model.color = c;
+    }
+    let v = &m["volume"];
+    let d = &mut model.volume.as_mut().expect("map").display;
+    if let Some(l) = v["level"].as_f64() {
+        d.level = l as f32;
+    }
+    if let Some(c) = color_of(&v["color"]) {
+        d.color = c;
+    }
+    if v["style"].as_str() == Some("mesh") {
+        d.style = flexview_core::volume::VolumeStyle::Mesh;
+    }
+    if let Some(step) = v["step"].as_u64().filter(|&n| (1..=64).contains(&n)) {
+        d.step = step as usize;
+    }
+    d.surface_shown = v["surface_shown"].as_bool().unwrap_or(true);
+    if let Some(p) = floats(&m["position"]).filter(|p| p.len() == 12) {
+        let pos = Affine3A::from_cols_array(&p.try_into().expect("12 floats"));
+        s.scene.set_position(id, pos);
+    }
+}
+
 /// Replace the scene with the session in `path`.
 pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
     let fail = |e: String| CmdError::Failed(format!("{}: {e}", path.display()));
@@ -273,6 +338,21 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
     let mut files: Vec<PathBuf> = models.iter().filter_map(|m| source_path(m, &dir)).collect();
     files.sort();
     files.dedup();
+    let (map_files, files): (Vec<PathBuf>, Vec<PathBuf>) = files
+        .into_iter()
+        .partition(|p| flexview_io::mrc::is_map_path(p));
+    let maps: BTreeMap<PathBuf, Result<flexview_core::volume::Grid, String>> = {
+        use rayon::prelude::*;
+        map_files
+            .par_iter()
+            .map(|p| {
+                let grid = flexview_io::mrc::read_map(p)
+                    .map(|m| m.grid)
+                    .map_err(|e| e.to_string());
+                (p.clone(), grid)
+            })
+            .collect()
+    };
     let read: BTreeMap<PathBuf, Result<Vec<Structure>, String>> = files
         .iter()
         .cloned()
@@ -298,6 +378,14 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
             continue;
         };
         let index = m["index"].as_u64().unwrap_or(0) as usize;
+        if m["volume"].is_object() {
+            match maps.get(&file) {
+                Some(Ok(grid)) => restore_map(s, id, m, &file, grid.clone(), &mut problems),
+                Some(Err(e)) => problems.push(format!("{id}: {}: {e}", file.display())),
+                None => {}
+            }
+            continue;
+        }
         let structure = match read.get(&file) {
             Some(Ok(all)) => match all.get(index) {
                 Some(st) => st.clone(),
@@ -344,6 +432,40 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
         if let Some(p) = floats(&m["position"]).filter(|p| p.len() == 12) {
             let pos = Affine3A::from_cols_array(&p.try_into().expect("12 floats"));
             s.scene.set_position(id, pos);
+        }
+    }
+
+    // Molecular surfaces are recomputed (all chains in parallel).
+    for m in &models {
+        let (Some(id), x) = (model_id(&m["id"]), &m["surface"]) else {
+            continue;
+        };
+        if !x.is_object() || s.scene.get(id).is_none() {
+            continue;
+        }
+        let chains: Vec<String> = x["chains"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| c.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let p = flexview_core::molsurf::SurfaceParams {
+            probe: x["probe"].as_f64().unwrap_or(1.4) as f32,
+            spacing: x["spacing"].as_f64().unwrap_or(0.5) as f32,
+            resolution: x["resolution"].as_f64().map(|r| r as f32),
+        };
+        let t = x["transparency"].as_f64().map(|t| t as f32);
+        match crate::commands::compute_surfaces(s, &[(id, chains)], &p, t) {
+            Ok(()) => {
+                if x["shown"].as_bool() == Some(false) {
+                    if let Some(ms) = s.scene.get_mut(id).and_then(|m| m.surface.as_mut()) {
+                        ms.shown = false;
+                    }
+                }
+            }
+            Err(e) => problems.push(format!("{id}: surface: {e}")),
         }
     }
 

@@ -59,6 +59,8 @@ pub struct Model {
     pub pae: Option<std::sync::Arc<crate::pae::Pae>>,
     /// A density map (the structure is then empty).
     pub volume: Option<crate::volume::Volume>,
+    /// Molecular surface (`surface`).
+    pub surface: Option<crate::molsurf::MolSurface>,
     /// Bounding sphere in the structure's own frame; reset by
     /// `Scene::get_mut` in case coordinates change.
     local_bounds: OnceLock<Option<Sphere>>,
@@ -380,6 +382,7 @@ impl Scene {
             source: None,
             pae: None,
             volume: None,
+            surface: None,
             local_bounds: OnceLock::new(),
         };
         let at = self.models.partition_point(|m| m.id < id);

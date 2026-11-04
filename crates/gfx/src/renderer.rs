@@ -961,6 +961,20 @@ impl Renderer {
         use flexview_core::isosurface::contour;
         self.surface_jobs.retain(|id, _| scene.get(*id).is_some());
         for m in scene.models().iter().filter(|m| m.shown) {
+            if let Some(ms) = &m.surface {
+                // Computed by the `surface` command: just upload new meshes.
+                let key = (Arc::as_ptr(&ms.mesh) as usize as u64) | 1;
+                let have = self
+                    .models
+                    .get(&m.id)
+                    .and_then(|g| g.surface.as_ref())
+                    .map(|s| s.key);
+                if ms.shown && have != Some(key) {
+                    let (mesh, residues) = (ms.mesh.clone(), ms.vertex_residue.clone());
+                    self.upload_surface(m.id, key, &mesh, Some(&residues));
+                }
+                continue;
+            }
             let Some(v) = &m.volume else { continue };
             if !v.display.surface_shown {
                 continue;
@@ -980,7 +994,7 @@ impl Renderer {
                     Ok(mesh) => {
                         let done = job.key;
                         self.surface_jobs.remove(&m.id);
-                        self.upload_surface(m.id, done, &mesh);
+                        self.upload_surface(m.id, done, &mesh, None);
                         if done == key {
                             continue;
                         }
@@ -998,7 +1012,7 @@ impl Renderer {
             let refine = v.display.style == flexview_core::volume::VolumeStyle::Surface;
             if self.blocking_surfaces {
                 let mesh = contour(&grid, level, step, refine);
-                self.upload_surface(m.id, key, &mesh);
+                self.upload_surface(m.id, key, &mesh, None);
             } else {
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
@@ -1015,6 +1029,7 @@ impl Renderer {
         id: ModelId,
         key: u64,
         mesh: &flexview_core::isosurface::SurfaceMesh,
+        residues: Option<&[u32]>,
     ) {
         let Some(gm) = self.models.get_mut(&id) else {
             return;
@@ -1024,10 +1039,11 @@ impl Renderer {
             .positions
             .iter()
             .zip(&mesh.normals)
-            .map(|(p, n)| RibbonVertex {
+            .enumerate()
+            .map(|(i, (p, n))| RibbonVertex {
                 pos: *p,
                 normal: ribbon::pack_normal(Vec3::from(*n)),
-                residue: 0,
+                residue: residues.and_then(|r| r.get(i).copied()).unwrap_or(0),
             })
             .collect();
         let buffer = |label: &str, data: &[u8], usage| {
@@ -1511,7 +1527,16 @@ impl Renderer {
             let u = ModelUniform {
                 model_view: model_view.to_cols_array_2d(),
                 normal_mat: model_view.inverse().transpose().to_cols_array_2d(),
-                id: [slot, 0, 0, 0],
+                // y: surface opacity (molecular surface transparency).
+                id: [
+                    slot,
+                    m.surface
+                        .as_ref()
+                        .map_or(1.0f32, |s| 1.0 - s.transparency)
+                        .to_bits(),
+                    0,
+                    0,
+                ],
             };
             self.queue
                 .write_buffer(&gm.uniform, 0, bytemuck::bytes_of(&u));
@@ -1829,6 +1854,13 @@ fn surface_key(v: &flexview_core::volume::Volume) -> u64 {
 
 fn surface_draw(m: &Model) -> SurfaceDraw {
     use flexview_core::volume::VolumeStyle;
+    if let Some(s) = &m.surface {
+        return match (s.shown, s.transparency > 0.0) {
+            (false, _) => SurfaceDraw::Hidden,
+            (true, true) => SurfaceDraw::Transparent,
+            (true, false) => SurfaceDraw::Opaque,
+        };
+    }
     match &m.volume {
         Some(v) if v.display.surface_shown => match v.display.style {
             VolumeStyle::Mesh => SurfaceDraw::Mesh,
