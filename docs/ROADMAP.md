@@ -155,12 +155,14 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [x] Validation: resvg round trip vs the PNG render (coverage IoU, mean
       color difference) in `gfx/tests/svg.rs`; `svg2png` example for
       looking at exports. 60 tiled 3fx2 at 1920×1080: 5 s, 4.9 MB
-- [ ] Viewer preview of the same look (`lighting toon` or similar)
-- [ ] Depth cue in SVG (per-region fade toward the background)
+- [x] Viewer preview of the same look (`lighting toon`, `lighting bands n`)
+- [x] Depth cue in SVG (per-region fade toward the background)
 - [ ] Trace large images in tiles instead of lowering `traceScale`
 - [ ] Faster export for 100+ models (profile: labeling, speck cleanup and
       tracing are single-threaded in places)
-- [ ] Later: labels as `<text>`, surfaces and maps through the same path
+- [x] Labels as `<text>`; map and molecular surfaces through the same path
+      (own pick kind and groups), transparent surfaces as a `fill-opacity`
+      layer; mesh-style maps reported, not exported
 
 ## M3: design-review conveniences ✅ done 2026-11-03
 

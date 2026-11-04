@@ -58,6 +58,14 @@ fn fs_transparent(in: RibbonOut) -> FragOut {
 }
 
 @fragment
+fn fs_pick_surface(in: RibbonOut) -> PickOut {
+    let rc = residue_colors[in.residue];
+    var out: PickOut;
+    out.id = pick_id((rc.y & 1u) != 0u, KIND_SURFACE, in.residue);
+    return out;
+}
+
+@fragment
 fn fs_pick(in: RibbonOut) -> PickOut {
     let rc = residue_colors[in.residue];
     var out: PickOut;

@@ -57,6 +57,10 @@ fn save_svg(
         sum.bytes as f64 / 1024.0,
         start.elapsed().as_secs_f32()
     );
+    for note in &sum.notes {
+        msg.push_str("; ");
+        msg.push_str(note);
+    }
     if sum.trace_scale < req.trace_scale {
         msg.push_str(&format!(
             " (traced at {}× to limit memory)",

@@ -103,6 +103,8 @@ pub struct PostUniform {
     pub sil_color: [f32; 4],
     pub sel_color: [f32; 4],
     pub flags: [f32; 4],
+    /// x: toon bands (ambient occlusion in steps too).
+    pub extra: [f32; 4],
 }
 
 #[repr(C)]
@@ -383,7 +385,12 @@ impl ScenePipelines {
                 fragment: (!(shadow && matches!(label, "ribbon" | "surface" | "mesh"))).then(
                     || wgpu::FragmentState {
                         module: &m,
-                        entry_point: Some(fs_entry),
+                        // Surfaces pick as their own kind (SVG export).
+                        entry_point: Some(if pick && label == "surface" {
+                            "fs_pick_surface"
+                        } else {
+                            fs_entry
+                        }),
                         compilation_options: Default::default(),
                         targets: &targets,
                     },

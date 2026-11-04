@@ -408,6 +408,11 @@ impl FlexviewApp {
                 "Classic ChimeraX lighting, no occlusion",
             ),
             ("Flat", LightingPreset::Flat, "No shading"),
+            (
+                "Toon",
+                LightingPreset::Toon,
+                "Flat shade bands: a preview of save x.svg (banded)",
+            ),
         ] {
             let mut current = Lighting::preset(preset);
             current.depth_cue = g.lighting.depth_cue;

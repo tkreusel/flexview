@@ -256,12 +256,15 @@ pub(crate) struct PassOptions {
     pub white: bool,
     /// Silhouettes and the selection outline.
     pub outlines: bool,
+    /// Text labels (off for the SVG raster style: they become `<text>`).
+    pub labels: bool,
 }
 
 impl PassOptions {
     pub const NORMAL: PassOptions = PassOptions {
         white: false,
         outlines: true,
+        labels: true,
     };
 }
 
@@ -276,6 +279,15 @@ pub(crate) struct TraceImages {
     pub depth: Vec<f32>,
     /// Lighting only (gray, RGBA8), if requested.
     pub light: Option<Vec<u8>>,
+    /// Transparent surfaces in front of the opaque scene (pick IDs; slot 0
+    /// where there are none), if any are shown.
+    pub overlay: Option<Vec<[u16; 4]>>,
+    /// Mesh-style maps shown (not exported).
+    pub meshes: usize,
+    /// Depth of the transparent surfaces where they are drawn.
+    pub overlay_depth: Option<Vec<f32>>,
+    /// Depth cue as on screen: (start, end) view depth and fog color.
+    pub depth_cue: Option<([f32; 2], [f32; 3])>,
     pub near: f32,
     pub far: f32,
 }
@@ -716,6 +728,7 @@ impl Renderer {
             let opts = PassOptions {
                 white: true,
                 outlines: false,
+                labels: false,
             };
             self.encode(&mut encoder, &target, scene, scale, opts);
             let rb = self.copy_out(
@@ -801,35 +814,131 @@ impl Renderer {
             size,
             4,
         );
+        // Transparent surfaces: their IDs where they are in front of the
+        // opaque scene (its depth kept, IDs cleared).
+        let drawn_draws: Vec<SurfaceDraw> = scene
+            .models()
+            .iter()
+            .filter(|m| m.shown)
+            .filter_map(|m| self.models.get(&m.id).map(|g| g.surface_draw))
+            .collect();
+        let meshes = drawn_draws
+            .iter()
+            .filter(|d| **d == SurfaceDraw::Mesh)
+            .count();
+        let overlay_rb = drawn_draws.contains(&SurfaceDraw::Transparent).then(|| {
+            let (pipes, _) = self.pick_pipelines.as_ref().expect("pick pipelines");
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("trace transparent"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &pick_target.id_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &pick_target.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &self.pick_frame_bind_group, &[]);
+                pass.set_pipeline(&pipes.surface);
+                for m in scene.models().iter().filter(|m| m.shown) {
+                    let Some(gm) = self.models.get(&m.id) else {
+                        continue;
+                    };
+                    if gm.surface_draw != SurfaceDraw::Transparent {
+                        continue;
+                    }
+                    if let Some(s) = &gm.surface {
+                        if let Some((ib, n)) = &s.triangles {
+                            pass.set_bind_group(1, &gm.bind_group, &[]);
+                            pass.set_vertex_buffer(0, s.vertices.slice(..));
+                            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..*n, 0, 0..1);
+                        }
+                    }
+                }
+            }
+            (
+                self.copy_out(
+                    &mut encoder,
+                    &pick_target.id,
+                    wgpu::TextureAspect::All,
+                    size,
+                    8,
+                ),
+                self.copy_out(
+                    &mut encoder,
+                    &pick_target.depth_texture,
+                    wgpu::TextureAspect::DepthOnly,
+                    size,
+                    4,
+                ),
+            )
+        });
         self.queue.submit([encoder.finish()]);
         let ids_raw = self.read_back(ids_rb)?;
         let depth_raw = self.read_back(depth_rb)?;
-        let ids = ids_raw
-            .par_chunks_exact(8)
-            .map(|c| {
-                [
-                    u16::from_le_bytes([c[0], c[1]]),
-                    u16::from_le_bytes([c[2], c[3]]),
-                    u16::from_le_bytes([c[4], c[5]]),
-                    u16::from_le_bytes([c[6], c[7]]),
-                ]
-            })
-            .collect();
+        let decode = |raw: &[u8]| -> Vec<[u16; 4]> {
+            raw.par_chunks_exact(8)
+                .map(|c| {
+                    [
+                        u16::from_le_bytes([c[0], c[1]]),
+                        u16::from_le_bytes([c[2], c[3]]),
+                        u16::from_le_bytes([c[4], c[5]]),
+                        u16::from_le_bytes([c[6], c[7]]),
+                    ]
+                })
+                .collect()
+        };
+        let ids = decode(&ids_raw);
         let (near, far) = (setup.near, setup.far);
-        let depth = depth_raw
-            .par_chunks_exact(4)
-            .map(|c| {
-                let d = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                // Same linearization as the post pass.
-                near * far / (far - d * (far - near))
-            })
-            .collect();
+        // Same linearization as the post pass.
+        let linear = |raw: &[u8]| -> Vec<f32> {
+            raw.par_chunks_exact(4)
+                .map(|c| {
+                    let d = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                    near * far / (far - d * (far - near))
+                })
+                .collect()
+        };
+        let (overlay, overlay_depth) = match overlay_rb {
+            Some((ids, depth)) => (
+                Some(decode(&self.read_back(ids)?)),
+                Some(linear(&self.read_back(depth)?)),
+            ),
+            None => (None, None),
+        };
+        let u = &setup.uniform;
+        let depth_cue = (u.shade[3] > 0.5).then(|| {
+            (
+                [u.shade[1], u.shade[2]],
+                [u.fog_color[0], u.fog_color[1], u.fog_color[2]],
+            )
+        });
+        let depth = linear(&depth_raw);
         Ok(TraceImages {
             size,
             ids,
             slots: self.slots.clone(),
             depth,
             light,
+            overlay,
+            meshes,
+            overlay_depth,
+            depth_cue,
             near,
             far,
         })
@@ -1238,7 +1347,17 @@ impl Renderer {
             shadow_mat: Mat4::IDENTITY.to_cols_array_2d(),
             shadow: [0.0; 4],
             ray: [0.0; 4],
-            mode: [if white { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            // y: toon bands (not in the SVG lighting pass, which bands itself).
+            mode: [
+                if white { 1.0 } else { 0.0 },
+                if white {
+                    0.0
+                } else {
+                    g.lighting.toon_bands as f32
+                },
+                0.0,
+                0.0,
+            ],
         };
         let bounds_view = bounds.map(|b| Sphere {
             center: view.transform_point3(b.center),
@@ -1561,7 +1680,7 @@ impl Renderer {
                 PassMode::Shadow,
             ));
         }
-        let labels = if opts.white {
+        let labels = if opts.white || !opts.labels {
             Vec::new()
         } else {
             self.prepare_labels(scene, scale)
@@ -1582,6 +1701,16 @@ impl Renderer {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&setup.uniform));
         let g = &scene.graphics;
         let post = PostUniform {
+            extra: [
+                if opts.white {
+                    0.0
+                } else {
+                    g.lighting.toon_bands as f32
+                },
+                0.0,
+                0.0,
+                0.0,
+            ],
             params: [
                 setup.near,
                 setup.far,
@@ -1914,7 +2043,8 @@ fn decode_pick(raw: [u16; 4], slots: &[ModelId]) -> Option<Hit> {
     let kind = match flags >> 1 {
         1 => HitKind::Atom,
         2 => HitKind::Bond,
-        3 => HitKind::Residue,
+        // Ribbons and surfaces (a molecular surface patch's residue).
+        3 | 4 => HitKind::Residue,
         _ => return None,
     };
     Some(Hit {

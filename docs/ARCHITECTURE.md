@@ -197,7 +197,15 @@ is about 300 KB; 60 tiled copies about 5 MB).
    `<g id="outlines">`, drawn last. `raster` embeds a PNG of the render
    under the vector outlines.
 
-Depth cue and specular highlights are not exported (they are gradients).
+5. **Also exported**: surfaces (map and molecular) pick as their own kind
+   (4) and get `m{n}-map` / `m{n}-surface` groups; transparent surfaces
+   are drawn in a second ID pass over the opaque depth and traced as their
+   own planar map (one label per model and color), written with
+   `fill-opacity` before the outlines. Depth cue fades each label's fill
+   by its mean depth with the viewer's ramp and fog color. Labels are
+   `<text>` at the projected anchor (raster style renders its image
+   without labels). Specular highlights are not exported; mesh-style maps
+   are reported in `SvgSummary::notes`.
 
 ## Maps and surfaces (M5)
 

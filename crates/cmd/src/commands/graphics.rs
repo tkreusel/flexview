@@ -157,6 +157,7 @@ pub fn lighting(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         "multiShadow",
         "shadows",
         "depthCue",
+        "bands",
     ])?;
     let l = &mut s.scene.graphics.lighting;
     if let Some(p) = preset {
@@ -188,6 +189,13 @@ pub fn lighting(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     if let Some(n) = kw.parse::<u32>("multiShadow")? {
         // ChimeraX's directional shadow count; any n > 0 turns on occlusion.
         l.ambient_occlusion = n > 0;
+        changed = true;
+    }
+    if let Some(n) = kw.parse::<u32>("bands")? {
+        if n == 1 || n > 8 {
+            return Err(CmdError::Usage("bands is 0 (smooth) or 2 to 8".into()));
+        }
+        l.toon_bands = n;
         changed = true;
     }
     if let Some(v) = kw.str("shadows") {

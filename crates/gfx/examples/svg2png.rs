@@ -8,8 +8,10 @@ fn main() {
         std::process::exit(2);
     }
     let data = std::fs::read(&args[1]).expect("read svg");
-    let tree =
-        resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).expect("parse svg");
+    // System fonts, so `<text>` labels show.
+    let mut options = resvg::usvg::Options::default();
+    options.fontdb_mut().load_system_fonts();
+    let tree = resvg::usvg::Tree::from_data(&data, &options).expect("parse svg");
     let size = tree.size();
     let width: f32 = args
         .get(3)

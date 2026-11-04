@@ -21,7 +21,8 @@ struct Frame {
     shadow: vec4<f32>,
     // Parallel rays for the shadow pass: xyz direction (view space), w on.
     ray: vec4<f32>,
-    // x: lighting only (every surface white, for SVG shade bands)
+    // x: lighting only (every surface white, for SVG shade bands);
+    // y: toon bands (0 = smooth shading)
     mode: vec4<f32>,
 };
 
@@ -42,6 +43,8 @@ struct ModelU {
 const KIND_ATOM: u32 = 1u;
 const KIND_BOND: u32 = 2u;
 const KIND_RIBBON: u32 = 3u;
+// Map and molecular surfaces (item: residue for molecular surfaces).
+const KIND_SURFACE: u32 = 4u;
 
 // Scene pass: color plus a selection mask for the outline.
 struct FragOut {
@@ -126,7 +129,19 @@ fn shade(color: vec3<f32>, n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     let ambient = frame.light.z * (0.85 + 0.15 * n.y);
     // Mid gray rather than white so bright lighting does not clip.
     let base = select(color, vec3<f32>(0.5), frame.mode.x > 0.5);
-    var c = base * (frame.light.x * kd + frame.light.y * fd + ambient) + vec3<f32>(frame.light.w * spec);
+    var light = frame.light.x * kd + frame.light.y * fd + ambient;
+    var highlight = frame.light.w * spec;
+    // Toon: the lighting in flat bands between its darkest and brightest
+    // values, no highlights (a preview of the SVG banded style).
+    if frame.mode.y >= 2.0 {
+        let n = frame.mode.y;
+        let lo = frame.light.z * 0.7;
+        let hi = frame.light.z + frame.light.x + frame.light.y;
+        let t = clamp((light - lo) / max(hi - lo, 1e-4), 0.0, 0.999);
+        light = lo + (floor(t * n) + 0.5) / n * (hi - lo);
+        highlight = 0.0;
+    }
+    var c = base * light + vec3<f32>(highlight);
     if frame.shade.w > 0.5 {
         let d = -p.z;
         let dim = clamp((frame.shade.z - d) / max(frame.shade.z - frame.shade.y, 1e-4), 0.0, 1.0);

@@ -185,6 +185,7 @@ pub fn save(s: &mut Session, path: &Path) -> Result<(), CmdError> {
             "lighting": [l.key_intensity, l.fill_intensity, l.ambient_intensity],
             "ambient_occlusion": l.ambient_occlusion,
             "shadows": l.shadows,
+            "toon_bands": l.toon_bands,
             "depth_cue": l.depth_cue,
             "material": [g.material.specular, g.material.exponent],
             "quality": {"antialias": q.antialias, "render_scale": q.render_scale,
@@ -494,6 +495,7 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
         .map_or(gr.silhouette_depth_jump, |v| v as f32);
     if let Some(l) = floats(&g["lighting"]).filter(|v| v.len() == 3) {
         gr.lighting = Lighting {
+            toon_bands: g["toon_bands"].as_u64().unwrap_or(0).min(8) as u32,
             key_intensity: l[0],
             fill_intensity: l[1],
             ambient_intensity: l[2],

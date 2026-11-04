@@ -152,3 +152,76 @@ fn flat_and_raster_styles() {
     assert_eq!(raster.summary.paths, 1);
     rasterize(&raster.text);
 }
+
+/// Mean brightness of all fill colors in an SVG (0..255).
+fn mean_fill(svg: &str) -> f32 {
+    let fills: Vec<f32> = svg
+        .split("fill=\"#")
+        .skip(1)
+        .filter_map(|s| {
+            let h = s.get(..6)?;
+            let v = u32::from_str_radix(h, 16).ok()?;
+            Some(((v >> 16 & 255) + (v >> 8 & 255) + (v & 255)) as f32 / 3.0)
+        })
+        .collect();
+    fills.iter().sum::<f32>() / fills.len().max(1) as f32
+}
+
+#[test]
+fn maps_surfaces_labels_and_depth_cue() {
+    use flexview_core::gaussian::{GaussianParams, gaussian_grid};
+    use flexview_core::volume::VolumeStyle;
+    use flexview_core::{Label, LabelTarget, ModelId};
+    let Some(mut r) = renderer() else { return };
+    let mut scene = scene();
+    let st = &scene.models()[0].structure;
+    let weights = vec![6.0; st.atoms.len()];
+    let grid = gaussian_grid(
+        &st.atoms.coord,
+        &weights,
+        &GaussianParams::for_resolution(6.0),
+    );
+    let map = scene.add_volume("map", grid);
+    {
+        let m = scene.get_mut(ModelId::new(1)).unwrap();
+        m.structure.display.labels.push(Label {
+            target: LabelTarget::Residue(10),
+            text: "A&B".into(),
+            color: None,
+            size: 18.0,
+        });
+    }
+    let set = |scene: &mut Scene, color: [u8; 4], style: VolumeStyle| {
+        let v = scene.get_mut(map).unwrap().volume.as_mut().unwrap();
+        v.display.color = color;
+        v.display.style = style;
+    };
+
+    // Transparent map: a layer of its own with its opacity.
+    set(&mut scene, [100, 149, 237, 128], VolumeStyle::Surface);
+    let doc = r.render_svg(&scene, &options(SvgStyle::Banded)).unwrap();
+    assert!(doc.text.contains("id=\"transparent-surfaces\""));
+    assert!(doc.text.contains("fill-opacity=\"0.50\""));
+    assert!(doc.text.contains(">A&amp;B</text>"), "label as <text>");
+    rasterize(&doc.text);
+
+    // Opaque map: its own group, filled in its color (blue dominant).
+    set(&mut scene, [100, 149, 237, 255], VolumeStyle::Surface);
+    let doc = r.render_svg(&scene, &options(SvgStyle::Flat)).unwrap();
+    assert!(doc.text.contains("id=\"m2-map\""));
+    assert!(doc.text.contains("fill=\"#6495ed\""));
+
+    // Mesh style is reported, not drawn.
+    set(&mut scene, [100, 149, 237, 255], VolumeStyle::Mesh);
+    let doc = r.render_svg(&scene, &options(SvgStyle::Flat)).unwrap();
+    assert!(!doc.text.contains("m2-map"));
+    assert!(doc.summary.notes.iter().any(|n| n.contains("mesh-style")));
+
+    // Depth cue fades fills toward the (white) background.
+    scene.get_mut(map).unwrap().shown = false;
+    let plain = r.render_svg(&scene, &options(SvgStyle::Flat)).unwrap();
+    scene.graphics.lighting.depth_cue = true;
+    let cued = r.render_svg(&scene, &options(SvgStyle::Flat)).unwrap();
+    let (a, b) = (mean_fill(&plain.text), mean_fill(&cued.text));
+    assert!(b > a + 1.0, "depth cue should lighten fills: {a} → {b}");
+}

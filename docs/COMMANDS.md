@@ -69,8 +69,13 @@ attributes (`##name`), more than one attribute test per word.
   when `graphics silhouettes` is on). `banded` (default): `bands` flat shade
   levels from the current lighting, ambient occlusion included; `flat`: one
   display color per residue / atom; `raster`: an embedded image of the
-  render (`supersample`) under vector outlines. Depth cue and specular
-  highlights are not exported. By default there is no background rectangle,
+  render (`supersample`) under vector outlines. Depth cue is exported as a
+  fade of each region toward the background by its mean depth; specular
+  highlights are not. Map and molecular surfaces export in their own groups
+  (`m3-map`, `m2-surface`); transparent surfaces become a layer with
+  `fill-opacity` (`transparent-surfaces`); mesh-style maps are not
+  exported (logged). Labels are editable `<text>` (`labels` group, Ubuntu
+  font as in the viewer, with a halo). By default there is no background rectangle,
   so the figure sits on whatever page it is placed on (**Δ** ChimeraX's
   images default to opaque); `transparentBackground false` adds one in the
   background color. `raster` is always opaque. Large images are traced at a lower scale to
@@ -185,9 +190,9 @@ structures with several polymer chains are colored by chain.
   dark outlines where depth jumps by more than `depthJump` of the scene
   depth. Without arguments, logs the current settings. **Δ** On by default
   (ChimeraX starts with them off).
-- `lighting [default|full|simple|soft|flat|gentle] [intensity x]
+- `lighting [default|full|simple|soft|flat|gentle|toon] [intensity x]
   [fillIntensity x] [ambientIntensity x] [multiShadow n] [shadows true|false]
-  [depthCue true|false]`:
+  [depthCue true|false] [bands n]`:
   lights fixed to the camera (key, fill, ambient) plus ambient occlusion.
   Without arguments, logs the settings. Presets:
   `default` key 0.7, fill 0.3, ambient 0.95 with occlusion;
@@ -195,7 +200,11 @@ structures with several polymer chains are colored by chain.
   key light (2048² shadow map, filtered);
   `simple` key 1, fill 0.5, ambient 0.4, no occlusion (ChimeraX's default look);
   `soft` (= `gentle`) ambient 1.5 with occlusion only;
-  `flat` ambient only. **Δ** flexview's default includes ambient occlusion
+  `flat` ambient only;
+  `toon` (**Δ**): the default lights in 3 flat bands without highlights,
+  ambient occlusion in steps too: a preview of `save x.svg` (banded).
+  `bands n` (2–8, 0 = smooth) sets the number of bands for any preset.
+  **Δ** flexview's default includes ambient occlusion
   (ChimeraX: none until `lighting soft/full`); occlusion is screen-space
   (12 Å radius) rather than ChimeraX's multishadow, so `multiShadow n` only
   turns it on (n > 0) or off (0). `shadows true` adds cast shadows to any

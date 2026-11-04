@@ -166,6 +166,9 @@ pub struct Lighting {
     pub shadows: bool,
     /// Fade distant parts toward the background color.
     pub depth_cue: bool,
+    /// Flat shade bands (`lighting toon`, a preview of the SVG banded
+    /// style); 0 = smooth shading.
+    pub toon_bands: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +183,9 @@ pub enum LightingPreset {
     Soft,
     /// Ambient only, no occlusion (ChimeraX `flat`).
     Flat,
+    /// Default lighting in 3 flat bands, no highlights: how `save x.svg`
+    /// (banded) will look.
+    Toon,
 }
 
 impl LightingPreset {
@@ -190,6 +196,7 @@ impl LightingPreset {
             "simple" => LightingPreset::Simple,
             "soft" | "gentle" => LightingPreset::Soft,
             "flat" => LightingPreset::Flat,
+            "toon" | "bands" | "banded" => LightingPreset::Toon,
             _ => return None,
         })
     }
@@ -198,7 +205,7 @@ impl LightingPreset {
 impl Lighting {
     pub fn preset(p: LightingPreset) -> Lighting {
         let (key, fill, ambient, ao, shadows) = match p {
-            LightingPreset::Default => (0.7, 0.3, 0.95, true, false),
+            LightingPreset::Default | LightingPreset::Toon => (0.7, 0.3, 0.95, true, false),
             LightingPreset::Full => (1.0, 0.2, 0.6, true, true),
             LightingPreset::Simple => (1.0, 0.5, 0.4, false, false),
             LightingPreset::Soft => (0.0, 0.0, 1.5, true, false),
@@ -211,6 +218,7 @@ impl Lighting {
             ambient_occlusion: ao,
             shadows,
             depth_cue: true,
+            toon_bands: if p == LightingPreset::Toon { 3 } else { 0 },
         }
     }
 }

@@ -36,6 +36,8 @@ const SEAM: f32 = 0.5;
 const KIND_ATOM: u8 = 1;
 const KIND_BOND: u8 = 2;
 const KIND_RIBBON: u8 = 3;
+/// Map and molecular surfaces (index: residue of a molecular surface patch).
+const KIND_SURFACE: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SvgStyle {
@@ -63,12 +65,14 @@ pub struct SvgOptions {
     pub transparent_background: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SvgSummary {
     pub paths: usize,
     pub bytes: usize,
     /// The trace scale used (lowered for very large images).
     pub trace_scale: u32,
+    /// What was not exported, for the log.
+    pub notes: Vec<String>,
 }
 
 pub struct SvgDocument {
@@ -100,6 +104,7 @@ impl Renderer {
                 let opts = PassOptions {
                     white: false,
                     outlines: false,
+                    labels: false,
                 };
                 let pixels = self.render_image_with(scene, w, h, o.supersample, opts)?;
                 let mut png = Vec::new();
@@ -369,6 +374,156 @@ fn clean_specks(
     }
 }
 
+/// Per label: how much it shows through the depth cue (1 = not faded),
+/// from its mean view depth, with the viewer's linear ramp; and the fog
+/// color. Parallel over pixel chunks.
+fn label_fade(
+    labels: &[u32],
+    depth: &[f32],
+    [start, end]: [f32; 2],
+    count: usize,
+    fog: [f32; 3],
+) -> (Vec<f32>, [u8; 3]) {
+    let sums = labels
+        .par_chunks(1 << 16)
+        .zip(depth.par_chunks(1 << 16))
+        .map(|(ls, ds)| {
+            let mut acc = vec![(0f64, 0u32); count];
+            for (&l, &d) in ls.iter().zip(ds) {
+                if l != 0 && (l as usize) < count {
+                    acc[l as usize].0 += d as f64;
+                    acc[l as usize].1 += 1;
+                }
+            }
+            acc
+        })
+        .reduce(
+            || vec![(0f64, 0u32); count],
+            |mut a, b| {
+                a.iter_mut().zip(b).for_each(|(x, y)| {
+                    x.0 += y.0;
+                    x.1 += y.1;
+                });
+                a
+            },
+        );
+    let span = (end - start).max(1e-4);
+    let dims = sums
+        .iter()
+        .map(|&(sum, n)| {
+            if n == 0 {
+                1.0
+            } else {
+                ((end - (sum / n as f64) as f32) / span).clamp(0.0, 1.0)
+            }
+        })
+        .collect();
+    let fog = fog.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+    (dims, fog)
+}
+
+/// `color` faded toward the fog color for `label`, if depth cue is on.
+fn faded(fade: &Option<(Vec<f32>, [u8; 3])>, label: u32, color: [u8; 3]) -> [u8; 3] {
+    match fade {
+        Some((dims, fog)) => {
+            let t = dims.get(label as usize).copied().unwrap_or(1.0);
+            std::array::from_fn(|i| {
+                (fog[i] as f32 + (color[i] as f32 - fog[i] as f32) * t).round() as u8
+            })
+        }
+        None => color,
+    }
+}
+
+/// Text labels as editable `<text>` (on top, as on screen): a little right
+/// of and above the anchor, in the label color with a contrasting halo
+/// (`paint-order: stroke`), Ubuntu as in the viewer.
+fn labels_svg(scene: &Scene, w: u32, h: u32, near: f32, far: f32) -> String {
+    let g = &scene.graphics;
+    let bg = g.background;
+    let luminance = |c: Rgba| 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+    let auto = if luminance(bg) < 127.5 {
+        [255, 255, 255, 255]
+    } else {
+        [0, 0, 0, 255]
+    };
+    let mut cam = scene.camera;
+    cam.aspect = w as f32 / h as f32;
+    let vp = cam.projection(near, far) * cam.view_matrix();
+    let mut out = String::new();
+    for m in scene.models().iter().filter(|m| m.shown) {
+        let st = &m.structure;
+        for l in st
+            .display
+            .labels
+            .iter()
+            .filter(|l| st.label_visible(l.target))
+        {
+            let world = m.position.transform_point3(st.label_anchor(l.target));
+            let clip = vp * world.extend(1.0);
+            if clip.w <= 0.0 {
+                continue;
+            }
+            let x = (clip.x / clip.w + 1.0) * 0.5 * w as f32;
+            let y = (1.0 - clip.y / clip.w) * 0.5 * h as f32;
+            if !(0.0..=w as f32).contains(&x) || !(0.0..=h as f32).contains(&y) {
+                continue;
+            }
+            let color = l.color.unwrap_or(auto);
+            let halo = if luminance(color) > 140.0 {
+                ("#000000", 0.67)
+            } else {
+                ("#ffffff", 0.75)
+            };
+            let gap = 4.0;
+            let _ = writeln!(
+                out,
+                "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{:.1}\" fill=\"{}\" \
+                 stroke=\"{}\" stroke-opacity=\"{}\" stroke-width=\"{:.1}\">{}</text>",
+                x + gap,
+                y - gap,
+                l.size,
+                hex(rgb(color)),
+                halo.0,
+                halo.1,
+                (l.size * 0.2).max(1.5),
+                xml_escape(&l.text)
+            );
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "<g id=\"labels\" font-family=\"Ubuntu, Arial, sans-serif\" \
+         paint-order=\"stroke\" stroke-linejoin=\"round\">\n{out}</g>\n"
+    )
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Display color of a traced object: a map's color, a residue's cartoon
+/// color (ribbons, molecular surface patches) or an atom's color.
+fn object_color(m: &flexview_core::Model, kind: u8, index: u32) -> [u8; 3] {
+    if let Some(v) = &m.volume {
+        return rgb(v.display.color);
+    }
+    let d = &m.structure.display;
+    let i = index as usize;
+    match kind {
+        KIND_RIBBON | KIND_SURFACE => d.ribbon_color.get(i),
+        _ => d.atom_color.get(i),
+    }
+    .copied()
+    .map(rgb)
+    .unwrap_or([128; 3])
+}
+
 /// `1` for #1, `1.2` for submodel #1.2 (used in element ids).
 fn tag(id: ModelId) -> String {
     if id.sub == 0 {
@@ -457,10 +612,10 @@ fn build(
                     0 => 0,
                     o => {
                         let ob = objs[o as usize - 1];
-                        if ob.kind == KIND_RIBBON {
-                            0x8000_0000 | ob.slot as u32
-                        } else {
-                            o
+                        match ob.kind {
+                            KIND_RIBBON => 0x8000_0000 | ob.slot as u32,
+                            KIND_SURFACE => 0x4000_0000 | ob.slot as u32,
+                            _ => o,
                         }
                     }
                 })
@@ -498,6 +653,16 @@ fn build(
             (l - 1) / bands + 1
         }
     };
+    // Depth cue: each label fades toward the fog color by its mean depth.
+    let fade = img.depth_cue.map(|(range, fog)| {
+        label_fade(
+            &labels,
+            &img.depth,
+            range,
+            objs.len() * bands as usize + 1,
+            fog,
+        )
+    });
     let silhouettes = g.silhouettes;
     let depth = &img.depth;
     let labels_ref = &labels;
@@ -542,15 +707,7 @@ fn build(
         let Some(m) = scene.get(o.model) else {
             continue;
         };
-        let d = &m.structure.display;
-        let i = o.index as usize;
-        let base = match o.kind {
-            KIND_RIBBON => d.ribbon_color.get(i),
-            _ => d.atom_color.get(i),
-        }
-        .copied()
-        .map(rgb)
-        .unwrap_or([128; 3]);
+        let base = object_color(m, o.kind, o.index);
         for (b, level) in levels.iter().enumerate() {
             colors[k * bands as usize + b + 1] =
                 base.map(|c| (c as f32 * level).round().clamp(0.0, 255.0) as u8);
@@ -575,6 +732,8 @@ fn build(
         };
         let residue = match o.kind {
             KIND_RIBBON => o.index,
+            // After the model's residues, in their own group.
+            KIND_SURFACE => u32::MAX,
             _ => m
                 .structure
                 .atoms
@@ -587,7 +746,8 @@ fn build(
             KIND_RIBBON => 0,
             KIND_BOND => 1,
             KIND_ATOM => 2,
-            _ => 3,
+            KIND_SURFACE => 3,
+            _ => 4,
         };
         let mo = order.get(&o.model).copied().unwrap_or(usize::MAX);
         entries.push((mo, residue, rank, o.index, *label, ri));
@@ -598,6 +758,7 @@ fn build(
     let inv = 1.0 / s as f32;
     let mut out = String::with_capacity(1 << 20);
     let mut paths = 0usize;
+    let mut d = String::new();
     let _ = write!(
         out,
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -629,9 +790,9 @@ fn build(
         let mut cur_model: Option<usize> = None;
         let mut cur_chain: Option<u32> = None;
         let mut cur_res: Option<u32> = None;
+        let mut in_surface = false;
         let models = scene.models();
-        let mut d = String::new();
-        for &(mo, residue, _, _, label, ri) in &entries {
+        for &(mo, residue, rank, _, label, ri) in &entries {
             let m = &models[mo];
             let st = &m.structure;
             let chain = st
@@ -644,6 +805,10 @@ fn build(
                 if cur_res.is_some() {
                     out.push_str("</g>\n</g>\n");
                 }
+                if in_surface {
+                    out.push_str("</g>\n");
+                    in_surface = false;
+                }
                 if cur_model.is_some() {
                     out.push_str("</g>\n");
                 }
@@ -655,6 +820,30 @@ fn build(
                 cur_model = Some(mo);
                 cur_chain = None;
                 cur_res = None;
+            }
+            if rank == 3 {
+                // A map's or molecular surface's patches: one group.
+                if !in_surface {
+                    if cur_res.is_some() {
+                        out.push_str("</g>\n</g>\n");
+                        cur_res = None;
+                        cur_chain = None;
+                    }
+                    let what = if m.volume.is_some() { "map" } else { "surface" };
+                    let id = unique_id(&mut used, format!("m{}-{what}", tag(m.id)));
+                    let _ = writeln!(out, "<g id=\"{id}\">");
+                    in_surface = true;
+                }
+                d.clear();
+                for lp in &tr.regions[ri].1 {
+                    path::region_loop(&mut d, &tr, lp, inv);
+                }
+                if !d.is_empty() {
+                    let c = hex(faded(&fade, label, colors[label as usize]));
+                    let _ = writeln!(out, "<path fill=\"{c}\" stroke=\"{c}\" d=\"{d}\"/>");
+                    paths += 1;
+                }
+                continue;
             }
             let chain_name = st
                 .chains
@@ -697,14 +886,90 @@ fn build(
             if d.is_empty() {
                 continue;
             }
-            let c = hex(colors[label as usize]);
+            let c = hex(faded(&fade, label, colors[label as usize]));
             let _ = writeln!(out, "<path fill=\"{c}\" stroke=\"{c}\" d=\"{d}\"/>");
             paths += 1;
         }
         if cur_res.is_some() {
             out.push_str("</g>\n</g>\n");
         }
+        if in_surface {
+            out.push_str("</g>\n");
+        }
         if cur_model.is_some() {
+            out.push_str("</g>\n");
+        }
+    }
+
+    // Transparent surfaces: their own planar map over the opaque one, one
+    // label per (model, color), filled with the surface's opacity.
+    if let (Some(ov), None) = (&img.overlay, raster_png) {
+        let mean_level = levels.iter().sum::<f32>() / levels.len().max(1) as f32;
+        let (ov_obj, ov_objs) = objects(ov, &img.slots);
+        let mut keys: HashMap<(u16, [u8; 3]), u32> = HashMap::new();
+        let mut fills: Vec<(ModelId, [u8; 3], f32)> = Vec::new();
+        let label_of: Vec<u32> = ov_objs
+            .iter()
+            .map(|o| {
+                let Some(m) = scene.get(o.model) else {
+                    return 0;
+                };
+                let c = object_color(m, o.kind, o.index);
+                let alpha = match (&m.volume, &m.surface) {
+                    (Some(v), _) => v.display.color[3] as f32 / 255.0,
+                    (None, Some(s)) => 1.0 - s.transparency,
+                    _ => 1.0,
+                };
+                *keys.entry((o.slot, c)).or_insert_with(|| {
+                    fills.push((o.model, c, alpha));
+                    fills.len() as u32
+                })
+            })
+            .collect();
+        let mut ov_labels: Vec<u32> = ov_obj
+            .par_iter()
+            .map(|&o| if o == 0 { 0 } else { label_of[o as usize - 1] })
+            .collect();
+        clean_specks(&mut ov_labels, tw, th, 1, speck, 0);
+        let ov_fade = match (img.depth_cue, &img.overlay_depth) {
+            (Some((range, fog)), Some(depth)) => {
+                Some(label_fade(&ov_labels, depth, range, fills.len() + 1, fog))
+            }
+            _ => None,
+        };
+        let ov_tr = trace(
+            &Labels {
+                width: tw,
+                height: th,
+                data: &ov_labels,
+            },
+            |_, _| false,
+            |_, _| edge_fit,
+        );
+        let mut body = String::new();
+        for (label, loops) in &ov_tr.regions {
+            if *label == 0 || *label == OUTSIDE {
+                continue;
+            }
+            let (_, c, alpha) = fills[*label as usize - 1];
+            d.clear();
+            for lp in loops {
+                path::region_loop(&mut d, &ov_tr, lp, inv);
+            }
+            if d.is_empty() {
+                continue;
+            }
+            let c = c.map(|v| (v as f32 * mean_level).round().clamp(0.0, 255.0) as u8);
+            let c = hex(faded(&ov_fade, *label, c));
+            let _ = writeln!(
+                body,
+                "<path fill=\"{c}\" fill-opacity=\"{alpha:.2}\" d=\"{d}\"/>"
+            );
+            paths += 1;
+        }
+        if !body.is_empty() {
+            out.push_str("<g id=\"transparent-surfaces\">\n");
+            out.push_str(&body);
             out.push_str("</g>\n");
         }
     }
@@ -759,6 +1024,11 @@ fn build(
         }
         out.push_str("</g>\n");
     }
+    let text = labels_svg(scene, o.width, o.height, img.near, img.far);
+    if !text.is_empty() {
+        paths += text.matches("<text").count();
+        out.push_str(&text);
+    }
     out.push_str("</svg>\n");
     let bytes = out.len();
     SvgDocument {
@@ -767,6 +1037,15 @@ fn build(
             paths,
             bytes,
             trace_scale: s,
+            notes: if img.meshes > 0 {
+                vec![format!(
+                    "{} mesh-style map{} not exported (use style surface)",
+                    img.meshes,
+                    if img.meshes == 1 { "" } else { "s" }
+                )]
+            } else {
+                Vec::new()
+            },
         },
     }
 }

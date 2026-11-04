@@ -17,6 +17,8 @@ struct Post {
     // silhouettes on, selection outline width (px), anything selected,
     // ambient occlusion strength (0 = off)
     flags: vec4<f32>,
+    // x: toon bands (0 = smooth)
+    extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> post: Post;
@@ -74,7 +76,12 @@ fn fs_main(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         if weight > 1e-3 {
-            let ao = sum / weight;
+            var ao = sum / weight;
+            // Toon: occlusion in flat steps too, like the SVG's bands.
+            if post.extra.x >= 2.0 {
+                let n = post.extra.x;
+                ao = min((floor(ao * n) + 1.0) / n, 1.0);
+            }
             color *= mix(1.0, ao, post.flags.w);
         }
     }
