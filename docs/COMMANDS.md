@@ -380,6 +380,19 @@ front.
   the donor hydrogen ≥ 120° − `angleSlop` when hydrogens are present, else
   heavy-atom angles at donor and acceptor ≥ 90° − `angleSlop`.
 - `~contacts`, `~clashes`, `~hbonds` `[name n]`: remove their lines.
+- `measure sasa [spec] [probeRadius 1.4] [sum spec]` (ChimeraX): solvent
+  accessible area (Shrake–Rupley, 256 points per atom, van der Waals radii
+  + probe); `sum` also reports the part of it from a subset. Logs
+  `Solvent accessible area for #1 & protein (1102 atoms) = 6871.8`.
+- `measure buriedarea spec withAtoms2 spec [probeRadius 1.4]` (ChimeraX):
+  area buried between two sets, (A + B − AB) / 2, e.g. a binder and its
+  target in separate models.
+- `interfaces [spec] [probeRadius 1.4] [areaCutoff 300]
+  [interfaceResidueAreaCutoff 15] [select false]` (ChimeraX): buried areas
+  between all chain pairs (also across models), largest first:
+  `1 buried areas: #2/A #2/B 228`. `select true` selects the residues that
+  bury at least the residue cutoff. Water is left out. **Δ** no contact
+  graph window.
 
 ## Density maps and surfaces
 

@@ -1311,3 +1311,34 @@ fn measurements_contacts_and_hbonds() {
     assert_eq!(group(&s, "contacts"), None);
     let _ = std::fs::remove_file(testdata().join("pb.fvs"));
 }
+
+#[test]
+fn areas_and_interfaces() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 1a0m.pdb").unwrap();
+    run(&mut s, "measure sasa #1 & protein sum #1:10-15").unwrap();
+    let log = s.log.text();
+    assert!(
+        log.contains("Solvent accessible area for #1 & protein (1102 atoms) = "),
+        "{log}"
+    );
+    assert!(
+        log.contains("Solvent accessible area for #1:10-15 ("),
+        "{log}"
+    );
+    // The two chains of 1a0m bury about 230 A2: below the default cutoff.
+    run(&mut s, "log clear; interfaces #2").unwrap();
+    assert!(s.log.text().contains("0 buried areas"));
+    run(&mut s, "interfaces #2 areaCutoff 100 select true").unwrap();
+    let log = s.log.text();
+    assert!(log.contains("1 buried areas: #2/A #2/B 2"), "{log}");
+    assert!(s.scene.selection.atom_count() > 20);
+    run(&mut s, "measure buriedarea #2/A withAtoms2 #2/B").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("Buried area between #2/A and #2/B = 22")
+    );
+    // Across models: two copies of one chain side by side bury nothing.
+    assert!(run(&mut s, "interfaces #2/A").is_err(), "one chain");
+}

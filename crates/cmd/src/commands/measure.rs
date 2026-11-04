@@ -422,3 +422,281 @@ pub fn remove_named(s: &mut Session, a: &mut Args, default: &str) -> Result<(), 
     s.scene.pseudobonds.retain(|g| g.name != name);
     Ok(())
 }
+
+/// Atoms of a selection for area calculations: references, scene
+/// positions and radii (van der Waals + probe).
+struct AreaAtoms {
+    refs: Vec<AtomRef>,
+    centers: Vec<Vec3>,
+    radii: Vec<f32>,
+}
+
+fn area_atoms(scene: &Scene, sel: &Selection, probe: f32, keep_water: bool) -> AreaAtoms {
+    let mut out = AreaAtoms {
+        refs: Vec::new(),
+        centers: Vec::new(),
+        radii: Vec::new(),
+    };
+    for (id, mask) in sel.iter() {
+        let Some(m) = scene.get(id) else { continue };
+        let st = &m.structure;
+        for (a, &on) in mask.iter().enumerate() {
+            let r = st.atoms.residue[a] as usize;
+            if on && (keep_water || st.residues.kind[r] != ResidueKind::Water) {
+                out.refs.push((id, a as u32));
+                out.centers.push(m.scene_coord(a));
+                out.radii
+                    .push(st.atoms.element[a].data().vdw_radius + probe);
+            }
+        }
+    }
+    out
+}
+
+/// Five significant digits (ChimeraX's area precision).
+fn g5(v: f32) -> String {
+    let digits = if v.abs() < 1.0 {
+        5
+    } else {
+        (4 - v.abs().log10().floor() as i32).max(0) as usize
+    };
+    let s = format!("{v:.digits$}");
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
+fn count_atoms(n: usize) -> String {
+    format!("{n} atom{}", if n == 1 { "" } else { "s" })
+}
+
+/// `measure sasa [spec] [probeRadius 1.4] [sum spec]` (ChimeraX).
+pub fn measure_sasa(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let (spec, name) = match a.spec_with_text()? {
+        Some((spec, text)) => (Some(spec), text),
+        None => (None, "all atoms".to_string()),
+    };
+    let kw = a.keywords(&["probeRadius", "sum"])?;
+    let probe: f32 = kw.parse("probeRadius")?.unwrap_or(1.4);
+    let sel = resolve(s, spec.as_ref());
+    let atoms = area_atoms(&s.scene, &sel, probe, true);
+    if atoms.refs.is_empty() {
+        return Err(CmdError::Failed("no atoms specified".into()));
+    }
+    let areas = flexview_core::sasa::sphere_areas(&atoms.centers, &atoms.radii);
+    let total: f32 = areas.iter().sum();
+    s.log.info(format!(
+        "Solvent accessible area for {name} ({}) = {}",
+        count_atoms(atoms.refs.len()),
+        g5(total)
+    ));
+    if let Some(sum_text) = kw.str("sum") {
+        let part = resolve(s, Some(&flexview_core::atomspec::parse(sum_text)?));
+        let mut n = 0;
+        let mut area = 0.0;
+        for (r, v) in atoms.refs.iter().zip(&areas) {
+            if part.mask(r.0).is_some_and(|m| m[r.1 as usize]) {
+                n += 1;
+                area += v;
+            }
+        }
+        s.log.info(format!(
+            "Solvent accessible area for {sum_text} ({}) of {name} ({}) = {}",
+            count_atoms(n),
+            count_atoms(atoms.refs.len()),
+            g5(area)
+        ));
+    }
+    Ok(())
+}
+
+/// `measure buriedarea spec withAtoms2 spec [probeRadius 1.4]` (ChimeraX):
+/// accessible area lost when the two sets come together, halved.
+pub fn measure_buried(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let (spec, first) = a
+        .spec_with_text()?
+        .ok_or_else(|| CmdError::Usage("give the first atoms".into()))?;
+    let kw = a.keywords(&["withAtoms2", "probeRadius"])?;
+    let other = kw
+        .str("withAtoms2")
+        .ok_or_else(|| CmdError::Usage("give the second atoms with withAtoms2".into()))?
+        .to_string();
+    let probe: f32 = kw.parse("probeRadius")?.unwrap_or(1.4);
+    let s1 = resolve(s, Some(&spec));
+    let s2 = resolve(s, Some(&flexview_core::atomspec::parse(&other)?));
+    let a1 = area_atoms(&s.scene, &s1, probe, false);
+    let a2 = area_atoms(&s.scene, &s2, probe, false);
+    if a1.refs.is_empty() || a2.refs.is_empty() {
+        return Err(CmdError::Failed("no atoms specified".into()));
+    }
+    let sum = |v: Vec<f32>| v.iter().sum::<f32>();
+    let area1 = sum(flexview_core::sasa::sphere_areas(&a1.centers, &a1.radii));
+    let area2 = sum(flexview_core::sasa::sphere_areas(&a2.centers, &a2.radii));
+    let centers: Vec<Vec3> = a1.centers.iter().chain(&a2.centers).copied().collect();
+    let radii: Vec<f32> = a1.radii.iter().chain(&a2.radii).copied().collect();
+    let both = sum(flexview_core::sasa::sphere_areas(&centers, &radii));
+    s.log.info(format!(
+        "Buried area between {first} and {other} = {}\n\
+         area of {first} = {}, area of {other} = {}, area of both = {}",
+        g5(0.5 * (area1 + area2 - both)),
+        g5(area1),
+        g5(area2),
+        g5(both)
+    ));
+    Ok(())
+}
+
+/// A chain's atoms for `interfaces`.
+struct ChainGroup {
+    name: String,
+    atoms: AreaAtoms,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+/// One chain pair: indices, buried area, atoms that lost area.
+type BuriedPair = (usize, usize, f32, Vec<(AtomRef, f32)>);
+
+/// `interfaces [spec] [probeRadius 1.4] [areaCutoff 300]
+/// [interfaceResidueAreaCutoff 15] [select false]` (ChimeraX): buried
+/// areas between chains (also across models), largest first.
+pub fn interfaces(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    use rayon::prelude::*;
+    let spec = a.spec()?;
+    let kw = a.keywords(&[
+        "probeRadius",
+        "areaCutoff",
+        "interfaceResidueAreaCutoff",
+        "select",
+    ])?;
+    let probe: f32 = kw.parse("probeRadius")?.unwrap_or(1.4);
+    let cutoff: f32 = kw.parse("areaCutoff")?.unwrap_or(300.0);
+    let res_cutoff: f32 = kw.parse("interfaceResidueAreaCutoff")?.unwrap_or(15.0);
+    let select = kw
+        .str("select")
+        .map(parse_bool)
+        .transpose()?
+        .unwrap_or(false);
+    let sel = resolve(s, spec.as_ref());
+    // One group per (model, chain ID), water left out.
+    let mut groups: Vec<ChainGroup> = Vec::new();
+    for (id, mask) in sel.iter() {
+        let Some(m) = s.scene.get(id) else { continue };
+        let st = &m.structure;
+        let mut by_chain: Vec<(String, Vec<bool>)> = Vec::new();
+        for (at, &on) in mask.iter().enumerate() {
+            if !on {
+                continue;
+            }
+            let r = st.atoms.residue[at] as usize;
+            let chain = st.chains.id[st.residues.chain[r] as usize]
+                .as_str()
+                .trim()
+                .to_string();
+            let k = match by_chain.iter().position(|(c, _)| *c == chain) {
+                Some(k) => k,
+                None => {
+                    by_chain.push((chain, vec![false; mask.len()]));
+                    by_chain.len() - 1
+                }
+            };
+            by_chain[k].1[at] = true;
+        }
+        for (chain, cmask) in by_chain {
+            let mut csel = Selection::new();
+            csel.set_mask(id, cmask);
+            let atoms = area_atoms(&s.scene, &csel, probe, false);
+            if atoms.refs.is_empty() {
+                continue;
+            }
+            let lo = atoms
+                .centers
+                .iter()
+                .fold(Vec3::splat(f32::INFINITY), |a, &b| a.min(b));
+            let hi = atoms
+                .centers
+                .iter()
+                .fold(Vec3::splat(f32::NEG_INFINITY), |a, &b| a.max(b));
+            groups.push(ChainGroup {
+                name: format!("{id}/{chain}"),
+                atoms,
+                lo,
+                hi,
+            });
+        }
+    }
+    if groups.len() < 2 {
+        return Err(CmdError::Failed(
+            "interfaces needs at least two chains".into(),
+        ));
+    }
+    let alone: Vec<Vec<f32>> = groups
+        .par_iter()
+        .map(|g| flexview_core::sasa::sphere_areas(&g.atoms.centers, &g.atoms.radii))
+        .collect();
+    let reach = Vec3::splat(2.0 * (2.3 + probe));
+    let pairs: Vec<(usize, usize)> = (0..groups.len())
+        .flat_map(|i| (i + 1..groups.len()).map(move |j| (i, j)))
+        .filter(|&(i, j)| {
+            let (a, b) = (&groups[i], &groups[j]);
+            (a.lo - reach).cmple(b.hi).all() && (b.lo - reach).cmple(a.hi).all()
+        })
+        .collect();
+    let results: Vec<BuriedPair> = pairs
+        .par_iter()
+        .map(|&(i, j)| {
+            let (a, b) = (&groups[i].atoms, &groups[j].atoms);
+            let centers: Vec<Vec3> = a.centers.iter().chain(&b.centers).copied().collect();
+            let radii: Vec<f32> = a.radii.iter().chain(&b.radii).copied().collect();
+            let both = flexview_core::sasa::sphere_areas(&centers, &radii);
+            let before = alone[i].iter().chain(&alone[j]);
+            let refs = a.refs.iter().chain(&b.refs);
+            let lost: Vec<(AtomRef, f32)> = refs
+                .zip(before.zip(&both).map(|(x, y)| x - y))
+                .filter(|(_, d)| *d > 0.0)
+                .map(|(r, d)| (*r, d))
+                .collect();
+            let buried = 0.5 * lost.iter().map(|(_, d)| d).sum::<f32>();
+            (i, j, buried, lost)
+        })
+        .collect();
+    let mut found: Vec<&BuriedPair> = results.iter().filter(|r| r.2 >= cutoff).collect();
+    found.sort_by(|x, y| y.2.total_cmp(&x.2));
+    let list: Vec<String> = found
+        .iter()
+        .map(|(i, j, area, _)| format!("{} {} {:.0}", groups[*i].name, groups[*j].name, area))
+        .collect();
+    s.log
+        .info(format!("{} buried areas: {}", found.len(), list.join(", ")));
+    if select {
+        // Residues burying at least the residue cutoff in a reported pair.
+        let mut residue_area: std::collections::HashMap<(ModelId, u32), f32> = Default::default();
+        for (_, _, _, lost) in &found {
+            for &((id, at), d) in lost {
+                let r = s
+                    .scene
+                    .get(id)
+                    .map_or(0, |m| m.structure.atoms.residue[at as usize]);
+                *residue_area.entry((id, r)).or_default() += d;
+            }
+        }
+        let mut sel = Selection::new();
+        for m in s.scene.models() {
+            let st = &m.structure;
+            let mask: Vec<bool> = (0..st.atoms.len())
+                .map(|at| {
+                    residue_area
+                        .get(&(m.id, st.atoms.residue[at]))
+                        .is_some_and(|&v| v >= res_cutoff)
+                })
+                .collect();
+            sel.set_mask(m.id, mask);
+        }
+        let n = sel.atom_count();
+        s.scene.selection = sel;
+        s.log.info(format!("Selected {n} interface atoms"));
+    }
+    Ok(())
+}

@@ -110,6 +110,11 @@ impl Args {
     /// Consume the longest run of tokens that look like an atom specifier.
     /// `None` when there is none (commands then usually mean "everything").
     pub fn spec(&mut self) -> Result<Option<Spec>, CmdError> {
+        Ok(self.spec_with_text()?.map(|(spec, _)| spec))
+    }
+
+    /// [`Self::spec`] and the text it was written as (for log messages).
+    pub fn spec_with_text(&mut self) -> Result<Option<(Spec, String)>, CmdError> {
         let start = self.pos;
         while self.peek().is_some_and(atomspec::is_spec_token) {
             self.pos += 1;
@@ -118,7 +123,8 @@ impl Args {
             return Ok(None);
         }
         let text = self.toks[start..self.pos].join(" ");
-        Ok(Some(atomspec::parse(&text)?))
+        let spec = atomspec::parse(&text)?;
+        Ok(Some((spec, text)))
     }
 
     /// Parse the remaining tokens as `keyword value` pairs. Keywords are

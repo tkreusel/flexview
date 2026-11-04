@@ -19,6 +19,7 @@ pub mod motion;
 pub mod name;
 pub mod pae;
 pub mod residue;
+pub mod sasa;
 pub mod scene;
 pub mod selection;
 pub mod sequence;

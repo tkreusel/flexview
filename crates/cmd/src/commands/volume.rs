@@ -202,8 +202,16 @@ pub(crate) fn color_maps(s: &mut Session, ids: &[ModelId], c: flexview_core::Rgb
 
 /// `measure mapstats [spec]` (ChimeraX): minimum, maximum, mean, SD, RMS.
 pub fn measure(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if a.eat("sasa") {
+        return super::measure::measure_sasa(s, a);
+    }
+    if a.eat("buriedarea") {
+        return super::measure::measure_buried(s, a);
+    }
     if !a.eat("mapstats") {
-        return Err(CmdError::Usage("expected \"mapstats\"".into()));
+        return Err(CmdError::Usage(
+            "expected \"mapstats\", \"sasa\" or \"buriedarea\"".into(),
+        ));
     }
     let ids = maps_of(s, a)?;
     a.finish()?;

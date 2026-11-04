@@ -382,6 +382,13 @@ pub static COMMANDS: &[CommandDef] = &[
         |s, a| measure::remove_named(s, a, "hbonds"),
     ),
     def(
+        "interfaces",
+        &[],
+        "interfaces [spec] [probeRadius 1.4] [areaCutoff 300] [interfaceResidueAreaCutoff 15] [select false]",
+        "buried areas between chains (also across models)",
+        measure::interfaces,
+    ),
+    def(
         "volume",
         &[],
         "volume [spec] [level v | rmsLevel x | sdLevel x] [color c] [style surface|mesh] [step n] [transparency 0-1] [show|hide]",
@@ -398,8 +405,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "measure",
         &[],
-        "measure mapstats [spec]",
-        "map value statistics",
+        "measure mapstats [spec] | measure sasa [spec] [probeRadius 1.4] [sum spec] | measure buriedarea spec withAtoms2 spec [probeRadius 1.4]",
+        "map statistics, solvent accessible and buried areas",
         volume::measure,
     ),
     def(
