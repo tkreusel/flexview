@@ -9,6 +9,7 @@
 //! terminal or script without a display.
 
 mod app;
+mod history;
 mod pae_plot;
 mod saver;
 mod sequence;

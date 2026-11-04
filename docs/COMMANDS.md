@@ -431,6 +431,10 @@ a helper process (the conda env `flexview` by default), not inside.
 - Startup: `~/.flexview/startup.cxc` runs before the files and `--cmd` of
   the command line (window and `--nogui`); `--nostartup` skips it.
   `$FLEXVIEW_HOME` replaces `~/.flexview`.
+- Command history: commands typed in the command line are kept in
+  `~/.flexview/history.txt`, so ↑/↓ reach commands from earlier runs (the
+  last 1000; ChimeraX keeps its history too). Toolbar buttons and
+  `--cmd` are not recorded.
 
 ## Selection and misc
 

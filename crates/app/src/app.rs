@@ -96,11 +96,12 @@ impl FlexviewApp {
                 .log
                 .error("No GPU renderer: wgpu could not be initialized".to_string()),
         }
+        let history = crate::history::load(&session.config_dir);
         FlexviewApp {
             session,
             viewport,
             input: String::new(),
-            history: Vec::new(),
+            history,
             history_pos: None,
             focus_command_line: true,
             cursor_to_end: false,
@@ -920,6 +921,7 @@ impl FlexviewApp {
                     if !text.trim().is_empty() {
                         if self.history.last() != Some(&text) {
                             self.history.push(text.clone());
+                            crate::history::append(&self.session.config_dir, &text);
                         }
                         self.execute(&text);
                     }
