@@ -94,6 +94,16 @@ fn every_lighting_preset_renders() {
         .display
         .style = VolumeStyle::Mesh;
     let glass = scene.add_volume("glass", grid);
+    // Pseudobonds (dashed, with a distance label) between two atoms.
+    let first = scene.models()[0].id;
+    scene.set_pseudobonds(flexview_core::PseudobondGroup {
+        name: "distances".into(),
+        color: [255, 215, 0, 255],
+        radius: 0.1,
+        dashes: 9,
+        show_distance: true,
+        bonds: vec![((first, 0), (first, 40))],
+    });
     scene
         .get_mut(glass)
         .unwrap()

@@ -7,6 +7,7 @@ pub mod atomspec;
 pub mod camera;
 pub mod color;
 pub mod connectivity;
+pub mod contacts;
 pub mod dssp;
 pub mod element;
 pub mod gaussian;
@@ -32,7 +33,7 @@ pub use name::Name;
 pub use residue::{ResidueKind, SecStruct};
 pub use scene::{
     Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, ModelSource,
-    Quality, Scene,
+    PseudobondGroup, Quality, Scene,
 };
 pub use selection::Selection;
 pub use structure::{

@@ -1255,3 +1255,59 @@ fn zone_specifiers() {
         "nothing to measure from"
     );
 }
+
+#[test]
+fn measurements_contacts_and_hbonds() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 1a0m.pdb").unwrap();
+    let group = |s: &Session, name: &str| {
+        s.scene
+            .pseudobonds
+            .iter()
+            .find(|g| g.name == name)
+            .map(|g| g.bonds.len())
+    };
+    // Distance, angle and torsion take atoms in the order written.
+    run(&mut s, "distance #1:10@CA #1:60@CA").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("Distance between #1/A SER 10 CA and #1/A TRP 60 CA: 10.721Å")
+    );
+    assert_eq!(group(&s, "distances"), Some(1));
+    run(
+        &mut s,
+        "angle #1:10@N #1:10@CA #1:10@C; torsion #1:10@N #1:10@CA #1:10@C #1:11@N",
+    )
+    .unwrap();
+    let log = s.log.text();
+    assert!(log.contains("Angle between #1/A SER 10 N, #1/A SER 10 CA and #1/A SER 10 C: 111."));
+    assert!(log.contains("Torsion angle for atoms #1/A SER 10 N"));
+    assert!(run(&mut s, "distance #1@CA").is_err());
+    // The flavin's phosphate sits on backbone NH of residues 10-15.
+    run(
+        &mut s,
+        "hbonds #1:FMN restrict cross reveal true select true",
+    )
+    .unwrap();
+    let n = group(&s, "hbonds").unwrap();
+    assert!(n >= 15, "{n}");
+    assert!(s.log.text().contains(&format!("{n} hydrogen bonds found")));
+    assert!(s.scene.selection.atom_count() > n);
+    // Contacts between the two chains of 1a0m; clashes are a subset.
+    run(&mut s, "contacts #2/A restrict #2/B").unwrap();
+    let c = group(&s, "contacts").unwrap();
+    assert!(c > 10, "{c}");
+    run(&mut s, "clashes #2/A restrict #2/B").unwrap();
+    assert!(group(&s, "clashes").unwrap_or(0) < c);
+    // Sessions keep the lines; ~ removes them; closing a model drops its.
+    run(&mut s, "save pb.fvs; close; open pb.fvs").unwrap();
+    assert_eq!(group(&s, "distances"), Some(1));
+    assert_eq!(group(&s, "hbonds"), Some(n));
+    run(&mut s, "~hbonds; ~distance").unwrap();
+    assert_eq!(group(&s, "hbonds"), None);
+    assert_eq!(group(&s, "distances"), None);
+    run(&mut s, "close #2").unwrap();
+    assert_eq!(group(&s, "contacts"), None);
+    let _ = std::fs::remove_file(testdata().join("pb.fvs"));
+}

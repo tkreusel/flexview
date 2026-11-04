@@ -270,6 +270,20 @@ impl Material {
     }
 }
 
+/// Dashed lines between atoms, possibly in different models (ChimeraX
+/// pseudobonds: `distance`, `contacts`, `clashes`, `hbonds`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PseudobondGroup {
+    pub name: String,
+    pub color: Rgba,
+    pub radius: f32,
+    /// Dashes per bond (0 = solid).
+    pub dashes: u32,
+    /// Label each bond with its length (distances).
+    pub show_distance: bool,
+    pub bonds: Vec<(crate::contacts::AtomRef, crate::contacts::AtomRef)>,
+}
+
 /// What `tile` changed, so `tile off` can undo it.
 #[derive(Clone, Debug, Default)]
 pub struct Tiling {
@@ -291,6 +305,8 @@ pub struct Scene {
     /// Set by `tile`: positions to restore (`tile off`) and the models
     /// that move and rotate as one (a map with its structure).
     pub tiling: Option<Tiling>,
+    /// Pseudobond groups by name, drawn in scene coordinates.
+    pub pseudobonds: Vec<PseudobondGroup>,
     pub graphics: Graphics,
     /// Running `turn`/`move`/`roll` motions, advanced once per frame.
     pub motions: Vec<crate::motion::Motion>,
@@ -410,8 +426,21 @@ impl Scene {
         self.models.insert(at, model);
     }
 
+    /// Replace (or add) the pseudobond group of this name; an empty group
+    /// is removed.
+    pub fn set_pseudobonds(&mut self, group: PseudobondGroup) {
+        self.pseudobonds.retain(|g| g.name != group.name);
+        if !group.bonds.is_empty() {
+            self.pseudobonds.push(group);
+        }
+    }
+
     pub fn remove(&mut self, id: ModelId) -> Option<Model> {
         let i = self.models.iter().position(|m| m.id == id)?;
+        for g in &mut self.pseudobonds {
+            g.bonds.retain(|(a, b)| a.0 != id && b.0 != id);
+        }
+        self.pseudobonds.retain(|g| !g.bonds.is_empty());
         self.revision += 1;
         self.selection.remove_model(id);
         Some(self.models.remove(i))

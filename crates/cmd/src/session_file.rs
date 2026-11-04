@@ -192,6 +192,16 @@ pub fn save(s: &mut Session, path: &Path) -> Result<(), CmdError> {
                         "ribbon_divisions": q.ribbon_divisions},
         },
         "aliases": s.aliases,
+        "pseudobonds": scene.pseudobonds.iter().map(|g| json!({
+            "name": g.name,
+            "color": color_value(g.color),
+            "radius": g.radius,
+            "dashes": g.dashes,
+            "show_distance": g.show_distance,
+            "bonds": g.bonds.iter().map(|(a, b)| json!([
+                a.0.top, a.0.sub, a.1, b.0.top, b.0.sub, b.1
+            ])).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
         "models": models,
     });
     let text = serde_json::to_string(&doc).map_err(|e| CmdError::Failed(e.to_string()))?;
@@ -434,6 +444,32 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
             let pos = Affine3A::from_cols_array(&p.try_into().expect("12 floats"));
             s.scene.set_position(id, pos);
         }
+    }
+
+    // Pseudobonds (distances, contacts, H-bonds), where both atoms exist.
+    s.scene.pseudobonds.clear();
+    for g in doc["pseudobonds"].as_array().into_iter().flatten() {
+        let atom =
+            |top: &Value, sub: &Value, a: &Value| -> Option<flexview_core::contacts::AtomRef> {
+                let id = ModelId::sub(top.as_u64()? as u32, sub.as_u64()? as u32);
+                let a = a.as_u64()? as u32;
+                let m = s.scene.get(id)?;
+                ((a as usize) < m.structure.atoms.len()).then_some((id, a))
+            };
+        let bonds = g["bonds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| Some((atom(&b[0], &b[1], &b[2])?, atom(&b[3], &b[4], &b[5])?)))
+            .collect();
+        s.scene.set_pseudobonds(flexview_core::PseudobondGroup {
+            name: g["name"].as_str().unwrap_or("pseudobonds").to_string(),
+            color: color_of(&g["color"]).unwrap_or([255, 215, 0, 255]),
+            radius: g["radius"].as_f64().unwrap_or(0.1) as f32,
+            dashes: g["dashes"].as_u64().unwrap_or(6) as u32,
+            show_distance: g["show_distance"].as_bool().unwrap_or(false),
+            bonds,
+        });
     }
 
     // Molecular surfaces are recomputed (all chains in parallel).

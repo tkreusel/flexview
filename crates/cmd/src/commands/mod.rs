@@ -9,6 +9,7 @@ mod graphics;
 mod label;
 mod loops;
 mod matchmaker;
+mod measure;
 mod misc;
 mod select;
 mod series;
@@ -309,6 +310,76 @@ pub static COMMANDS: &[CommandDef] = &[
         "info models [spec] | info sequence [spec]",
         "list models with length, mean pLDDT and RMSD, or print sequences",
         series::info,
+    ),
+    def(
+        "distance",
+        &[],
+        "distance spec (two atoms) | distance delete [spec]",
+        "measure and show a distance",
+        measure::distance,
+    ),
+    def(
+        "~distance",
+        &[],
+        "~distance [spec]",
+        "remove distances",
+        measure::undistance,
+    ),
+    def(
+        "angle",
+        &[],
+        "angle spec (three atoms)",
+        "measure an angle",
+        measure::angle,
+    ),
+    def(
+        "torsion",
+        &[],
+        "torsion spec (four atoms)",
+        "measure a dihedral angle",
+        measure::torsion,
+    ),
+    def(
+        "contacts",
+        &[],
+        "contacts [spec] [restrict cross|both|any|spec] [interModel true] [intraMol true] [intraRes false] [overlapCutoff -0.4] [hbondAllowance 0] [reveal false] [select false] [makePseudobonds true] [log false] [color c] [radius r] [dashes n] [name n]",
+        "find atoms in contact (van der Waals overlap)",
+        measure::contacts_cmd,
+    ),
+    def(
+        "~contacts",
+        &[],
+        "~contacts [name n]",
+        "remove contact lines",
+        |s, a| measure::remove_named(s, a, "contacts"),
+    ),
+    def(
+        "clashes",
+        &[],
+        "clashes [spec] [restrict …] [overlapCutoff 0.6] [hbondAllowance 0.4] … (as contacts)",
+        "find clashing atoms",
+        measure::clashes,
+    ),
+    def(
+        "~clashes",
+        &[],
+        "~clashes [name n]",
+        "remove clash lines",
+        |s, a| measure::remove_named(s, a, "clashes"),
+    ),
+    def(
+        "hbonds",
+        &[],
+        "hbonds [spec] [restrict cross|both|any|spec] [interModel true] [intraMol true] [intraRes false] [distSlop 0.4] [angleSlop 20] [reveal false] [select false] [makePseudobonds true] [log false] [color c] [radius r] [dashes n] [name n]",
+        "find hydrogen bonds",
+        measure::hbonds_cmd,
+    ),
+    def(
+        "~hbonds",
+        &[],
+        "~hbonds [name n]",
+        "remove hydrogen bond lines",
+        |s, a| measure::remove_named(s, a, "hbonds"),
     ),
     def(
         "volume",

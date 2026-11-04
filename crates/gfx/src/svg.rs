@@ -670,6 +670,147 @@ fn labels_svg(scene: &Scene, w: u32, h: u32, near: f32, far: f32) -> String {
     )
 }
 
+/// Pseudobonds (distances, contacts, H-bonds) as dashed `<line>`s on top,
+/// one group per pseudobond group, and distance labels as `<text>`. Width:
+/// the line's diameter at its depth (at least 1 px).
+fn pseudobonds_svg(scene: &Scene, w: u32, h: u32, g: &Globals) -> String {
+    if scene.pseudobonds.is_empty() {
+        return String::new();
+    }
+    let (near, far) = (g.near, g.far);
+    // Whether a point at output (x, y) and view depth d is in front of
+    // what the frame shows there.
+    let visible = |x: f32, y: f32, d: f32| -> bool {
+        let Some((depth, [dw, dh])) = &g.depth else {
+            return true;
+        };
+        let (sx, sy) = (*dw as f32 / w as f32, *dh as f32 / h as f32);
+        let (px, py) = ((x * sx) as isize, (y * sy) as isize);
+        if px < 0 || py < 0 || px >= *dw as isize || py >= *dh as isize {
+            return true;
+        }
+        d <= depth[py as usize * dw + px as usize] + 0.3
+    };
+    let mut cam = scene.camera;
+    cam.aspect = w as f32 / h as f32;
+    let vp = cam.projection(near, far) * cam.view_matrix();
+    let focal = h as f32 / (2.0 * (cam.fov_y * 0.5).tan());
+    let project = |p: flexview_core::glam::Vec3| {
+        let c = vp * p.extend(1.0);
+        (c.w > 0.0).then(|| {
+            (
+                (c.x / c.w + 1.0) * 0.5 * w as f32,
+                (1.0 - c.y / c.w) * 0.5 * h as f32,
+                c.w,
+            )
+        })
+    };
+    let bg = scene.graphics.background;
+    let lum = 0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32;
+    let text_color = if lum < 127.5 { "#ffffff" } else { "#000000" };
+    let mut out = String::new();
+    for grp in &scene.pseudobonds {
+        let mut body = String::new();
+        let mut labels = String::new();
+        for &(a, b) in &grp.bonds {
+            let (Some(ma), Some(mb)) = (scene.get(a.0), scene.get(b.0)) else {
+                continue;
+            };
+            if !ma.shown || !mb.shown {
+                continue;
+            }
+            let (p, q) = (ma.scene_coord(a.1 as usize), mb.scene_coord(b.1 as usize));
+            let (Some((x0, y0, d0)), Some((x1, y1, d1))) = (project(p), project(q)) else {
+                continue;
+            };
+            let width = (2.0 * grp.radius * focal / (0.5 * (d0 + d1))).max(1.0);
+            let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+            let seg = if grp.dashes > 0 {
+                len / (2 * grp.dashes - 1) as f32
+            } else {
+                0.0
+            };
+            // Visible stretches (sampled about every output pixel); each
+            // keeps the dash pattern's phase from the line's start.
+            let n = (len.ceil() as usize).clamp(2, 4000);
+            let at = |t: f32| {
+                let pt = p.lerp(q, t);
+                project(pt).unwrap_or((0.0, 0.0, f32::INFINITY))
+            };
+            let mut start: Option<f32> = None;
+            for k in 0..=n {
+                let t = k as f32 / n as f32;
+                let (x, y, d) = at(t);
+                let vis = visible(x, y, d);
+                match (vis, start) {
+                    (true, None) => start = Some(t),
+                    (false, Some(t0)) | (true, Some(t0)) if !vis || k == n => {
+                        let t1 = if vis {
+                            t
+                        } else {
+                            (k as f32 - 1.0).max(0.0) / n as f32
+                        };
+                        if t1 > t0 {
+                            let (ax, ay, _) = at(t0);
+                            let (bx, by, _) = at(t1);
+                            let dash = if seg > 0.0 {
+                                format!(
+                                    " stroke-dasharray=\"{seg:.2}\" stroke-dashoffset=\"{:.2}\"",
+                                    -(t0 * len)
+                                )
+                            } else {
+                                String::new()
+                            };
+                            let _ = writeln!(
+                                body,
+                                "<line x1=\"{ax:.1}\" y1=\"{ay:.1}\" x2=\"{bx:.1}\" y2=\"{by:.1}\"                                  stroke-width=\"{width:.2}\"{dash}/>"
+                            );
+                        }
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if grp.show_distance {
+                let _ = writeln!(
+                    labels,
+                    "<text x=\"{:.1}\" y=\"{:.1}\">{:.3}Å</text>",
+                    0.5 * (x0 + x1) + 4.0,
+                    0.5 * (y0 + y1) - 4.0,
+                    p.distance(q)
+                );
+            }
+        }
+        if body.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "<g id=\"pseudobonds-{}\" stroke=\"{}\" stroke-linecap=\"butt\">",
+            id_part(&grp.name),
+            hex(rgb(grp.color))
+        );
+        out.push_str(&body);
+        out.push_str(
+            "</g>
+",
+        );
+        if !labels.is_empty() {
+            let _ = writeln!(
+                out,
+                "<g id=\"labels-{}\" font-family=\"Ubuntu, Arial, sans-serif\" font-size=\"18\"                  fill=\"{text_color}\">",
+                id_part(&grp.name)
+            );
+            out.push_str(&labels);
+            out.push_str(
+                "</g>
+",
+            );
+        }
+    }
+    out
+}
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -777,6 +918,9 @@ struct Globals {
     near: f32,
     far: f32,
     meshes: usize,
+    /// The frame's depth (whole frame, at `depth_size`), kept only when
+    /// there are pseudobonds: their lines are cut where geometry is in front.
+    depth: Option<(Vec<f32>, [usize; 2])>,
 }
 
 /// Shade-band surfaces: a model's ribbon is one surface, its map or
@@ -889,6 +1033,7 @@ impl Globals {
             near: img.near,
             far: img.far,
             meshes: img.meshes,
+            depth: (!scene.pseudobonds.is_empty()).then(|| (img.depth.clone(), [w, h])),
         }
     }
 
@@ -1370,6 +1515,11 @@ fn assemble(
             paths += 1;
         }
         out.push_str("</g>\n");
+    }
+    let lines = pseudobonds_svg(scene, w, h, g);
+    if !lines.is_empty() {
+        paths += lines.matches("<line").count();
+        out.push_str(&lines);
     }
     let text = labels_svg(scene, w, h, g.near, g.far);
     if !text.is_empty() {

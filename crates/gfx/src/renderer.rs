@@ -89,6 +89,10 @@ struct SurfaceJob {
     result: std::sync::mpsc::Receiver<flexview_core::isosurface::SurfaceMesh>,
 }
 
+/// The pseudobond lines of the scene (distances, contacts, H-bonds), drawn
+/// as one internal model in scene coordinates.
+const OVERLAY: ModelId = ModelId::sub(u32::MAX, 0);
+
 /// A model to rebuild: previous (ribbon key, LOD) if any, and the target LOD.
 type RebuildJob<'a> = (&'a Model, Option<(u64, Lod)>, Lod);
 
@@ -796,12 +800,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.pick_frame_bind_group, &[]);
-            let drawn: Vec<&GpuModel> = scene
-                .models()
-                .iter()
-                .filter(|m| m.shown)
-                .filter_map(|m| self.models.get(&m.id))
-                .collect();
+            let drawn = self.drawn(scene, false);
             draw_models(&mut pass, pipes, &drawn, None);
         }
         let ids_rb = self.copy_out(
@@ -1014,7 +1013,8 @@ impl Renderer {
 
     fn sync(&mut self, scene: &Scene, size: [u32; 2]) {
         let start = Instant::now();
-        self.models.retain(|id, _| scene.get(*id).is_some());
+        self.models
+            .retain(|id, _| *id == OVERLAY || scene.get(*id).is_some());
         let sel_rev = scene.selection.revision();
         let targets = Self::target_lods(scene, size);
         let total: usize = scene
@@ -1059,11 +1059,82 @@ impl Renderer {
             }
         }
         self.sync_surfaces(scene);
+        self.sync_overlay(scene, sel_rev);
         self.stats.rebuild_ms = if jobs.is_empty() {
             0.0
         } else {
             start.elapsed().as_secs_f32() * 1000.0
         };
+    }
+
+    /// Models to draw this frame; `overlay`: with the pseudobond lines.
+    fn drawn(&self, scene: &Scene, overlay: bool) -> Vec<&GpuModel> {
+        let mut drawn: Vec<&GpuModel> = scene
+            .models()
+            .iter()
+            .filter(|m| m.shown)
+            .filter_map(|m| self.models.get(&m.id))
+            .collect();
+        if overlay && !scene.pseudobonds.is_empty() {
+            drawn.extend(self.models.get(&OVERLAY));
+        }
+        drawn
+    }
+
+    /// Dashed cylinders for every pseudobond whose atoms' models are shown,
+    /// in scene coordinates (rebuilt each frame: they follow moving models).
+    fn sync_overlay(&mut self, scene: &Scene, sel_rev: u64) {
+        if scene.pseudobonds.is_empty() {
+            self.models.remove(&OVERLAY);
+            return;
+        }
+        let mut cylinders = Vec::new();
+        for g in &scene.pseudobonds {
+            for &(a, b) in &g.bonds {
+                let (Some(ma), Some(mb)) = (scene.get(a.0), scene.get(b.0)) else {
+                    continue;
+                };
+                let n = (ma.structure.atoms.len(), mb.structure.atoms.len());
+                if !ma.shown || !mb.shown || a.1 as usize >= n.0 || b.1 as usize >= n.1 {
+                    continue;
+                }
+                let (p, q) = (ma.scene_coord(a.1 as usize), mb.scene_coord(b.1 as usize));
+                let mut dash = |t0: f32, t1: f32| {
+                    cylinders.push(CylinderInstance {
+                        p0: p.lerp(q, t0).to_array(),
+                        radius: g.radius,
+                        p1: p.lerp(q, t1).to_array(),
+                        flags: 0,
+                        color0: g.color,
+                        color1: g.color,
+                        atom0: 0,
+                        atom1: 0,
+                    });
+                };
+                if g.dashes == 0 {
+                    dash(0.0, 1.0);
+                } else {
+                    let seg = 1.0 / (2 * g.dashes - 1) as f32;
+                    for k in 0..g.dashes {
+                        let t0 = 2.0 * k as f32 * seg;
+                        dash(t0, t0 + seg);
+                    }
+                }
+            }
+        }
+        self.upload(
+            Built {
+                id: OVERLAY,
+                revision: 0,
+                spheres: Vec::new(),
+                cylinders,
+                colors: Vec::new(),
+                ribbon: Some((0, Lod::for_total_residues(1), RibbonMesh::default())),
+                local_bounds: None,
+                surface_draw: SurfaceDraw::Hidden,
+            },
+            sel_rev,
+        );
     }
 
     /// Bring each shown map's surface up to date: compute it here when
@@ -1452,12 +1523,7 @@ impl Renderer {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.pick_frame_bind_group, &[]);
-        let drawn: Vec<&GpuModel> = scene
-            .models()
-            .iter()
-            .filter(|m| m.shown)
-            .filter_map(|m| self.models.get(&m.id))
-            .collect();
+        let drawn = self.drawn(scene, false);
         draw_models(&mut pass, pipes, &drawn, None);
     }
 
@@ -1517,6 +1583,49 @@ impl Renderer {
             }
             out.push(ModelLabels {
                 id: m.id,
+                instances,
+            });
+        }
+        // Distance labels at the middle of each line (scene coordinates).
+        let mut instances = Vec::new();
+        for g in scene.pseudobonds.iter().filter(|g| g.show_distance) {
+            for &(a, b) in &g.bonds {
+                let (Some(ma), Some(mb)) = (scene.get(a.0), scene.get(b.0)) else {
+                    continue;
+                };
+                if !ma.shown || !mb.shown {
+                    continue;
+                }
+                let (p, q) = (ma.scene_coord(a.1 as usize), mb.scene_coord(b.1 as usize));
+                let text = format!("{:.3}Å", p.distance(q));
+                let px = (18.0 * scale).round() as u32;
+                let Some(r) = self.labels.atlas.get(&text, px) else {
+                    continue;
+                };
+                let at = ATLAS_SIZE as f32;
+                let halo = if auto[0] > 128 {
+                    [0, 0, 0, 170]
+                } else {
+                    [255, 255, 255, 190]
+                };
+                instances.push(LabelInstance {
+                    anchor: p.lerp(q, 0.5).to_array(),
+                    offset: [4.0 * scale, 4.0 * scale],
+                    size: [r.w as f32, r.h as f32],
+                    uv: [
+                        r.x as f32 / at,
+                        r.y as f32 / at,
+                        (r.x + r.w) as f32 / at,
+                        (r.y + r.h) as f32 / at,
+                    ],
+                    color: auto,
+                    halo,
+                });
+            }
+        }
+        if !instances.is_empty() {
+            out.push(ModelLabels {
+                id: OVERLAY,
                 instances,
             });
         }
@@ -1683,6 +1792,20 @@ impl Renderer {
             self.queue
                 .write_buffer(&gm.uniform, 0, bytemuck::bytes_of(&u));
         }
+        // Pseudobonds are in scene coordinates.
+        if !scene.pseudobonds.is_empty() {
+            if let Some(gm) = self.models.get(&OVERLAY) {
+                self.slots.push(OVERLAY);
+                let slot = (self.slots.len() as u32).min(u16::MAX as u32);
+                let u = ModelUniform {
+                    model_view: view.to_cols_array_2d(),
+                    normal_mat: view.inverse().transpose().to_cols_array_2d(),
+                    id: [slot, 1.0f32.to_bits(), 0, 0],
+                };
+                self.queue
+                    .write_buffer(&gm.uniform, 0, bytemuck::bytes_of(&u));
+            }
+        }
     }
 
     /// Scene pass and post pass into `target`. Returns the frame uniform.
@@ -1765,12 +1888,7 @@ impl Renderer {
             .write_buffer(&target.post_buffer, 0, bytemuck::bytes_of(&post));
 
         self.write_model_uniforms(scene, setup.view);
-        let drawn: Vec<&GpuModel> = scene
-            .models()
-            .iter()
-            .filter(|m| m.shown)
-            .filter_map(|m| self.models.get(&m.id))
-            .collect();
+        let drawn = self.drawn(scene, true);
 
         if let Some(m) = shadow_mat {
             self.encode_shadow(encoder, &setup, m, &drawn);

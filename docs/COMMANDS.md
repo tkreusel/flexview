@@ -344,6 +344,43 @@ one row per polymer chain:
   on the diagonal, both ranges off it (ChimeraX). PAE is kept in sessions
   (the JSON is re-read).
 
+## Measurements and contacts
+
+Lines between atoms (pseudobonds) can join atoms in different models (a
+binder and its target), follow the models when they move, are kept in
+sessions, and export to SVG as dashed `<line>`s cut where geometry is in
+front.
+
+- `distance spec` (two atoms, ChimeraX): a gold dashed line labeled with
+  the distance; logs `Distance between #1/A SER 10 CA and #1/A TRP 60 CA:
+  10.721Å`. `~distance [spec]` (`distance delete`) removes all, or those
+  touching `spec`.
+- `angle spec` (three atoms, angle at the middle one) and `torsion spec`
+  (four atoms): logged. Atoms count in the order written
+  (`angle :10@N :10@CA :10@C`).
+- `contacts [spec] [restrict any|cross|both|spec] [interModel true]
+  [intraMol true] [intraRes false] [overlapCutoff -0.4] [hbondAllowance 0]
+  [reveal false] [select false] [makePseudobonds true] [log false]
+  [color forestgreen] [radius 0.075] [dashes 6] [name contacts]` (ChimeraX):
+  atom pairs whose van der Waals radii overlap by at least the cutoff
+  (overlap = r₁ + r₂ − d; N/O pairs get `hbondAllowance` subtracted);
+  atoms 4 or fewer bonds apart are skipped. `restrict cross`: one atom in
+  the spec, the other outside; `both`: both inside; a spec: the other atom
+  there (`contacts #2/A restrict #2/B`). `reveal` shows the atoms involved
+  (side chains or backbone), `select` selects them, `log` lists every pair.
+  Logs `N contacts`.
+- `clashes …`: the same with `overlapCutoff 0.6 hbondAllowance 0.4`,
+  medium orchid lines.
+- `hbonds [spec] [restrict …] [interModel true] [intraMol true] [intraRes
+  false] [distSlop 0.4] [angleSlop 20] [reveal] [select] [makePseudobonds]
+  [log] [color deepskyblue] [radius 0.075] [dashes 6] [name hbonds]`: logs
+  `N hydrogen bonds found`. **Δ** simpler than ChimeraX's per-type
+  criteria: N/O donors and acceptors by residue and atom name (ligand and
+  nucleic N/O may do either), donor–acceptor ≤ 3.2 Å + `distSlop`, angle at
+  the donor hydrogen ≥ 120° − `angleSlop` when hydrogens are present, else
+  heavy-atom angles at donor and acceptor ≥ 90° − `angleSlop`.
+- `~contacts`, `~clashes`, `~hbonds` `[name n]`: remove their lines.
+
 ## Density maps and surfaces
 
 - `open map.mrc` (also `.map .ccp4 .mrcs`, gzipped too), `open emdb:1080`
