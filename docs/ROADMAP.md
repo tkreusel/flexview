@@ -133,7 +133,7 @@ Renderer follow-ups (from M1)
 - [x] `turn` options (`frames`, `models`, `center`), `move`, `roll`,
       `stop`, `wait`
 
-## M2b: SVG vector export (built in parallel with M2)
+## M2b: SVG vector export (built in parallel with M2) ✅ done 2026-11-04
 
 Goal: `save fig.svg` writes a real vector figure, editable in Illustrator /
 Inkscape, grouped by model / chain / residue. None of ChimeraX, PyMOL or
@@ -157,7 +157,9 @@ what is visible, not with triangle count). See DECISIONS.md.
       looking at exports. 60 tiled 3fx2 at 1920×1080: 5 s, 4.9 MB
 - [x] Viewer preview of the same look (`lighting toon`, `lighting bands n`)
 - [x] Depth cue in SVG (per-region fade toward the background)
-- [ ] Trace large images in tiles instead of lowering `traceScale`
+- [x] Trace large images in tiles instead of lowering `traceScale` (margin
+      cropped before tracing; thresholds, colors and depths from one
+      overview, so no seams)
 - [x] Faster export for 100+ models: speck cleanup in parallel stripes,
       row-parallel blur, sampled percentiles, parallel loop scan and path
       text (`FLEXVIEW_SVG_TIMING=1` prints phase times). 100 tiled 3fx2 at

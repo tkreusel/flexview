@@ -225,3 +225,67 @@ fn maps_surfaces_labels_and_depth_cue() {
     let (a, b) = (mean_fill(&plain.text), mean_fill(&cued.text));
     assert!(b > a + 1.0, "depth cue should lighten fills: {a} → {b}");
 }
+
+/// Fraction of covered pixels in one image without a covered pixel within
+/// one pixel in the other (both ways), for `w`×`h` RGBA images.
+fn coverage_mismatch(a: &[u8], b: &[u8], w: i32, h: i32) -> f32 {
+    let cov =
+        |img: &[u8]| -> Vec<bool> { img.chunks_exact(4).map(|p| !is_background(p)).collect() };
+    let (ca, cb) = (cov(a), cov(b));
+    let near = |c: &[bool], x: i32, y: i32| {
+        (-1..=1).any(|dy| {
+            (-1..=1).any(|dx| {
+                let (nx, ny) = (x + dx, y + dy);
+                nx >= 0 && ny >= 0 && nx < w && ny < h && c[(ny * w + nx) as usize]
+            })
+        })
+    };
+    let (mut missing, mut total) = (0u32, 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            for (p, q) in [(&ca, &cb), (&cb, &ca)] {
+                if p[i] {
+                    total += 1;
+                    missing += !near(q, x, y) as u32;
+                }
+            }
+        }
+    }
+    missing as f32 / total.max(1) as f32
+}
+
+#[test]
+fn tiled_trace_matches_the_render() {
+    let Some(mut r) = renderer() else { return };
+    let (w, h) = (800u32, 600u32);
+    let mut scene = scene();
+    scene.camera.aspect = w as f32 / h as f32;
+    scene.view_all();
+    // 8× would be 30 M trace pixels: traced in tiles at full scale.
+    let o = SvgOptions {
+        width: w,
+        height: h,
+        trace_scale: 8,
+        ..options(SvgStyle::Banded)
+    };
+    let doc = r.render_svg(&scene, &o).unwrap();
+    assert_eq!(doc.summary.trace_scale, 8, "not lowered");
+    // One group per residue even though residues span tiles.
+    assert_eq!(doc.text.matches("id=\"m1-A-50\"").count(), 1);
+    assert!(!doc.text.contains("m1-A-50_2"));
+    let png = r.render_image(&scene, w, h, 3).unwrap();
+    let tree = resvg::usvg::Tree::from_str(&doc.text, &resvg::usvg::Options::default()).unwrap();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).unwrap();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    let miss = coverage_mismatch(&png, pixmap.data(), w as i32, h as i32);
+    assert!(
+        miss < 0.01,
+        "{:.2}% of covered pixels unmatched",
+        miss * 100.0
+    );
+}

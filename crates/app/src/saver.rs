@@ -61,12 +61,6 @@ fn save_svg(
         msg.push_str("; ");
         msg.push_str(note);
     }
-    if sum.trace_scale < req.trace_scale {
-        msg.push_str(&format!(
-            " (traced at {}× to limit memory)",
-            sum.trace_scale
-        ));
-    }
     Ok(msg)
 }
 

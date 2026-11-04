@@ -200,3 +200,18 @@ The body takes the rest of the line, as alias definitions do.
   Euclidean distance transform; near the atoms the exact atom depth is
   used, removing the quarter-voxel outward bias of the grid distances.
 
+## 2026-11-04: SVG tiles share one overview
+
+Large SVG exports used to lower `traceScale` to bound memory, losing
+precision exactly where it matters (posters). They are now traced in tiles
+at full scale. Two things would show seams if each tile decided alone:
+shade-band thresholds (percentiles of the lighting) and depth-cue fades
+(mean depth per region). Both now come from one overview render of the
+whole frame at the largest scale that fits, keyed by object, so a residue
+gets the same bands and fade in every tile; per-tile margins (8 trace px
+per output px) keep blurring, speck merging and screen-space occlusion
+from seeing the tile edge, and are cropped off before tracing. Regions cut
+by a tile edge abut exactly; the 0.5 px seam stroke every fill already has
+hides the antialiasing line. Cost: about 3× the time at 1080p for 2.25×
+the trace pixels (100 tiled models: ~1.8 s).
+

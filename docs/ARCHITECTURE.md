@@ -167,7 +167,15 @@ and file size follows the visible boundary length (a 138-residue protein
 is about 300 KB; 60 tiled copies about 5 MB).
 
 1. **Trace images** (`Renderer::render_trace`) at `traceScale`× the output
-   size (default 3, lowered so at most 16 M pixels are traced): the pick
+   size (default 3). Beyond 16 M trace pixels the frame is traced in tiles
+   at full scale: `Renderer::frame_region` crops the projection to one
+   tile (plus an 8×scale-pixel margin for blur, specks and occlusion,
+   cropped off before tracing); band thresholds and colors, object depths
+   (depth cue) and transparent-surface depths come once from an overview
+   at the largest scale that fits (`Globals`), so tiles match; each tile
+   returns finished path strings (`TileOut`) placed at its offset, and
+   `assemble` sorts all of them into one model › chain › residue tree.
+   The pick
    pipelines draw IDs (model, kind, residue/atom) over the whole frame and
    the depth is read back; for shade bands, a normal scene + post pass with
    `PassOptions { white: true }` draws every surface mid gray without

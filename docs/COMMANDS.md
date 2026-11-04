@@ -78,8 +78,9 @@ attributes (`##name`), more than one attribute test per word.
   font as in the viewer, with a halo). By default there is no background rectangle,
   so the figure sits on whatever page it is placed on (**Δ** ChimeraX's
   images default to opaque); `transparentBackground false` adds one in the
-  background color. `raster` is always opaque. Large images are traced at a lower scale to
-  bound memory (logged). The log line gives size, path count and time.
+  background color. `raster` is always opaque. Large images are traced in tiles at full
+  `traceScale` (memory stays bounded; tiles share band thresholds, colors
+  and depth fades, so there are no seams). The log line gives size, path count and time.
 - `save file.fvs` / `open file.fvs`: **Δ** flexview session (ChimeraX
   `.cxs` is not readable). Saves the model list (source file and model
   number within it), ids, names, positions, shown state, colors, display

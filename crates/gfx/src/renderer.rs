@@ -142,6 +142,9 @@ pub struct Renderer {
     stats: FrameStats,
     adapter_info: String,
     surface_jobs: HashMap<ModelId, SurfaceJob>,
+    /// Draw only part of a larger frame (SVG tiles): the full frame size
+    /// and this part's top-left corner, in pixels.
+    pub(crate) frame_region: Option<([u32; 2], [u32; 2])>,
     /// Compute surfaces on this thread (images: the result must be in the
     /// picture) or in the background (the window: keep drawing the old one).
     blocking_surfaces: bool,
@@ -387,6 +390,7 @@ impl Renderer {
             stats: FrameStats::default(),
             adapter_info,
             surface_jobs: HashMap::new(),
+            frame_region: None,
             blocking_surfaces: true,
         }
     }
@@ -1295,7 +1299,10 @@ impl Renderer {
 
     fn setup_frame(&self, scene: &Scene, size: [u32; 2], white: bool) -> FrameSetup {
         let mut cam = scene.camera;
-        cam.aspect = size[0] as f32 / size[1] as f32;
+        cam.aspect = match self.frame_region {
+            Some((full, _)) => full[0] as f32 / full[1] as f32,
+            None => size[0] as f32 / size[1] as f32,
+        };
         let spheres: Vec<Sphere> = scene
             .models()
             .iter()
@@ -1311,7 +1318,23 @@ impl Renderer {
         let bounds = union_spheres(&spheres);
         let (near, far) = cam.near_far(bounds);
         let view = cam.view_matrix();
-        let proj = cam.projection(near, far);
+        let mut proj = cam.projection(near, far);
+        if let Some((full, [x0, y0])) = self.frame_region {
+            // Map this part of the full frame onto the whole viewport.
+            let (sx, sy) = (
+                full[0] as f32 / size[0] as f32,
+                full[1] as f32 / size[1] as f32,
+            );
+            let bx = sx - 1.0 - 2.0 * x0 as f32 / size[0] as f32;
+            let by = 1.0 - sy + 2.0 * y0 as f32 / size[1] as f32;
+            let crop = Mat4::from_cols(
+                flexview_core::glam::Vec4::new(sx, 0.0, 0.0, 0.0),
+                flexview_core::glam::Vec4::new(0.0, sy, 0.0, 0.0),
+                flexview_core::glam::Vec4::new(0.0, 0.0, 1.0, 0.0),
+                flexview_core::glam::Vec4::new(bx, by, 0.0, 1.0),
+            );
+            proj = crop * proj;
+        }
         let g = &scene.graphics;
         let bg = rgba_f32(g.background);
         let key = Vec3::new(0.577, -0.577, -0.577).normalize();

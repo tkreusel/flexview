@@ -24,32 +24,32 @@ pub fn num(out: &mut String, v: f32) {
     }
 }
 
-fn point(out: &mut String, p: P, s: f32) {
-    num(out, p[0] * s);
+fn point(out: &mut String, p: P, s: f32, off: P) {
+    num(out, p[0] * s + off[0]);
     out.push(' ');
-    num(out, p[1] * s);
+    num(out, p[1] * s + off[1]);
 }
 
-fn seg(out: &mut String, sg: &Seg, s: f32) {
+fn seg(out: &mut String, sg: &Seg, s: f32, off: P) {
     match sg {
         Seg::Line(_, b) => {
             out.push('L');
-            point(out, *b, s);
+            point(out, *b, s, off);
         }
         Seg::Cubic(_, c1, c2, b) => {
             out.push('C');
-            point(out, *c1, s);
+            point(out, *c1, s, off);
             out.push(' ');
-            point(out, *c2, s);
+            point(out, *c2, s, off);
             out.push(' ');
-            point(out, *b, s);
+            point(out, *b, s, off);
         }
     }
 }
 
 /// One closed subpath for a region loop. `s` converts trace pixels to
-/// output units.
-pub fn region_loop(out: &mut String, trace: &Trace, lp: &[(u32, bool)], s: f32) {
+/// output units; `off` is added after (where a tile starts).
+pub fn region_loop(out: &mut String, trace: &Trace, lp: &[(u32, bool)], s: f32, off: P) {
     let mut started = false;
     for &(i, rev) in lp {
         let c = &trace.chains[i as usize];
@@ -63,16 +63,16 @@ pub fn region_loop(out: &mut String, trace: &Trace, lp: &[(u32, bool)], s: f32) 
             } else {
                 c.curve[0].start()
             };
-            point(out, first, s);
+            point(out, first, s, off);
             started = true;
         }
         if rev {
             for sg in c.curve.iter().rev() {
-                seg(out, &sg.reversed(), s);
+                seg(out, &sg.reversed(), s, off);
             }
         } else {
             for sg in &c.curve {
-                seg(out, sg, s);
+                seg(out, sg, s, off);
             }
         }
     }
@@ -82,14 +82,14 @@ pub fn region_loop(out: &mut String, trace: &Trace, lp: &[(u32, bool)], s: f32) 
 }
 
 /// An open (or, for closed chains, closed) subpath along one chain.
-pub fn chain(out: &mut String, c: &Chain, s: f32) {
+pub fn chain(out: &mut String, c: &Chain, s: f32, off: P) {
     let Some(first) = c.curve.first() else {
         return;
     };
     out.push('M');
-    point(out, first.start(), s);
+    point(out, first.start(), s, off);
     for sg in &c.curve {
-        seg(out, sg, s);
+        seg(out, sg, s, off);
     }
     if c.closed {
         out.push('Z');
