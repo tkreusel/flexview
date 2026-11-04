@@ -20,14 +20,21 @@ are marked **Δ**.
 | `@@bfactor>50`, `@@element=O`, `@@name=C*`, `@@occupancy<1` | atom attribute tests |
 | `::name=ALA`, `::number<=20`, `::ss_type=1` (0 coil, 1 helix, 2 strand), `::ss_id=3` | residue attribute tests |
 | `#1/A@@bfactor>70` | hierarchy combined with an attribute test |
+| `:LIG @<5`, `:LIG :<5`, `#2 #<10` | zones: atoms / whole residues / whole models within 5 Å of the atoms before the operator, in any model (`@>5` … beyond) |
 | `~x`, `x & y`, `x \| y`, `x y`, `( )` | not, and, or, union (precedence: `~`, juxtaposition, `&`, `\|`) |
 
 Attribute tests compare with `= == != < <= > >=`; names (`element`, `name`)
 allow `= !=` with `*`/`?` wildcards, case-insensitive. `hide H` hides
 hydrogens.
 
-**Δ not yet:** zones (`@<5`), residue insertion codes (`:10A`), model
-attributes (`##name`), more than one attribute test per word.
+Zones (ChimeraX): the operator applies to everything before it in the
+sequence (`#1/B :<5` = residues within 5 Å of chain B), includes the
+reference atoms themselves for `<`, and looks across models, so
+`#2 & (#1 :<4)` is the part of #2 near #1. Write the distance attached
+(`:<5`, not `:< 5`).
+
+**Δ not yet:** residue insertion codes (`:10A`), model attributes
+(`##name`), more than one attribute test per word.
 
 ## Files
 

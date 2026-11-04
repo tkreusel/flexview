@@ -15,6 +15,8 @@
 //! Chain IDs are case-sensitive; residue and atom names are not and accept
 //! `*` / `?` wildcards. See docs/COMMANDS.md for what is not supported yet.
 
+use std::collections::HashMap;
+
 use thiserror::Error;
 
 use crate::element::Element;
@@ -31,6 +33,39 @@ pub enum Spec {
     Not(Box<Spec>),
     Union(Vec<Spec>),
     Intersect(Vec<Spec>),
+    /// Atoms, residues or models within (or beyond) a distance of the
+    /// atoms of `of`, in any model (ChimeraX `@<5`, `:<5`, `#>10`).
+    Zone {
+        of: Box<Spec>,
+        level: ZoneLevel,
+        within: bool,
+        distance: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneLevel {
+    Atom,
+    Residue,
+    Model,
+}
+
+/// `@<5` → (atom level, within, 5.0); `:>2.5`, `#<10` likewise.
+fn parse_zone(w: &str) -> Option<(ZoneLevel, bool, f32)> {
+    let mut chars = w.chars();
+    let level = match chars.next()? {
+        '@' => ZoneLevel::Atom,
+        ':' => ZoneLevel::Residue,
+        '#' => ZoneLevel::Model,
+        _ => return None,
+    };
+    let within = match chars.next()? {
+        '<' => true,
+        '>' => false,
+        _ => return None,
+    };
+    let d: f32 = chars.as_str().parse().ok()?;
+    (d.is_finite() && d >= 0.0).then_some((level, within, d))
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -198,7 +233,7 @@ pub fn parse(s: &str) -> Result<Spec, SpecError> {
 /// Commands use this to find where the specifier ends and keywords begin.
 pub fn is_spec_token(tok: &str) -> bool {
     let core = tok.trim_start_matches(['~', '(']).trim_end_matches(')');
-    if core.is_empty() || core == "&" || core == "|" {
+    if core.is_empty() || core == "&" || core == "|" || parse_zone(core).is_some() {
         return true;
     }
     parse(core).is_ok()
@@ -245,8 +280,29 @@ impl Parser {
 
     fn seq(&mut self, after: char) -> Result<Spec, SpecError> {
         let mut terms = Vec::new();
-        while let Some(t) = self.unary()? {
-            terms.push(t);
+        loop {
+            // A zone operator applies to everything before it in the sequence.
+            if let Some(Tok::Word(w)) = self.toks.get(self.pos) {
+                if let Some((level, within, distance)) = parse_zone(w) {
+                    self.pos += 1;
+                    let of = match terms.len() {
+                        0 => return Err(SpecError::Empty(if within { '<' } else { '>' })),
+                        1 => terms.pop().unwrap(),
+                        _ => Spec::Union(std::mem::take(&mut terms)),
+                    };
+                    terms.push(Spec::Zone {
+                        of: Box::new(of),
+                        level,
+                        within,
+                        distance,
+                    });
+                    continue;
+                }
+            }
+            match self.unary()? {
+                Some(t) => terms.push(t),
+                None => break,
+            }
         }
         match terms.len() {
             0 => Err(SpecError::Empty(after)),
@@ -526,9 +582,87 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
     rec(pattern.as_bytes(), text.as_bytes())
 }
 
+/// Reference atoms of zone specs, hashed once per `resolve` (zones look at
+/// every model, and `resolve` evaluates model by model).
+#[derive(Default)]
+struct ZoneCache {
+    grids: std::cell::RefCell<Vec<(*const Spec, f32, std::rc::Rc<ZoneGrid>)>>,
+}
+
+impl ZoneCache {
+    fn grid(&self, of: &Spec, scene: &Scene, distance: f32) -> std::rc::Rc<ZoneGrid> {
+        let key = of as *const Spec;
+        if let Some((_, _, g)) = self
+            .grids
+            .borrow()
+            .iter()
+            .find(|(k, d, _)| *k == key && *d == distance)
+        {
+            return g.clone();
+        }
+        let sel = of.resolve(scene);
+        let mut points = Vec::new();
+        for (id, mask) in sel.iter() {
+            let Some(m) = scene.get(id) else { continue };
+            for (a, &on) in mask.iter().enumerate() {
+                if on {
+                    points.push(m.scene_coord(a));
+                }
+            }
+        }
+        let g = std::rc::Rc::new(ZoneGrid::new(&points, distance));
+        self.grids.borrow_mut().push((key, distance, g.clone()));
+        g
+    }
+}
+
+/// Points hashed into cells of the zone distance: a query looks at 27 cells.
+pub struct ZoneGrid {
+    cell: f32,
+    distance2: f32,
+    cells: HashMap<[i32; 3], Vec<glam::Vec3>>,
+}
+
+impl ZoneGrid {
+    pub fn new(points: &[glam::Vec3], distance: f32) -> ZoneGrid {
+        let cell = distance.max(0.5);
+        let mut cells: HashMap<[i32; 3], Vec<glam::Vec3>> = HashMap::new();
+        for &p in points {
+            cells.entry(Self::key(p, cell)).or_default().push(p);
+        }
+        ZoneGrid {
+            cell,
+            distance2: distance * distance,
+            cells,
+        }
+    }
+
+    fn key(p: glam::Vec3, cell: f32) -> [i32; 3] {
+        (p / cell).floor().as_ivec3().to_array()
+    }
+
+    /// Any point closer than the distance (strictly) to `p`.
+    pub fn near(&self, p: glam::Vec3) -> bool {
+        let [x, y, z] = Self::key(p, self.cell);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(list) = self.cells.get(&[x + dx, y + dy, z + dz]) {
+                        if list.iter().any(|q| q.distance_squared(p) < self.distance2) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
 impl Spec {
     pub fn resolve(&self, scene: &Scene) -> Selection {
         let mut sel = Selection::new();
+        let zones = ZoneCache::default();
         for m in scene.models() {
             if m.structure.atoms.is_empty() {
                 // Maps have no atoms: they match model-level specs only.
@@ -536,7 +670,7 @@ impl Spec {
                     sel.include_model(m.id);
                 }
             } else {
-                sel.set_mask(m.id, self.eval(scene, m));
+                sel.set_mask(m.id, self.eval(scene, m, &zones));
             }
         }
         sel
@@ -556,28 +690,57 @@ impl Spec {
             Spec::Keyword(Keyword::Sel) => scene.selection.mask(m.id).is_some(),
             Spec::Keyword(_) | Spec::Element(_) | Spec::Attr(_) => false,
             Spec::Not(s) => !s.whole_model(scene, m),
+            Spec::Zone { .. } => false,
             Spec::Union(v) => v.iter().any(|s| s.whole_model(scene, m)),
             Spec::Intersect(v) => v.iter().all(|s| s.whole_model(scene, m)),
         }
     }
 
-    fn eval(&self, scene: &Scene, m: &Model) -> Vec<bool> {
+    fn eval(&self, scene: &Scene, m: &Model, zones: &ZoneCache) -> Vec<bool> {
         let n = m.structure.atoms.len();
         match self {
             Spec::Hier(h) => h.eval(m),
             Spec::Keyword(k) => keyword_mask(*k, scene, m),
             Spec::Element(e) => m.structure.atoms.element.iter().map(|x| x == e).collect(),
             Spec::Attr(t) => t.eval(m),
-            Spec::Not(s) => s.eval(scene, m).into_iter().map(|b| !b).collect(),
+            Spec::Not(s) => s.eval(scene, m, zones).into_iter().map(|b| !b).collect(),
+            Spec::Zone {
+                of,
+                level,
+                within,
+                distance,
+            } => {
+                let grid = zones.grid(of, scene, *distance);
+                let st = &m.structure;
+                let near: Vec<bool> = (0..n).map(|a| grid.near(m.scene_coord(a))).collect();
+                let hit: Vec<bool> = match level {
+                    ZoneLevel::Atom => near,
+                    ZoneLevel::Residue => {
+                        let mut res = vec![false; st.residues.len()];
+                        for (a, &x) in near.iter().enumerate() {
+                            if x {
+                                res[st.atoms.residue[a] as usize] = true;
+                            }
+                        }
+                        (0..n).map(|a| res[st.atoms.residue[a] as usize]).collect()
+                    }
+                    ZoneLevel::Model => vec![near.iter().any(|&x| x); n],
+                };
+                if *within {
+                    hit
+                } else {
+                    hit.into_iter().map(|b| !b).collect()
+                }
+            }
             Spec::Union(v) => v.iter().fold(vec![false; n], |mut acc, s| {
                 acc.iter_mut()
-                    .zip(s.eval(scene, m))
+                    .zip(s.eval(scene, m, zones))
                     .for_each(|(a, b)| *a |= b);
                 acc
             }),
             Spec::Intersect(v) => v.iter().fold(vec![true; n], |mut acc, s| {
                 acc.iter_mut()
-                    .zip(s.eval(scene, m))
+                    .zip(s.eval(scene, m, zones))
                     .for_each(|(a, b)| *a &= b);
                 acc
             }),

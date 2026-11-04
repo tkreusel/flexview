@@ -1226,3 +1226,32 @@ fn density_maps() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn zone_specifiers() {
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 1a0m.pdb").unwrap();
+    let count = |s: &mut Session, spec: &str| -> usize {
+        run(s, &format!("select {spec}")).unwrap();
+        s.scene.selection.atom_count()
+    };
+    // FMN (the ligand) and what surrounds it.
+    let fmn = count(&mut s, "#1:FMN");
+    assert!(fmn > 20);
+    let atoms5 = count(&mut s, "#1:FMN @<5");
+    let res5 = count(&mut s, "#1:FMN :<5");
+    assert!(atoms5 > fmn, "the zone includes its own atoms and more");
+    assert!(res5 > atoms5, "whole residues");
+    assert!(count(&mut s, "#1:FMN @<3") < atoms5);
+    // Beyond is the complement within the models.
+    let all = count(&mut s, "#1");
+    assert_eq!(count(&mut s, "#1 & (#1:FMN @>5)"), all - atoms5);
+    // Zones reach other models (the two are far apart until superposed).
+    assert_eq!(count(&mut s, "#2 & (#1:FMN #<5)"), 0);
+    // A zone token ends the spec only where a keyword starts.
+    run(&mut s, "color #1:FMN :<4 red target c").unwrap();
+    assert!(
+        run(&mut s, "select :<5").is_err(),
+        "nothing to measure from"
+    );
+}
