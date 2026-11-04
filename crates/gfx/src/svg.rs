@@ -98,7 +98,9 @@ impl Renderer {
             SvgStyle::Banded => o.bands.clamp(1, 8),
             _ => 1,
         };
+        let t0 = std::time::Instant::now();
         let images = self.render_trace(scene, [w * s, h * s], s as f32, bands > 1)?;
+        timing("render + read back", t0);
         let raster = match o.style {
             SvgStyle::Raster => {
                 let opts = PassOptions {
@@ -126,6 +128,16 @@ impl Renderer {
         let doc = self.render_svg(scene, o)?;
         std::fs::write(path, doc.text.as_bytes())?;
         Ok(doc.summary)
+    }
+}
+
+/// Phase times on stderr with `FLEXVIEW_SVG_TIMING=1` (profiling).
+fn timing(what: &str, since: std::time::Instant) {
+    if std::env::var_os("FLEXVIEW_SVG_TIMING").is_some() {
+        eprintln!(
+            "svg {what}: {:.0} ms",
+            since.elapsed().as_secs_f64() * 1000.0
+        );
     }
 }
 
@@ -200,45 +212,43 @@ fn shade_bands(
         .par_chunks_exact(4)
         .map(|c| c[0] as f32 / 255.0 * 2.0)
         .collect();
+    // Box blur along rows or columns, row-parallel, straight into the
+    // output (neighbors count only on the same surface and depth).
     let blur = |src: &[f32], horizontal: bool| -> Vec<f32> {
-        let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
-        let at = move |o: usize, i: usize| if horizontal { o * w + i } else { i * w + o };
-        let lines: Vec<Vec<f32>> = (0..outer)
-            .into_par_iter()
-            .map(|o| {
-                (0..inner)
-                    .map(|i| {
-                        let me = at(o, i);
-                        if surface[me] == 0 {
-                            return 0.0;
-                        }
-                        let (mut sum, mut n) = (0.0f32, 0u32);
-                        for j in i.saturating_sub(r)..(i + r + 1).min(inner) {
-                            let p = at(o, j);
-                            if surface[p] == surface[me] && (depth[p] - depth[me]).abs() <= jump {
-                                sum += src[p];
-                                n += 1;
-                            }
-                        }
-                        sum / n.max(1) as f32
-                    })
-                    .collect()
-            })
-            .collect();
         let mut dst = vec![0.0f32; src.len()];
-        for (o, line) in lines.into_iter().enumerate() {
-            for (i, v) in line.into_iter().enumerate() {
-                dst[at(o, i)] = v;
+        dst.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, out) in row.iter_mut().enumerate() {
+                let me = y * w + x;
+                if surface[me] == 0 {
+                    continue;
+                }
+                let (mut sum, mut n) = (0.0f32, 0u32);
+                let (lo, hi, stride) = if horizontal {
+                    (x.saturating_sub(r), (x + r + 1).min(w), 1)
+                } else {
+                    (y.saturating_sub(r), (y + r + 1).min(h), w)
+                };
+                let base = if horizontal { y * w } else { x };
+                for j in lo..hi {
+                    let p = base + j * stride;
+                    if surface[p] == surface[me] && (depth[p] - depth[me]).abs() <= jump {
+                        sum += src[p];
+                        n += 1;
+                    }
+                }
+                *out = sum / n.max(1) as f32;
             }
-        }
+        });
         dst
     };
     let smooth = blur(&blur(&l, true), false);
+    // Percentiles from a sample (every 7th surface pixel is plenty).
     let mut values: Vec<f32> = smooth
-        .iter()
+        .par_iter()
         .zip(surface)
-        .filter(|(_, s)| **s != 0)
-        .map(|(v, _)| *v)
+        .enumerate()
+        .filter(|(i, (_, s))| **s != 0 && i % 7 == 0)
+        .map(|(_, (v, _))| *v)
         .collect();
     let (lo, hi) = if values.is_empty() {
         (0.0, 1.0)
@@ -254,14 +264,31 @@ fn shade_bands(
         .par_iter()
         .map(|v| (((v - lo) / span * bands as f32).floor()).clamp(0.0, bands as f32 - 1.0) as u8)
         .collect();
-    let mut sums = vec![(0.0f64, 0u64); bands as usize];
-    for ((b, v), s) in band.iter().zip(&l).zip(surface) {
-        if *s != 0 {
-            let e = &mut sums[*b as usize];
-            e.0 += *v as f64;
-            e.1 += 1;
-        }
-    }
+    let sums = band
+        .par_chunks(1 << 16)
+        .zip(l.par_chunks(1 << 16))
+        .zip(surface.par_chunks(1 << 16))
+        .map(|((bs, vs), ss)| {
+            let mut acc = vec![(0.0f64, 0u64); bands as usize];
+            for ((b, v), s) in bs.iter().zip(vs).zip(ss) {
+                if *s != 0 {
+                    let e = &mut acc[*b as usize];
+                    e.0 += *v as f64;
+                    e.1 += 1;
+                }
+            }
+            acc
+        })
+        .reduce(
+            || vec![(0.0f64, 0u64); bands as usize],
+            |mut a, b| {
+                a.iter_mut().zip(b).for_each(|(x, y)| {
+                    x.0 += y.0;
+                    x.1 += y.1;
+                });
+                a
+            },
+        );
     // Empty bands get the middle of their range.
     let levels = sums
         .iter()
@@ -277,9 +304,17 @@ fn shade_bands(
     (band, levels)
 }
 
+/// Per stripe: merges (component pixels, new label) and the starts of small
+/// components that touch the stripe's edges.
+type StripeResult = (Vec<(Vec<usize>, u32)>, Vec<usize>);
+
 /// Merge small connected components into a neighbor: shade-band specks
 /// below `band_speck` pixels into another band of the same object, any
 /// component below `speck` pixels into its most common neighbor.
+///
+/// Parallel over horizontal stripes: components inside a stripe are
+/// decided there (from the labels before any merge); the few small ones
+/// that touch a stripe edge are finished in one sequential pass.
 fn clean_specks(
     labels: &mut [u32],
     w: usize,
@@ -288,90 +323,180 @@ fn clean_specks(
     speck: usize,
     band_speck: usize,
 ) {
-    let object_of = |l: u32| if l == 0 { 0 } else { (l - 1) / bands + 1 };
     let limit = speck.max(band_speck);
-    let mut visited = vec![false; labels.len()];
-    let mut comp: Vec<usize> = Vec::new();
-    let mut stack: Vec<usize> = Vec::new();
-    let mut counts: Vec<(u32, u32)> = Vec::new();
-    for start in 0..labels.len() {
+    if limit == 0 || w == 0 || h == 0 {
+        return;
+    }
+    const STRIPE: usize = 64;
+    let stripes = h.div_ceil(STRIPE);
+    let snapshot: &[u32] = labels;
+    // (pixels, new label) per merged component; starts of deferred ones.
+    let results: Vec<StripeResult> = (0..stripes)
+        .into_par_iter()
+        .map(|k| {
+            let (y0, y1) = (k * STRIPE, ((k + 1) * STRIPE).min(h));
+            let mut visited = vec![false; (y1 - y0) * w];
+            let mut merges = Vec::new();
+            let mut deferred = Vec::new();
+            let mut comp = Vec::new();
+            for start in y0 * w..y1 * w {
+                if visited[start - y0 * w] {
+                    continue;
+                }
+                let touches = flood(
+                    snapshot,
+                    w,
+                    (y0, y1),
+                    start,
+                    &mut visited,
+                    &mut comp,
+                    usize::MAX,
+                );
+                if comp.len() >= limit {
+                    continue;
+                }
+                if touches {
+                    deferred.push(start);
+                    continue;
+                }
+                if let Some(c) = merge_target(snapshot, w, h, &comp, bands, speck, band_speck) {
+                    merges.push((std::mem::take(&mut comp), c));
+                }
+            }
+            (merges, deferred)
+        })
+        .collect();
+    let mut deferred = Vec::new();
+    for (merges, d) in results {
+        for (pixels, c) in merges {
+            for p in pixels {
+                labels[p] = c;
+            }
+        }
+        deferred.extend(d);
+    }
+    // Small components crossing stripe edges: grow them over the whole
+    // image (stopping once they are big enough to keep).
+    let mut visited = vec![false; w * h];
+    let mut comp = Vec::new();
+    for start in deferred {
         if visited[start] {
             continue;
         }
-        let lab = labels[start];
-        comp.clear();
-        stack.push(start);
-        visited[start] = true;
-        while let Some(p) = stack.pop() {
-            comp.push(p);
-            let (x, y) = (p % w, p / w);
-            let mut visit = |q: usize| {
-                if !visited[q] && labels[q] == lab {
-                    visited[q] = true;
-                    stack.push(q);
-                }
-            };
-            if x > 0 {
-                visit(p - 1);
-            }
-            if x + 1 < w {
-                visit(p + 1);
-            }
-            if y > 0 {
-                visit(p - w);
-            }
-            if y + 1 < h {
-                visit(p + w);
-            }
-        }
+        flood(labels, w, (0, h), start, &mut visited, &mut comp, limit);
         if comp.len() >= limit {
             continue;
         }
-        counts.clear();
-        for &p in &comp {
-            let (x, y) = (p % w, p / w);
-            let mut add = |q: usize| {
-                let l = labels[q];
-                if l != lab {
-                    match counts.iter_mut().find(|c| c.0 == l) {
-                        Some(c) => c.1 += 1,
-                        None => counts.push((l, 1)),
-                    }
-                }
-            };
-            if x > 0 {
-                add(p - 1);
-            }
-            if x + 1 < w {
-                add(p + 1);
-            }
-            if y > 0 {
-                add(p - w);
-            }
-            if y + 1 < h {
-                add(p + w);
-            }
-        }
-        let best = |same_object: bool| {
-            counts
-                .iter()
-                .filter(|c| !same_object || object_of(c.0) == object_of(lab))
-                .max_by_key(|c| (c.1, std::cmp::Reverse(c.0)))
-                .map(|c| c.0)
-        };
-        let mut choice = None;
-        if lab != 0 && comp.len() < band_speck {
-            choice = best(true);
-        }
-        if choice.is_none() && comp.len() < speck {
-            choice = best(false);
-        }
-        if let Some(c) = choice {
+        if let Some(c) = merge_target(labels, w, h, &comp, bands, speck, band_speck) {
             for &p in &comp {
                 labels[p] = c;
             }
         }
     }
+}
+
+/// 4-connected component of `start` within rows `y0..y1` into `comp`
+/// (stops after `cap` pixels). `visited` covers those rows. Returns whether
+/// it reaches a row edge of the range that is not an image edge.
+fn flood(
+    labels: &[u32],
+    w: usize,
+    (y0, y1): (usize, usize),
+    start: usize,
+    visited: &mut [bool],
+    comp: &mut Vec<usize>,
+    cap: usize,
+) -> bool {
+    let h_total = labels.len() / w;
+    let lab = labels[start];
+    comp.clear();
+    let base = y0 * w;
+    let mut stack = vec![start];
+    visited[start - base] = true;
+    let mut touches = false;
+    while let Some(p) = stack.pop() {
+        comp.push(p);
+        if comp.len() >= cap {
+            break;
+        }
+        let (x, y) = (p % w, p / w);
+        if (y == y0 && y0 > 0) || (y + 1 == y1 && y1 < h_total) {
+            touches = true;
+        }
+        let mut visit = |q: usize| {
+            if !visited[q - base] && labels[q] == lab {
+                visited[q - base] = true;
+                stack.push(q);
+            }
+        };
+        if x > 0 {
+            visit(p - 1);
+        }
+        if x + 1 < w {
+            visit(p + 1);
+        }
+        if y > y0 {
+            visit(p - w);
+        }
+        if y + 1 < y1 {
+            visit(p + w);
+        }
+    }
+    touches
+}
+
+/// The label a small component merges into, if any.
+fn merge_target(
+    labels: &[u32],
+    w: usize,
+    h: usize,
+    comp: &[usize],
+    bands: u32,
+    speck: usize,
+    band_speck: usize,
+) -> Option<u32> {
+    let object_of = |l: u32| if l == 0 { 0 } else { (l - 1) / bands + 1 };
+    let lab = labels[comp[0]];
+    let mut counts: Vec<(u32, u32)> = Vec::new();
+    for &p in comp {
+        let (x, y) = (p % w, p / w);
+        let mut add = |q: usize| {
+            let l = labels[q];
+            if l != lab {
+                match counts.iter_mut().find(|c| c.0 == l) {
+                    Some(c) => c.1 += 1,
+                    None => counts.push((l, 1)),
+                }
+            }
+        };
+        if x > 0 {
+            add(p - 1);
+        }
+        if x + 1 < w {
+            add(p + 1);
+        }
+        if y > 0 {
+            add(p - w);
+        }
+        if y + 1 < h {
+            add(p + w);
+        }
+    }
+    let best = |same_object: bool| {
+        counts
+            .iter()
+            .filter(|c| !same_object || object_of(c.0) == object_of(lab))
+            .max_by_key(|c| (c.1, std::cmp::Reverse(c.0)))
+            .map(|c| c.0)
+    };
+    let mut choice = None;
+    if lab != 0 && comp.len() < band_speck {
+        choice = best(true);
+    }
+    if choice.is_none() && comp.len() < speck {
+        choice = best(false);
+    }
+    choice
 }
 
 /// Per label: how much it shows through the depth cue (1 = not faded),
@@ -600,7 +725,10 @@ fn build(
 ) -> SvgDocument {
     let style = o.style;
     let [tw, th] = [img.size[0] as usize, img.size[1] as usize];
+    let t = std::time::Instant::now();
     let (obj, objs) = objects(&img.ids, &img.slots);
+    timing("objects", t);
+    let t = std::time::Instant::now();
     let g = &scene.graphics;
     let jump = g.silhouette_depth_jump * (img.far - img.near);
     let (band, levels) = match (&img.light, bands > 1) {
@@ -634,6 +762,7 @@ fn build(
         }
         _ => (None, vec![1.0]),
     };
+    timing("shade bands", t);
     let mut labels: Vec<u32> = obj
         .par_iter()
         .enumerate()
@@ -644,7 +773,9 @@ fn build(
         .collect();
     let speck = (s * s).max(4) as usize;
     let band_speck = if bands > 1 { (4 * s * s) as usize } else { 0 };
+    let t = std::time::Instant::now();
     clean_specks(&mut labels, tw, th, bands, speck, band_speck);
+    timing("specks", t);
 
     let object_of = |l: u32| {
         if l == 0 || l == OUTSIDE {
@@ -691,6 +822,7 @@ fn build(
             edge_fit
         }
     };
+    let t = std::time::Instant::now();
     let tr = trace(
         &Labels {
             width: tw,
@@ -700,6 +832,8 @@ fn build(
         outline,
         fit,
     );
+    timing("trace", t);
+    let t_doc = std::time::Instant::now();
 
     // Region fill colors: display color times the band's lighting level.
     let mut colors: Vec<[u8; 3]> = vec![[0; 3]; objs.len() * bands as usize + 1];
@@ -792,7 +926,19 @@ fn build(
         let mut cur_res: Option<u32> = None;
         let mut in_surface = false;
         let models = scene.models();
-        for &(mo, residue, rank, _, label, ri) in &entries {
+        // Path data for every region, in parallel (the bulk of the text).
+        let path_data: Vec<String> = entries
+            .par_iter()
+            .map(|e| {
+                let mut d = String::new();
+                for lp in &tr.regions[e.5].1 {
+                    path::region_loop(&mut d, &tr, lp, inv);
+                }
+                d
+            })
+            .collect();
+        for (k, &(mo, residue, rank, _, label, _)) in entries.iter().enumerate() {
+            let d = &path_data[k];
             let m = &models[mo];
             let st = &m.structure;
             let chain = st
@@ -834,10 +980,6 @@ fn build(
                     let _ = writeln!(out, "<g id=\"{id}\">");
                     in_surface = true;
                 }
-                d.clear();
-                for lp in &tr.regions[ri].1 {
-                    path::region_loop(&mut d, &tr, lp, inv);
-                }
                 if !d.is_empty() {
                     let c = hex(faded(&fade, label, colors[label as usize]));
                     let _ = writeln!(out, "<path fill=\"{c}\" stroke=\"{c}\" d=\"{d}\"/>");
@@ -878,10 +1020,6 @@ fn build(
                 );
                 let _ = writeln!(out, "<g id=\"{id}\">");
                 cur_res = Some(residue);
-            }
-            d.clear();
-            for lp in &tr.regions[ri].1 {
-                path::region_loop(&mut d, &tr, lp, inv);
             }
             if d.is_empty() {
                 continue;
@@ -1024,6 +1162,7 @@ fn build(
         }
         out.push_str("</g>\n");
     }
+    timing("document", t_doc);
     let text = labels_svg(scene, o.width, o.height, img.near, img.far);
     if !text.is_empty() {
         paths += text.matches("<text").count();
@@ -1093,6 +1232,24 @@ mod tests {
         ];
         clean_specks(&mut labels, 4, 4, bands, 2, 4);
         assert!(labels.iter().all(|&l| l == 1), "{labels:?}");
+    }
+
+    #[test]
+    fn specks_across_stripe_edges_merge_too() {
+        // 4 × 130 of label 1, a 2-pixel speck of 5 straddling rows 63/64
+        // (a stripe edge) and a 2-row band of 7 also crossing it (kept: 8 px).
+        let (w, h) = (4, 130);
+        let mut labels = vec![1u32; w * h];
+        labels[63 * w + 1] = 5;
+        labels[64 * w + 1] = 5;
+        for y in 62..66 {
+            labels[y * w + 3] = 7;
+            labels[y * w + 2] = 7;
+        }
+        clean_specks(&mut labels, w, h, 1, 4, 0);
+        assert_eq!(labels[63 * w + 1], 1);
+        assert_eq!(labels[64 * w + 1], 1);
+        assert_eq!(labels.iter().filter(|&&l| l == 7).count(), 8);
     }
 
     #[test]

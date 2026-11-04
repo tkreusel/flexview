@@ -259,12 +259,20 @@ where
             }
         }
     }
-    // Loops without nodes. Every lattice loop has a horizontal edge.
-    for y in 0..=h {
-        for x in 0..w {
-            if !visited[grid.edge_index(x, y, Dir::E)] && grid.edge(x, y, Dir::E).is_some() {
-                chains.push(grid.walk(&mut visited, x, y, Dir::E, true));
-            }
+    // Loops without nodes. Every lattice loop has a horizontal edge; find
+    // the candidate edges in parallel, then walk the unvisited ones.
+    let candidates: Vec<[i32; 2]> = (0..=h)
+        .into_par_iter()
+        .flat_map_iter(|y| {
+            let grid = &grid;
+            (0..w)
+                .filter(move |&x| grid.edge(x, y, Dir::E).is_some())
+                .map(move |x| [x, y])
+        })
+        .collect();
+    for [x, y] in candidates {
+        if !visited[grid.edge_index(x, y, Dir::E)] {
+            chains.push(grid.walk(&mut visited, x, y, Dir::E, true));
         }
     }
     drop(visited);

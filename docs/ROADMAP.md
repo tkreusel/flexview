@@ -158,8 +158,10 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [x] Viewer preview of the same look (`lighting toon`, `lighting bands n`)
 - [x] Depth cue in SVG (per-region fade toward the background)
 - [ ] Trace large images in tiles instead of lowering `traceScale`
-- [ ] Faster export for 100+ models (profile: labeling, speck cleanup and
-      tracing are single-threaded in places)
+- [x] Faster export for 100+ models: speck cleanup in parallel stripes,
+      row-parallel blur, sampled percentiles, parallel loop scan and path
+      text (`FLEXVIEW_SVG_TIMING=1` prints phase times). 100 tiled 3fx2 at
+      1920×1080: ~0.6 s (shade bands 140 → 40 ms, specks 130 → 50 ms)
 - [x] Labels as `<text>`; map and molecular surfaces through the same path
       (own pick kind and groups), transparent surfaces as a `fill-opacity`
       layer; mesh-style maps reported, not exported
