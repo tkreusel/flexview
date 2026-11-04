@@ -75,6 +75,46 @@ impl Grid {
         Some(lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z))
     }
 
+    /// Bounding sphere of the voxels at or above `level` (what the contour
+    /// shows), or of the whole box if there are none. One parallel pass.
+    pub fn bounds_above(&self, level: f32) -> Sphere {
+        use rayon::prelude::*;
+        let [nx, ny, _] = self.size;
+        let found = self
+            .data
+            .par_chunks(nx * ny)
+            .enumerate()
+            .filter_map(|(k, plane)| {
+                let mut lo = [usize::MAX; 3];
+                let mut hi = [0usize; 3];
+                for (idx, &v) in plane.iter().enumerate() {
+                    if v >= level {
+                        let p = [idx % nx, idx / nx, k];
+                        for a in 0..3 {
+                            lo[a] = lo[a].min(p[a]);
+                            hi[a] = hi[a].max(p[a]);
+                        }
+                    }
+                }
+                (lo[0] != usize::MAX).then_some((lo, hi))
+            })
+            .reduce_with(|(la, ha), (lb, hb)| {
+                (
+                    std::array::from_fn(|a| la[a].min(lb[a])),
+                    std::array::from_fn(|a| ha[a].max(hb[a])),
+                )
+            });
+        let Some((lo, hi)) = found else {
+            return self.bounds();
+        };
+        let to = |p: [usize; 3]| self.point(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
+        let (a, b) = (to(lo), to(hi));
+        Sphere {
+            center: (a + b) * 0.5,
+            radius: ((b - a).length() * 0.5).max(self.step.max_element()),
+        }
+    }
+
     /// Bounding sphere of the grid box.
     pub fn bounds(&self) -> Sphere {
         let far = self.origin
@@ -339,6 +379,10 @@ mod tests {
         assert_eq!(g.interpolate(Vec3::new(0.0, 0.0, 0.0)), None);
         let b = g.bounds();
         assert_eq!(b.center, Vec3::new(10.0, 3.0, 2.0));
+        // Values ≥ 8 are at x = 8, 9 only: x from 17 to 19 Å.
+        let above = g.bounds_above(8.0);
+        assert_eq!(above.center, Vec3::new(18.0, 3.0, 2.0));
+        assert_eq!(g.bounds_above(100.0).center, b.center);
     }
 
     #[test]

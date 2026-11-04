@@ -80,7 +80,8 @@ impl Model {
         let local = self
             .local_bounds
             .get_or_init(|| match &self.volume {
-                Some(v) => Some(v.grid.bounds()),
+                // What the contour shows, as ChimeraX fits the view.
+                Some(v) => Some(v.grid.bounds_above(v.display.level)),
                 None => self.structure.bounds(&Affine3A::IDENTITY, None),
             })
             .as_ref()?;
