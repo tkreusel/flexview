@@ -24,6 +24,7 @@ impl ImageSaver for Recorder {
 fn session() -> (Session, Recorder) {
     let mut s = Session::new();
     s.cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+    s.settings = Default::default(); // not the user's `set imageDir`
     let rec = Recorder::default();
     s.image_saver = Some(Box::new(rec.clone()));
     (s, rec)

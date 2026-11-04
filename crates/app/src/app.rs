@@ -222,6 +222,13 @@ impl FlexviewApp {
 
     fn save_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
+            .set_directory(
+                self.session
+                    .settings
+                    .image_dir
+                    .clone()
+                    .unwrap_or_else(|| self.session.cwd.clone()),
+            )
             .add_filter("PNG image", &["png"])
             .add_filter("SVG vector image", &["svg"])
             .add_filter("flexview session", &["fvs"])

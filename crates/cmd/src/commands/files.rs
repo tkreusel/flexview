@@ -315,10 +315,16 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let file = a
         .take()
         .ok_or_else(|| CmdError::Usage("no file name given".into()))?;
-    let path = s.resolve_path(&file);
+    let mut path = s.resolve_path(&file);
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    // Images with a relative path go to `set imageDir` if set.
+    if matches!(ext.as_deref(), Some("png" | "svg")) && !Path::new(&file).is_absolute() {
+        if let Some(dir) = &s.settings.image_dir {
+            path = dir.join(&file);
+        }
+    }
     let svg = match ext.as_deref() {
         Some("png") => false,
         Some("svg") => true,
@@ -398,6 +404,10 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     } else {
         None
     };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| CmdError::Failed(format!("cannot create {}: {e}", parent.display())))?;
+    }
     let saver = s
         .image_saver
         .as_mut()
@@ -407,10 +417,11 @@ pub fn save(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         Some(r) => {
             let summary = saver.save_svg(&s.scene, &path, &r).map_err(failed)?;
             s.log.info(summary);
-            Ok(())
         }
-        None => saver.save_image(&s.scene, &path, &req).map_err(failed),
+        None => saver.save_image(&s.scene, &path, &req).map_err(failed)?,
     }
+    s.log.info(format!("Saved {}", path.display()));
+    Ok(())
 }
 
 pub fn cd(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {

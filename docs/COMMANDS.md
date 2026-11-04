@@ -48,6 +48,13 @@ attributes (`##name`), more than one attribute test per word.
   offline. Models are named by ID (`1abc`, `AlphaFold P69905`). **Δ**
   ChimeraX caches in `~/Downloads/ChimeraX`; no other databases yet.
 - `close [spec]`: closes models containing any specified atom (all with no spec).
+- `set imageDir path` (**Δ** flexview): relative image paths in `save`
+  (`.png`, `.svg`) are relative to this folder instead of the working
+  directory: with `set imageDir C:\pictures`, `save project1/image1.png`
+  writes `C:\pictures\project1\image1.png` (missing folders are created).
+  Kept across runs in `~/.flexview/settings.json`; `set imageDir none`
+  turns it off. Absolute paths, sessions and maps are unaffected. Saving
+  logs the full path; File ▸ Save image starts in this folder.
 - `save file.png [width w] [height h] [supersample 3]`: render an image of
   the current view offscreen. A missing width or height keeps the window's
   aspect ratio; with neither, the window size is used (1200×900 in

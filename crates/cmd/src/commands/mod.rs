@@ -257,8 +257,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "set",
         &[],
-        "set bgColor color",
-        "set the background color",
+        "set bgColor color | set imageDir path|none",
+        "set the background color or the folder for images",
         graphics::set,
     ),
     def(

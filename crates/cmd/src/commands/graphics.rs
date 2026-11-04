@@ -12,11 +12,38 @@ fn color_arg(v: &str) -> Result<flexview_core::Rgba, CmdError> {
 
 /// `set bgColor color`
 pub fn set(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
-    let kw = a.keywords(&["bgColor"])?;
-    let Some(c) = kw.str("bgColor") else {
+    let kw = a.keywords(&["bgColor", "imageDir"])?;
+    if kw.str("bgColor").is_none() && kw.str("imageDir").is_none() {
         return Err(CmdError::Usage("nothing to set".into()));
-    };
-    s.scene.graphics.background = color_arg(c)?;
+    }
+    if let Some(c) = kw.str("bgColor") {
+        s.scene.graphics.background = color_arg(c)?;
+    }
+    if let Some(d) = kw.str("imageDir") {
+        set_image_dir(s, d)?;
+    }
+    Ok(())
+}
+
+/// `set imageDir path|none`: folder for relative image paths in `save`,
+/// kept across runs (`~/.flexview/settings.json`).
+fn set_image_dir(s: &mut Session, dir: &str) -> Result<(), CmdError> {
+    let mut settings = s.settings.clone();
+    if dir.eq_ignore_ascii_case("none") {
+        settings.image_dir = None;
+    } else {
+        let path = s.resolve_path(dir);
+        std::fs::create_dir_all(&path)
+            .map_err(|e| CmdError::Failed(format!("cannot use {}: {e}", path.display())))?;
+        settings.image_dir = Some(path);
+    }
+    crate::settings::store(&s.config_dir, &settings)
+        .map_err(|e| CmdError::Failed(format!("cannot save settings: {e}")))?;
+    s.log.info(match &settings.image_dir {
+        Some(d) => format!("Images are saved to {} (relative paths)", d.display()),
+        None => "Images are saved relative to the working directory".to_string(),
+    });
+    s.settings = settings;
     Ok(())
 }
 

@@ -16,6 +16,7 @@ mod commands;
 pub mod log;
 pub mod python;
 mod session_file;
+pub mod settings;
 pub mod watch;
 
 use std::path::{Path, PathBuf};
@@ -37,6 +38,8 @@ pub struct Session {
     /// User settings: `startup.cxc`, `presets/*.cxc` (`$FLEXVIEW_HOME` or
     /// `~/.flexview`).
     pub config_dir: PathBuf,
+    /// Preferences kept across runs (`set imageDir`).
+    pub settings: settings::Settings,
     /// `alias name wordlist` definitions.
     pub aliases: std::collections::BTreeMap<String, String>,
     /// Folders `watch` opens new files from (polled by the app).
@@ -109,6 +112,7 @@ impl Session {
             cwd: std::env::current_dir().unwrap_or_default(),
             fetch_cache: flexview_io::fetch::default_cache_dir(),
             config_dir: default_config_dir(),
+            settings: settings::load(&default_config_dir()),
             aliases: Default::default(),
             watches: Vec::new(),
             effects: Vec::new(),

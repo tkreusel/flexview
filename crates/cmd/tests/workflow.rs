@@ -16,6 +16,8 @@ fn testdata() -> PathBuf {
 fn session() -> Session {
     let mut s = Session::new();
     s.cwd = testdata();
+    // Not the user's preferences (e.g. their `set imageDir`).
+    s.settings = Default::default();
     s
 }
 
@@ -1027,6 +1029,39 @@ fn tile_keeps_maps_with_structures_and_untiles() {
     assert!(s.scene.tiling.is_none() && !s.scene.independent_rotation);
     run(&mut s, "tile off").unwrap();
     assert!(s.log.text().contains("Models are not tiled"));
+}
+
+#[test]
+fn image_dir_for_relative_image_paths() {
+    let home = std::env::temp_dir().join(format!("flexview-imgdir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let pictures = home.join("pictures");
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let mut s = session();
+    s.config_dir = home.clone();
+    s.image_saver = Some(Box::new(Recorder(saved.clone())));
+    run(&mut s, "open 1a0m.pdb").unwrap();
+    run(&mut s, &format!("set imageDir \"{}\"", pictures.display())).unwrap();
+    // Relative image paths go there; subfolders are created.
+    run(&mut s, "save project1/image1.png").unwrap();
+    let path = saved.borrow().last().unwrap().0.clone();
+    assert_eq!(path, pictures.join("project1/image1.png"));
+    assert!(pictures.join("project1").is_dir());
+    assert!(s.log.text().contains(&format!("Saved {}", path.display())));
+    // Kept across runs.
+    assert_eq!(
+        flexview_cmd::settings::load(&home).image_dir,
+        Some(pictures.clone())
+    );
+    // Absolute paths and non-images are unaffected.
+    let abs = home.join("elsewhere.png");
+    run(&mut s, &format!("save \"{}\"", abs.display())).unwrap();
+    assert_eq!(saved.borrow().last().unwrap().0, abs);
+    run(&mut s, "set imageDir none").unwrap();
+    assert_eq!(flexview_cmd::settings::load(&home).image_dir, None);
+    run(&mut s, "save x.png").unwrap();
+    assert_eq!(saved.borrow().last().unwrap().0, testdata().join("x.png"));
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
