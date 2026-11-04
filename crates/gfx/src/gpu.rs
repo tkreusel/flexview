@@ -378,6 +378,14 @@ impl ScenePipelines {
                     if label == "mesh" {
                         d.depth_write_enabled = Some(false);
                     }
+                    // Depth bias (shadow pass) is only valid for triangles.
+                    if !matches!(
+                        topology,
+                        wgpu::PrimitiveTopology::TriangleList
+                            | wgpu::PrimitiveTopology::TriangleStrip
+                    ) {
+                        d.bias = wgpu::DepthBiasState::default();
+                    }
                     d
                 }),
                 multisample,

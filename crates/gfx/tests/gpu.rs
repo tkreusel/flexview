@@ -66,3 +66,52 @@ fn image_has_background_and_content() {
     let non_white = px.chunks(4).filter(|p| p[..3] != [255, 255, 255]).count();
     assert!(non_white > 500, "{non_white}");
 }
+
+/// Every lighting preset renders, including the shadow pass of `full`
+/// (its pipelines are built on first use), with a map in mesh style and
+/// one as a transparent surface so every pipeline is exercised.
+#[test]
+fn every_lighting_preset_renders() {
+    use flexview_core::gaussian::{GaussianParams, gaussian_grid};
+    use flexview_core::volume::VolumeStyle;
+    use flexview_core::{Lighting, LightingPreset};
+    let Some(mut r) = renderer() else { return };
+    let mut scene = scene();
+    let st = &scene.models()[0].structure;
+    let weights = vec![6.0; st.atoms.len()];
+    let grid = gaussian_grid(
+        &st.atoms.coord,
+        &weights,
+        &GaussianParams::for_resolution(6.0),
+    );
+    let mesh = scene.add_volume("mesh", grid.clone());
+    scene
+        .get_mut(mesh)
+        .unwrap()
+        .volume
+        .as_mut()
+        .unwrap()
+        .display
+        .style = VolumeStyle::Mesh;
+    let glass = scene.add_volume("glass", grid);
+    scene
+        .get_mut(glass)
+        .unwrap()
+        .volume
+        .as_mut()
+        .unwrap()
+        .display
+        .color[3] = 100;
+    for p in [
+        LightingPreset::Default,
+        LightingPreset::Full,
+        LightingPreset::Simple,
+        LightingPreset::Soft,
+        LightingPreset::Flat,
+        LightingPreset::Toon,
+    ] {
+        scene.graphics.lighting = Lighting::preset(p);
+        let px = r.render_image(&scene, 96, 72, 1).unwrap();
+        assert_eq!(px.len(), 96 * 72 * 4, "{p:?}");
+    }
+}
