@@ -37,6 +37,7 @@ pub(crate) fn open_maps(
         m.source = Some(ModelSource {
             path: path.clone(),
             index: 0,
+            chains: None,
         });
         let info = m.volume.as_ref().expect("map").info();
         s.log.info(format!("Opened {name} as {id}, {info}"));

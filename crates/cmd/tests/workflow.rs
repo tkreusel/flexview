@@ -1464,3 +1464,77 @@ fn cartoon_styles() {
     run(&mut s, "cartoon style radius auto").unwrap();
     assert_eq!(style(&s).tube_radius, None);
 }
+
+#[test]
+fn assemblies_and_symmetry_copies() {
+    let dir = design_dir("sym");
+    for f in ["9rsa.cif", "1a0m.pdb"] {
+        std::fs::copy(testdata().join(f), dir.join(f)).unwrap();
+    }
+    let mut s = session();
+    s.cwd = dir.clone();
+    run(&mut s, "open 9rsa.cif 1a0m.pdb; sym #1").unwrap();
+    let log = s.log.text();
+    assert!(log.contains("9rsa.cif #1 assemblies:"), "{log}");
+    assert!(
+        log.contains("  1  author_defined_assembly  1 copy of chains A,B"),
+        "{log}"
+    );
+    run(&mut s, "sym #1 assembly 1").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("Made 1 copy for 9rsa.cif assembly 1 as #3")
+    );
+    let atoms = |s: &Session, id: ModelId| s.scene.get(id).unwrap().structure.atoms.len();
+    assert_eq!(atoms(&s, ModelId::new(3)), atoms(&s, ModelId::new(1)));
+    assert!(
+        !s.scene.get(ModelId::new(1)).unwrap().shown,
+        "original hidden"
+    );
+    assert!(run(&mut s, "sym #1 assembly 7").is_err());
+    assert!(run(&mut s, "sym #1 C3 assembly 1").is_err());
+
+    // Crystal: 1a0m is I 4, 8 copies in the unit cell.
+    run(&mut s, "unitcell #2").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("Made 8 copies for 1a0m.pdb unit cell (I 4) as #4.1-8")
+    );
+    let p = |s: &Session, id: ModelId| s.scene.get(id).unwrap().position;
+    assert_ne!(p(&s, ModelId::sub(4, 1)), p(&s, ModelId::sub(4, 2)));
+
+    run(&mut s, "sym #2 C3 center 0,0,0 axis 0,0,1").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("Made 3 copies for 1a0m.pdb symmetry C3 as #5.1-3")
+    );
+    let q = p(&s, ModelId::sub(5, 2)).transform_point3(Vec3::X);
+    assert!(
+        q.abs_diff_eq(Vec3::new(-0.5, 0.75f32.sqrt(), 0.0), 1e-4),
+        "{q}"
+    );
+    run(&mut s, "sym #2 D2 center #2").unwrap();
+    assert_eq!(s.scene.models().iter().filter(|m| m.id.top == 6).count(), 4);
+    assert!(run(&mut s, "sym #2 C3 axis 0,0").is_err());
+    assert!(run(&mut s, "sym #2 center 1,2,3").is_err());
+
+    // Copies come back from sessions.
+    let before: Vec<(ModelId, usize, bool)> = s
+        .scene
+        .models()
+        .iter()
+        .map(|m| (m.id, m.structure.atoms.len(), m.shown))
+        .collect();
+    run(&mut s, "save sym.fvs; close; open sym.fvs").unwrap();
+    let after: Vec<(ModelId, usize, bool)> = s
+        .scene
+        .models()
+        .iter()
+        .map(|m| (m.id, m.structure.atoms.len(), m.shown))
+        .collect();
+    assert_eq!(before, after);
+    assert_eq!(p(&s, ModelId::sub(5, 2)).transform_point3(Vec3::X), q);
+}

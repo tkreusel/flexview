@@ -174,6 +174,7 @@ fn open_structures(
                         m.source = Some(ModelSource {
                             path: path.clone(),
                             index,
+                            chains: None,
                         });
                     }
                 }

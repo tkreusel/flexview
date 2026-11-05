@@ -215,3 +215,21 @@ by a tile edge abut exactly; the 0.5 px seam stroke every fill already has
 hides the antialiasing line. Cost: about 3× the time at 1080p for 2.25×
 the trace pixels (100 tiled models: ~1.8 s).
 
+## 2026-11-05: Symmetry copies are real models
+
+`sym ... assembly`, `sym ... C3` and `unitcell` add each copy as its own
+model (a chain subset of the original, made by `Structure::subset` without
+recomputing bonds or secondary structure) rather than ChimeraX's
+graphical clones. Every per-model feature (coloring, matchmaker, contacts
+between copies, the model panel) then works on copies, and the renderer
+already handles hundreds of models. A copy is saved in sessions as the
+source file, the chain list and its position, so sessions stay small. The
+cost is memory for very large assemblies (a 60-mer capsid is 60 structures);
+instancing can be added later if that matters.
+
+mmCIF files from the PDB usually name the space group without listing its
+operators, so `unitcell` needs a table. flexview carries the 45 space
+groups common for macromolecules as `x,y,z` operator strings; a unit test
+checks that each is a group (closed modulo lattice translations, with
+identity and no duplicates), and another that the table's I 4 matches
+the SMTRY records of 1a0m.pdb.

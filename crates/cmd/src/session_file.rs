@@ -113,6 +113,7 @@ fn model_json(m: &flexview_core::Model, dir: &Path) -> Option<Value> {
         "file": src.path.to_string_lossy(),
         "relative": relative,
         "index": src.index,
+        "chains": src.chains,
         "name": st.name,
         "atoms": st.atoms.len(),
         "position": m.position.to_cols_array(),
@@ -366,6 +367,7 @@ fn restore_map(
     model.source = Some(ModelSource {
         path: file.to_path_buf(),
         index: 0,
+        chains: None,
     });
     model.shown = m["shown"].as_bool().unwrap_or(true);
     if let Some(c) = color_of(&m["color"]) {
@@ -456,9 +458,18 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
             }
             continue;
         }
+        let chains: Option<Vec<String>> = m["chains"].as_array().map(|c| {
+            c.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        });
         let structure = match read.get(&file) {
             Some(Ok(all)) => match all.get(index) {
-                Some(st) => st.clone(),
+                // Copies made by `sym` keep only some chains.
+                Some(st) => match &chains {
+                    Some(c) => st.subset(&st.chain_mask(c)),
+                    None => st.clone(),
+                },
                 None => {
                     let file = file.display();
                     problems.push(format!("{id}: {file} has no model {}", index + 1));
@@ -477,7 +488,11 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
             continue;
         }
         let model = s.scene.get_mut(id).expect("just added");
-        model.source = Some(ModelSource { path: file, index });
+        model.source = Some(ModelSource {
+            path: file,
+            index,
+            chains,
+        });
         if let Err(e) = apply_model(&mut model.structure, m) {
             problems.push(format!("{id}: {e} (display state not restored)"));
         }

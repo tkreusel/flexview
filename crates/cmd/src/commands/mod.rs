@@ -21,6 +21,7 @@ pub(crate) use surface::compute as compute_surfaces;
 pub(crate) use user::{alias_line, expand_alias};
 mod ss;
 mod surface;
+mod sym;
 mod view;
 mod volume;
 
@@ -479,6 +480,20 @@ pub static COMMANDS: &[CommandDef] = &[
         "python [info] | python restart | python plugins | python use path/to/python",
         "the Python used by py, runscript and plugins",
         crate::python::python,
+    ),
+    def(
+        "sym",
+        &[],
+        "sym [spec] | sym [spec] assembly id | sym [spec] C<n>|D<n> [center x,y,z|spec] [axis x,y,z]",
+        "list or build biological assemblies; symmetric copies",
+        sym::sym,
+    ),
+    def(
+        "unitcell",
+        &[],
+        "unitcell [spec] [cells nx,ny,nz]",
+        "copies filling the crystal unit cell",
+        sym::unitcell,
     ),
     def(
         "help",

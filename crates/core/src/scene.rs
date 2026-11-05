@@ -72,6 +72,8 @@ pub struct Model {
 pub struct ModelSource {
     pub path: std::path::PathBuf,
     pub index: usize,
+    /// Only these chains (copies made by `sym`; see `Structure::chain_mask`).
+    pub chains: Option<Vec<String>>,
 }
 
 impl Model {

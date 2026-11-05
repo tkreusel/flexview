@@ -25,6 +25,7 @@ pub mod scene;
 pub mod selection;
 pub mod sequence;
 pub mod structure;
+pub mod symmetry;
 pub mod templates;
 pub mod volume;
 

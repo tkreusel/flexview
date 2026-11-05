@@ -314,9 +314,124 @@ pub struct Structure {
     /// True if the file provided secondary structure (HELIX/SHEET records or
     /// struct_conf/struct_sheet_range). Otherwise it must be computed (DSSP).
     pub ss_from_file: bool,
+    /// Per residue: mmCIF `label_asym_id` (empty for other formats).
+    pub mmcif_chain: Vec<Name>,
+    /// Biological assemblies from the file.
+    pub assemblies: Vec<crate::symmetry::Assembly>,
+    pub crystal: Option<crate::symmetry::Crystal>,
 }
 
 impl Structure {
+    /// Atoms of the chains named (mmCIF `label_asym_id`s when the file
+    /// had them, else author chain IDs).
+    pub fn chain_mask(&self, chains: &[String]) -> Vec<bool> {
+        let mut mask = vec![false; self.atoms.len()];
+        for r in 0..self.residues.len() {
+            let id = match self.mmcif_chain.get(r) {
+                Some(c) => *c,
+                None => self.chains.id[self.residues.chain[r] as usize],
+            };
+            if chains.iter().any(|c| id == c.as_str()) {
+                mask[self.residues.atoms(r)]
+                    .iter_mut()
+                    .for_each(|m| *m = true);
+            }
+        }
+        mask
+    }
+
+    /// A copy with only the atoms in `mask` (with their display state,
+    /// secondary structure and bonds; no recomputation).
+    #[allow(clippy::needless_range_loop)] // r indexes many parallel arrays
+    pub fn subset(&self, mask: &[bool]) -> Structure {
+        let mut s = Structure {
+            name: self.name.clone(),
+            ss_from_file: self.ss_from_file,
+            assemblies: self.assemblies.clone(),
+            crystal: self.crystal.clone(),
+            ..Default::default()
+        };
+        let d = &self.display;
+        s.display.ribbon_style = d.ribbon_style;
+        let mut new_index = vec![NONE; self.atoms.len()];
+        let mut new_residue = vec![NONE; self.residues.len()];
+        let mut last_chain = NONE;
+        for r in 0..self.residues.len() {
+            let atoms: Vec<usize> = self.residues.atoms(r).filter(|&a| mask[a]).collect();
+            if atoms.is_empty() {
+                continue;
+            }
+            let chain = self.residues.chain[r];
+            if chain != last_chain {
+                s.chains.id.push(self.chains.id[chain as usize]);
+                s.chains.residue_start.push(s.residues.len() as u32);
+                last_chain = chain;
+            }
+            new_residue[r] = s.residues.len() as u32;
+            let (src, dst) = (&self.residues, &mut s.residues);
+            dst.name.push(src.name[r]);
+            dst.number.push(src.number[r]);
+            dst.insertion.push(src.insertion[r]);
+            dst.chain.push((s.chains.len() - 1) as u32);
+            dst.atom_start.push(s.atoms.len() as u32);
+            dst.kind.push(src.kind[r]);
+            dst.ss.push(src.ss[r]);
+            dst.ss_id.push(src.ss_id[r]);
+            if let Some(c) = self.mmcif_chain.get(r) {
+                s.mmcif_chain.push(*c);
+            }
+            s.display.ribbon_shown.push(d.ribbon_shown[r]);
+            s.display.ribbon_color.push(d.ribbon_color[r]);
+            for a in atoms {
+                new_index[a] = s.atoms.len() as u32;
+                let (src, dst) = (&self.atoms, &mut s.atoms);
+                dst.name.push(src.name[a]);
+                dst.element.push(src.element[a]);
+                dst.coord.push(src.coord[a]);
+                dst.bfactor.push(src.bfactor[a]);
+                dst.occupancy.push(src.occupancy[a]);
+                dst.residue.push(new_residue[r]);
+                dst.hetero.push(src.hetero[a]);
+                s.display.atom_color.push(d.atom_color[a]);
+                s.display.atom_shown.push(d.atom_shown[a]);
+                s.display.atom_style.push(d.atom_style[a]);
+            }
+            let p = self.residues.principal[r];
+            s.residues.principal.push(if p == NONE {
+                NONE
+            } else {
+                new_index[p as usize]
+            });
+        }
+        s.residues.atom_start.push(s.atoms.len() as u32);
+        s.chains.residue_start.push(s.residues.len() as u32);
+        for (bond, &order) in self.bonds.iter().zip(&self.bond_order) {
+            let (a, b) = (new_index[bond[0] as usize], new_index[bond[1] as usize]);
+            if a != NONE && b != NONE {
+                s.bonds.push([a, b]);
+                s.bond_order.push(order);
+            }
+        }
+        s.display.labels = d
+            .labels
+            .iter()
+            .filter_map(|l| {
+                let target = match l.target {
+                    LabelTarget::Atom(a) => LabelTarget::Atom(new_index[a as usize]),
+                    LabelTarget::Residue(r) => LabelTarget::Residue(new_residue[r as usize]),
+                };
+                match target {
+                    LabelTarget::Atom(NONE) | LabelTarget::Residue(NONE) => None,
+                    _ => Some(Label {
+                        target,
+                        ..l.clone()
+                    }),
+                }
+            })
+            .collect();
+        s
+    }
+
     pub fn chain_of_atom(&self, a: usize) -> usize {
         self.residues.chain[self.atoms.residue[a] as usize] as usize
     }
@@ -489,6 +604,15 @@ impl StructureBuilder {
         self.s.atoms.len()
     }
 
+    pub fn residue_count(&self) -> usize {
+        self.s.residues.len()
+    }
+
+    /// mmCIF `label_asym_id` of each residue (in order of creation).
+    pub fn set_mmcif_chains(&mut self, chains: Vec<Name>) {
+        self.s.mmcif_chain = chains;
+    }
+
     pub fn add_atom(&mut self, rec: AtomRecord<'_>) {
         let s = &mut self.s;
         let chain_id = Name::new(rec.chain_id);
@@ -620,6 +744,44 @@ mod tests {
             occupancy: 1.0,
             hetero: false,
         }
+    }
+
+    #[test]
+    fn subset_keeps_chains_bonds_and_display() {
+        let mut b = StructureBuilder::new("t");
+        for (i, atom) in ["N", "CA", "C"].iter().enumerate() {
+            b.add_atom(rec("A", "GLY", 1, atom, i as f32 * 1.4));
+        }
+        for (i, atom) in ["N", "CA", "C"].iter().enumerate() {
+            b.add_atom(rec("B", "ALA", 1, atom, 10.0 + i as f32 * 1.4));
+        }
+        let mut s = b.finish();
+        s.display.atom_color[4] = [1, 2, 3, 255];
+        s.display.labels.push(Label {
+            target: LabelTarget::Residue(1),
+            text: "x".into(),
+            color: None,
+            size: 18.0,
+        });
+        let b_only = s.subset(&s.chain_mask(&["B".to_string()]));
+        assert_eq!(
+            (
+                b_only.atoms.len(),
+                b_only.residues.len(),
+                b_only.chains.len()
+            ),
+            (3, 1, 1)
+        );
+        assert_eq!(b_only.chains.id[0], "B");
+        assert_eq!(b_only.residues.principal[0], 1);
+        assert_eq!(b_only.bonds, vec![[0, 1], [1, 2]]);
+        assert_eq!(b_only.display.atom_color[1], [1, 2, 3, 255]);
+        assert_eq!(b_only.display.labels[0].target, LabelTarget::Residue(0));
+        assert_eq!(b_only.atoms.coord[0].x, 10.0);
+        let all = s.subset(&vec![true; s.atoms.len()]);
+        assert_eq!(all.bonds, s.bonds);
+        assert_eq!(all.residues.atom_start, s.residues.atom_start);
+        assert_eq!(all.chains.residue_start, s.chains.residue_start);
     }
 
     #[test]

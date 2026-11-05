@@ -367,6 +367,35 @@ one row per polymer chain:
   on the diagonal, both ranges off it (ChimeraX). PAE is kept in sessions
   (the JSON is re-read).
 
+## Assemblies and symmetry
+
+- `sym [spec]` (ChimeraX): list the biological assemblies in the files of
+  the specified structures, e.g. `1  author_defined_assembly  2 copies of
+  chains A,B`.
+- `sym [spec] assembly id`: build that assembly as new models, one per
+  copy (`#n` for one copy, `#n.1`, `#n.2`, … for more), placed by the
+  file's operators relative to the original, with the original's colors
+  and styles. The original is hidden. Logs "Made 60 copies for 1abc.cif
+  assembly 1 as #2.1-60".
+- `sym [spec] C<n>|D<n> [center x,y,z|spec] [axis x,y,z]`: copies by an
+  explicit point group, about `center` (default 0,0,0; x,y,z in the
+  structure's own coordinates, or the center of the atoms of a spec) and
+  `axis` (default z; D<n> adds 2-folds perpendicular to it).
+- `unitcell [spec] [cells nx,ny,nz]` (ChimeraX): copies filling the
+  crystal unit cell (each copy's center in the cell holding the
+  original's), optionally over several cells (at most 64).
+- Assemblies come from mmCIF `pdbx_struct_assembly*` tables (chains by
+  `label_asym_id`) and PDB `REMARK 350`; crystal operators from PDB
+  `REMARK 290` / mmCIF `_space_group_symop`, else from the space group name
+  and `_cell` for the 45 space groups most common for proteins (P 1, P 21,
+  C 2, P 21 21 21, P 41 21 2, P 31 2 1, H 3, P 61 2 2, P 21 3, …).
+  Copies are kept in sessions (file, chains, position).
+  **Δ** copies are always real models (ChimeraX uses graphical clones for
+  more than 12 copies and makes copies for fewer); PDB-format assemblies
+  are supported (ChimeraX: mmCIF only); no `sym clear` (use `close`), no
+  `newModel`/`surfaceOnly`/`contact`/`range`, tetrahedral/icosahedral or
+  helical symmetry; `unitcell` has no `offset`, `origin` or `outline`.
+
 ## Measurements and contacts
 
 Lines between atoms (pseudobonds) can join atoms in different models (a

@@ -235,5 +235,8 @@ what is visible, not with triangle count). See DECISIONS.md.
       charge set), `color byhydrophobicity`
 - [x] Cartoon styles: `cartoon style` width/thickness, xsection
       (oval/rectangle/barbell), strand and helix arrows, tube helices
-- [ ] Biological assemblies (`sym #1 assembly 1`) from mmCIF/PDB REMARK 350,
-      crystal symmetry copies
+- [x] Biological assemblies (`sym #1 assembly 1`) from mmCIF/PDB REMARK 350,
+      point-group copies (`sym #1 C3`), crystal unit cells (`unitcell`)
+      with a space-group table for mmCIF files without operators
+- [ ] Later: graphical instances for large assemblies (capsids with
+      thousands of copies), `sym clear`, icosahedral/helical symmetry

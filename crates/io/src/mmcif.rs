@@ -3,7 +3,10 @@
 //! A small CIF tokenizer feeds a table builder that keeps every category of
 //! the first data block as string slices into the input (no copies). The
 //! structure is built from `_atom_site`; secondary structure from
-//! `_struct_conf` (helices) and `_struct_sheet_range` (strands).
+//! `_struct_conf` (helices) and `_struct_sheet_range` (strands);
+//! biological assemblies from `_pdbx_struct_assembly*`/`_pdbx_struct_oper_list`
+//! and crystal symmetry from `_cell` and `_space_group_symop` (or the space
+//! group name).
 //!
 //! Author (`auth_*`) chain IDs, residue numbers and names are used when
 //! present, as ChimeraX and the PDB-format files do. Each
@@ -12,7 +15,9 @@
 
 use std::collections::HashMap;
 
-use flexview_core::glam::Vec3;
+use flexview_core::glam::{Affine3A, Vec3};
+use flexview_core::name::Name;
+use flexview_core::symmetry::{self, Assembly, Crystal};
 use flexview_core::{AtomRecord, Element, SecStruct, StructureBuilder};
 
 use crate::{IoError, Parsed};
@@ -260,9 +265,12 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
     let c_occ = col(&["occupancy"]);
     let c_b = col(&["b_iso_or_equiv"]);
     let c_model = col(&["pdbx_pdb_model_num"]);
+    let c_label_asym = col(&["label_asym_id"]);
 
     let mut builders = vec![StructureBuilder::new(name)];
-    let warnings = Vec::new();
+    // Per builder: label_asym_id of each residue.
+    let mut label_chains: Vec<Vec<Name>> = vec![Vec::new()];
+    let mut warnings = Vec::new();
     let mut current_model: Option<&str> = None;
     let mut alt_keep: Option<&str> = None;
 
@@ -275,6 +283,7 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
                 Some(cur) if cur != m => {
                     current_model = Some(m);
                     builders.push(StructureBuilder::new(name));
+                    label_chains.push(Vec::new());
                     alt_keep = None;
                 }
                 _ => {}
@@ -331,13 +340,167 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
             occupancy: c_occ.and_then(|c| get(c).parse().ok()).unwrap_or(1.0),
             hetero: c_group.is_some_and(|c| get(c) == "HETATM"),
         });
+        if let Some(c) = c_label_asym {
+            let labels = label_chains.last_mut().expect("a model");
+            if b.residue_count() > labels.len() {
+                labels.push(Name::new(get(c)));
+            }
+        }
     }
 
-    for b in &mut builders {
+    for (b, labels) in builders.iter_mut().zip(label_chains) {
         add_ss(&tables, "struct_conf", SecStruct::Helix, b);
         add_ss(&tables, "struct_sheet_range", SecStruct::Strand, b);
+        if c_label_asym.is_some() && labels.len() == b.residue_count() {
+            b.set_mmcif_chains(labels);
+        }
     }
-    Parsed::from_builders(builders, warnings)
+    let assemblies = match assemblies(&tables) {
+        Ok(a) => a,
+        Err(e) => {
+            warnings.push(format!("assemblies not read: {e}"));
+            Vec::new()
+        }
+    };
+    let crystal = crystal(&tables);
+    let mut parsed = Parsed::from_builders(builders, warnings)?;
+    for st in std::iter::once(&mut parsed.structure).chain(parsed.other_models.iter_mut()) {
+        st.assemblies = assemblies.clone();
+        st.crystal = crystal.clone();
+    }
+    Ok(parsed)
+}
+
+/// Rows of `items` (all required) in a table.
+fn rows<'a>(
+    tables: &HashMap<String, Table<'a>>,
+    category: &str,
+    items: &[&str],
+) -> Option<Vec<Vec<&'a str>>> {
+    let t = tables.get(category)?;
+    let cols: Vec<usize> = items.iter().map(|i| t.column(i)).collect::<Option<_>>()?;
+    Some(
+        (0..t.rows())
+            .map(|r| cols.iter().map(|&c| t.get(r, c)).collect())
+            .collect(),
+    )
+}
+
+fn assemblies(tables: &HashMap<String, Table<'_>>) -> Result<Vec<Assembly>, String> {
+    let (Some(assem), Some(generators), Some(opers)) = (
+        rows(tables, "pdbx_struct_assembly", &["id"]),
+        rows(
+            tables,
+            "pdbx_struct_assembly_gen",
+            &["assembly_id", "oper_expression", "asym_id_list"],
+        ),
+        rows(
+            tables,
+            "pdbx_struct_oper_list",
+            &[
+                "id",
+                "matrix[1][1]",
+                "matrix[1][2]",
+                "matrix[1][3]",
+                "vector[1]",
+                "matrix[2][1]",
+                "matrix[2][2]",
+                "matrix[2][3]",
+                "vector[2]",
+                "matrix[3][1]",
+                "matrix[3][2]",
+                "matrix[3][3]",
+                "vector[3]",
+            ],
+        ),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let details = rows(tables, "pdbx_struct_assembly", &["details"]);
+    let assem: Vec<(String, String)> = assem
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let d = details.as_ref().map_or("", |d| d[i][0]);
+            (
+                r[0].to_string(),
+                if missing(d) {
+                    String::new()
+                } else {
+                    d.to_string()
+                },
+            )
+        })
+        .collect();
+    let generators: Vec<(String, String, String)> = generators
+        .iter()
+        .map(|r| (r[0].to_string(), r[1].to_string(), r[2].to_string()))
+        .collect();
+    let mut ops = Vec::new();
+    for r in &opers {
+        let v: Vec<f32> = r[1..]
+            .iter()
+            .map(|x| x.parse().unwrap_or(f32::NAN))
+            .collect();
+        if v.iter().any(|x| !x.is_finite()) {
+            return Err(format!("bad matrix for operator {}", r[0]));
+        }
+        ops.push((
+            r[0].to_string(),
+            [
+                [v[0], v[1], v[2], v[3]],
+                [v[4], v[5], v[6], v[7]],
+                [v[8], v[9], v[10], v[11]],
+            ],
+        ));
+    }
+    symmetry::assemblies_from_tables(&assem, &generators, &ops)
+}
+
+fn crystal(tables: &HashMap<String, Table<'_>>) -> Option<Crystal> {
+    let one = |category: &str, item: &str| {
+        let t = tables.get(category)?;
+        let v = t.get(0, t.column(item)?);
+        (!missing(v)).then_some(v)
+    };
+    let cell: Option<[f32; 6]> = [
+        "length_a",
+        "length_b",
+        "length_c",
+        "angle_alpha",
+        "angle_beta",
+        "angle_gamma",
+    ]
+    .iter()
+    .map(|i| one("cell", i).and_then(|v| v.parse().ok()))
+    .collect::<Option<Vec<f32>>>()
+    .map(|v| [v[0], v[1], v[2], v[3], v[4], v[5]]);
+    let space_group = one("symmetry", "space_group_name_h-m")
+        .or_else(|| one("space_group", "name_h-m_alt"))
+        .unwrap_or_default()
+        .to_string();
+    let xyz = rows(tables, "space_group_symop", &["operation_xyz"])
+        .or_else(|| rows(tables, "symmetry_equiv", &["pos_as_xyz"]))
+        .unwrap_or_default();
+    if cell.is_none() && xyz.is_empty() {
+        return None;
+    }
+    let mut c = Crystal {
+        cell,
+        space_group,
+        operators: Vec::new(),
+    };
+    if let Some(axes) = c.axes() {
+        let m = Affine3A::from_mat3(axes);
+        let inv = m.inverse();
+        let ops: Option<Vec<Affine3A>> = xyz.iter().map(|r| symmetry::parse_xyz(r[0])).collect();
+        c.operators = ops
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| m * f * inv)
+            .collect();
+    }
+    Some(c)
 }
 
 fn add_ss(

@@ -7,7 +7,8 @@
 
 use std::collections::HashMap;
 
-use flexview_core::glam::Vec3;
+use flexview_core::glam::{Affine3A, Vec3};
+use flexview_core::symmetry::{self, Assembly, AssemblyPart, Crystal};
 use flexview_core::{AtomRecord, Element, SecStruct, StructureBuilder};
 
 use crate::{IoError, Parsed};
@@ -29,6 +30,7 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
     let mut alt_keep: Option<u8> = None;
     let mut conect: Vec<(i32, i32)> = Vec::new();
     let mut ss_ranges: Vec<(SecStruct, String, i32, i32)> = Vec::new();
+    let mut sym = SymmetryRecords::default();
 
     for (lineno, line) in text.lines().enumerate() {
         let record = col(line, 0, 6);
@@ -98,6 +100,8 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
                     }
                 }
             }
+            "REMARK" => sym.remark(line),
+            "CRYST1" => sym.cryst1(line),
             "HELIX " => {
                 if let (Ok(a), Ok(e)) = (
                     col(line, 21, 25).trim().parse(),
@@ -131,7 +135,126 @@ pub fn parse(text: &str, name: &str) -> Result<Parsed, IoError> {
             b
         })
         .collect();
-    Parsed::from_builders(builders, warnings)
+    let mut parsed = Parsed::from_builders(builders, warnings)?;
+    let (assemblies, crystal) = sym.finish();
+    for st in std::iter::once(&mut parsed.structure).chain(parsed.other_models.iter_mut()) {
+        st.assemblies = assemblies.clone();
+        st.crystal = crystal.clone();
+    }
+    Ok(parsed)
+}
+
+/// `REMARK 350` assemblies (BIOMT), `REMARK 290` crystal operators
+/// (SMTRY) and `CRYST1`.
+#[derive(Default)]
+struct SymmetryRecords {
+    assemblies: Vec<Assembly>,
+    rows: Vec<[f32; 4]>,
+    smtry: Vec<Affine3A>,
+    smtry_rows: Vec<[f32; 4]>,
+    cell: Option<[f32; 6]>,
+    space_group: String,
+}
+
+impl SymmetryRecords {
+    fn remark(&mut self, line: &str) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let matrix_row = |w: &[&str]| -> Option<[f32; 4]> {
+            let v: Vec<f32> = w
+                .get(4..8)?
+                .iter()
+                .map(|x| x.parse().ok())
+                .collect::<Option<_>>()?;
+            Some([v[0], v[1], v[2], v[3]])
+        };
+        match words.get(1).copied() {
+            Some("350") => {
+                let text = line.get(10..).unwrap_or("").trim();
+                if let Some(id) = text.strip_prefix("BIOMOLECULE:") {
+                    self.assemblies.push(Assembly {
+                        id: id.trim().to_string(),
+                        details: String::new(),
+                        parts: Vec::new(),
+                    });
+                } else if let Some(a) = self.assemblies.last_mut() {
+                    let chains = |list: &str| -> Vec<String> {
+                        list.split(',')
+                            .map(|c| c.trim().to_string())
+                            .filter(|c| !c.is_empty())
+                            .collect()
+                    };
+                    if let Some(list) = text.strip_prefix("APPLY THE FOLLOWING TO CHAINS:") {
+                        a.parts.push(AssemblyPart {
+                            chains: chains(list),
+                            operators: Vec::new(),
+                        });
+                        self.rows.clear();
+                    } else if let Some(list) = text.strip_prefix("AND CHAINS:") {
+                        if let Some(p) = a.parts.last_mut() {
+                            p.chains.extend(chains(list));
+                        }
+                    } else if (text.starts_with("AUTHOR DETERMINED")
+                        || text.starts_with("SOFTWARE DETERMINED"))
+                        && a.details.is_empty()
+                    {
+                        a.details = text.to_ascii_lowercase();
+                    } else if words.get(2).is_some_and(|w| w.starts_with("BIOMT")) {
+                        if let (Some(row), Some(p)) = (matrix_row(&words), a.parts.last_mut()) {
+                            self.rows.push(row);
+                            if self.rows.len() == 3 {
+                                let m = [self.rows[0], self.rows[1], self.rows[2]];
+                                p.operators.push(symmetry::from_rows(&m));
+                                self.rows.clear();
+                            }
+                        }
+                    }
+                }
+            }
+            Some("290") if words.get(2).is_some_and(|w| w.starts_with("SMTRY")) => {
+                if let Some(row) = matrix_row(&words) {
+                    self.smtry_rows.push(row);
+                    if self.smtry_rows.len() == 3 {
+                        let r = &self.smtry_rows;
+                        self.smtry.push(symmetry::from_rows(&[r[0], r[1], r[2]]));
+                        self.smtry_rows.clear();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cryst1(&mut self, line: &str) {
+        let f = |a: usize, b: usize| col(line, a, b).trim().parse::<f32>().ok();
+        let cell = [
+            f(6, 15),
+            f(15, 24),
+            f(24, 33),
+            f(33, 40),
+            f(40, 47),
+            f(47, 54),
+        ];
+        self.cell = cell
+            .iter()
+            .copied()
+            .collect::<Option<Vec<f32>>>()
+            .map(|v| [v[0], v[1], v[2], v[3], v[4], v[5]]);
+        self.space_group = col(line, 55, 66).trim().to_string();
+    }
+
+    fn finish(mut self) -> (Vec<Assembly>, Option<Crystal>) {
+        self.assemblies.retain(|a| a.copies() > 0);
+        let crystal = if self.cell.is_some() || !self.smtry.is_empty() {
+            Some(Crystal {
+                cell: self.cell,
+                space_group: self.space_group,
+                operators: self.smtry,
+            })
+        } else {
+            None
+        };
+        (self.assemblies, crystal)
+    }
 }
 
 /// Decimal or hybrid-36 number in a fixed-width field: after the decimal
