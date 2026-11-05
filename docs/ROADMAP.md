@@ -233,7 +233,7 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [x] `measure sasa`, `measure buriedarea`, `interfaces` (Shrake–Rupley)
 - [x] Surface properties: `coulombic` (per-vertex surface colors; simple
       charge set), `color byhydrophobicity`
-- [ ] Cartoon styles: `cartoon style` width/thickness, tube helices,
-      xsection, arrows
+- [x] Cartoon styles: `cartoon style` width/thickness, xsection
+      (oval/rectangle/barbell), strand and helix arrows, tube helices
 - [ ] Biological assemblies (`sym #1 assembly 1`) from mmCIF/PDB REMARK 350,
       crystal symmetry copies

@@ -83,6 +83,9 @@ pub fn hide(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
 }
 
 pub fn cartoon(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if a.eat("style") {
+        return cartoon_style(s, a);
+    }
     let on = !a.eat("hide");
     let sel = resolve(s, a.spec()?.as_ref());
     a.finish()?;
@@ -121,6 +124,198 @@ pub fn style(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                 *st = style;
             }
         }
+    }
+    Ok(())
+}
+
+/// `cartoon style [spec] [width w] [thickness t] [xsection oval|rectangle|barbell]
+/// [arrows bool] [arrowsHelix bool] [arrowScale s] [modeHelix default|tube]
+/// [radius r|auto]` (ChimeraX). Options apply to the kinds of secondary
+/// structure (helix, strand, coil, nucleic) that the specified residues
+/// include; with no options, report the current style.
+pub fn cartoon_style(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    use flexview_core::{HelixMode, ResidueKind, SecStruct, XSection};
+    let spec = a.spec()?;
+    let kw = a.keywords(&[
+        "width",
+        "thickness",
+        "xsection",
+        "arrows",
+        "arrowsHelix",
+        "arrowScale",
+        "modeHelix",
+        "radius",
+    ])?;
+    let positive = |key: &str| -> Result<Option<f32>, CmdError> {
+        match kw.parse::<f32>(key)? {
+            Some(v) if !(v > 0.0 && v.is_finite()) => {
+                Err(CmdError::Usage(format!("{key} must be positive")))
+            }
+            v => Ok(v),
+        }
+    };
+    let width = positive("width")?;
+    let thickness = positive("thickness")?;
+    let arrow_scale = positive("arrowScale")?;
+    let bool_kw = |key: &str| kw.str(key).map(crate::args::parse_bool).transpose();
+    let arrows = bool_kw("arrows")?;
+    let arrows_helix = bool_kw("arrowsHelix")?;
+    let xsection = match kw.str("xsection").map(str::to_ascii_lowercase).as_deref() {
+        None => None,
+        Some("oval" | "round") => Some(XSection::Oval),
+        Some("rectangle" | "square") => Some(XSection::Rectangle),
+        Some("barbell" | "piping") => Some(XSection::Barbell),
+        Some(x) => {
+            return Err(CmdError::Usage(format!(
+                "xsection \"{x}\": oval, rectangle or barbell"
+            )));
+        }
+    };
+    let mode = match kw.str("modeHelix").map(str::to_ascii_lowercase).as_deref() {
+        None => None,
+        Some("default") => Some(HelixMode::Default),
+        Some("tube") => Some(HelixMode::Tube),
+        Some(x) => {
+            return Err(CmdError::Usage(format!(
+                "modeHelix \"{x}\": default or tube"
+            )));
+        }
+    };
+    let radius = match kw.str("radius") {
+        None => None,
+        Some(r) if r.eq_ignore_ascii_case("auto") => Some(None),
+        Some(_) => Some(positive("radius")?),
+    };
+    let report = [
+        width.is_some(),
+        thickness.is_some(),
+        arrow_scale.is_some(),
+        arrows.is_some(),
+        arrows_helix.is_some(),
+        xsection.is_some(),
+        mode.is_some(),
+        radius.is_some(),
+    ]
+    .iter()
+    .all(|set| !set);
+
+    let sel = resolve(s, spec.as_ref());
+    require_models(&sel)?;
+    let mut lines = Vec::new();
+    for (id, mask) in sel.iter() {
+        let Some(m) = s.scene.get(id) else { continue };
+        let st = &m.structure;
+        if st.residues.is_empty() {
+            continue;
+        }
+        if report {
+            let y = |b: bool| if b { "True" } else { "False" };
+            let xs = |x: XSection| match x {
+                XSection::Oval => "oval",
+                XSection::Rectangle => "rectangle",
+                XSection::Barbell => "barbell",
+            };
+            let st = &st.display.ribbon_style;
+            let mode = match st.helix_mode {
+                HelixMode::Default => "default",
+                HelixMode::Tube => "tube",
+            };
+            lines.push(format!("{id}"));
+            for (name, ss, arrow) in [("helix", &st.helix, true), ("strand", &st.strand, true)] {
+                lines.push(format!(
+                    "  - {name}{} xsection={} width={:.2} height={:.2} arrow={} arrow scale={:.2}",
+                    if name == "helix" {
+                        format!(" mode={mode}")
+                    } else {
+                        String::new()
+                    },
+                    xs(ss.xsection),
+                    ss.width,
+                    ss.thickness,
+                    y(ss.arrow && arrow),
+                    ss.arrow_scale
+                ));
+            }
+            for (name, ss) in [("coil", &st.coil), ("nucleic", &st.nucleic)] {
+                lines.push(format!(
+                    "  - {name} xsection={} width={:.2} height={:.2}",
+                    xs(ss.xsection),
+                    ss.thickness,
+                    ss.thickness
+                ));
+            }
+            if st.helix_mode == HelixMode::Tube {
+                lines.push(format!(
+                    "  - tube radius={}",
+                    st.tube_radius
+                        .map_or("auto".to_string(), |r| format!("{r:.2}"))
+                ));
+            }
+            continue;
+        }
+        // Which kinds of secondary structure the specified residues include.
+        let (mut helix, mut strand, mut coil, mut nucleic) = (false, false, false, false);
+        for r in 0..st.residues.len() {
+            if !st.residues.atoms(r).any(|a| mask[a]) {
+                continue;
+            }
+            match (st.residues.kind[r], st.residues.ss[r]) {
+                (ResidueKind::Nucleic, _) => nucleic = true,
+                (ResidueKind::Protein, SecStruct::Helix) => helix = true,
+                (ResidueKind::Protein, SecStruct::Strand) => strand = true,
+                (ResidueKind::Protein, _) => coil = true,
+                _ => {}
+            }
+        }
+        let m = s.scene.get_mut(id).expect("model");
+        let style = &mut m.structure.display.ribbon_style;
+        for (on, ss, arrow) in [
+            (helix, &mut style.helix, arrows_helix),
+            (strand, &mut style.strand, arrows),
+        ] {
+            if !on {
+                continue;
+            }
+            if let Some(w) = width {
+                ss.width = w;
+            }
+            if let Some(t) = thickness {
+                ss.thickness = t;
+            }
+            if let Some(x) = xsection {
+                ss.xsection = x;
+            }
+            if let Some(v) = arrow {
+                ss.arrow = v;
+            }
+            if let Some(v) = arrow_scale {
+                ss.arrow_scale = v;
+            }
+        }
+        // Coil and nucleic backbones are round or square tubes.
+        for (on, ss) in [(coil, &mut style.coil), (nucleic, &mut style.nucleic)] {
+            if !on {
+                continue;
+            }
+            if let Some(t) = thickness {
+                ss.thickness = t;
+                ss.width = t;
+            }
+            if let Some(x) = xsection.filter(|x| *x != XSection::Barbell) {
+                ss.xsection = x;
+            }
+        }
+        if helix {
+            if let Some(v) = mode {
+                style.helix_mode = v;
+            }
+            if let Some(r) = radius {
+                style.tube_radius = r;
+            }
+        }
+    }
+    if report {
+        s.log.info(lines.join("\n"));
     }
     Ok(())
 }

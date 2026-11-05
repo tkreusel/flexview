@@ -1398,3 +1398,69 @@ fn surface_properties() {
     );
     assert!(run(&mut s, "color byhydro #1 palette nope").is_err());
 }
+
+#[test]
+fn cartoon_styles() {
+    use flexview_core::{HelixMode, RibbonStyle, XSection};
+    let dir = design_dir("cartoon");
+    let mut s = session();
+    std::fs::copy(testdata().join("3fx2.pdb"), dir.join("3fx2.pdb")).unwrap();
+    s.cwd = dir.clone();
+    run(&mut s, "open 3fx2.pdb").unwrap();
+    run(&mut s, "cartoon style").unwrap();
+    let log = s.log.text();
+    assert!(
+        log.contains("  - helix mode=default xsection=oval width=2.00 height=0.40 arrow=False"),
+        "{log}"
+    );
+    assert!(log.contains("  - strand xsection=rectangle width=2.00 height=0.50 arrow=True"));
+    let style = |s: &Session| {
+        s.scene
+            .get(ModelId::new(1))
+            .unwrap()
+            .structure
+            .display
+            .ribbon_style
+    };
+
+    // Only the kinds of secondary structure in the spec change.
+    run(
+        &mut s,
+        "cartoon style #1 & helix xsection barbell width 2.5 arrowsHelix true",
+    )
+    .unwrap();
+    let st = style(&s);
+    assert_eq!(st.helix.xsection, XSection::Barbell);
+    assert_eq!((st.helix.width, st.helix.arrow), (2.5, true));
+    assert_eq!(st.strand, RibbonStyle::default().strand);
+    run(
+        &mut s,
+        "cartoon style #1 & coil thickness 0.8 xsection barbell",
+    )
+    .unwrap();
+    let st = style(&s);
+    assert_eq!(st.coil.thickness, 0.8);
+    assert_eq!(st.coil.xsection, XSection::Oval, "coil cannot be a barbell");
+    assert_eq!(st.helix.thickness, 0.4);
+    run(
+        &mut s,
+        "cartoon style modeHelix tube radius 1.5 arrows false",
+    )
+    .unwrap();
+    let st = style(&s);
+    assert_eq!(
+        (st.helix_mode, st.tube_radius),
+        (HelixMode::Tube, Some(1.5))
+    );
+    assert!(!st.strand.arrow);
+    assert!(run(&mut s, "cartoon style xsection hexagon").is_err());
+    assert!(run(&mut s, "cartoon style width -1").is_err());
+    // The plain cartoon command still works.
+    run(&mut s, "cartoon hide #1; cartoon #1").unwrap();
+
+    let saved = style(&s);
+    run(&mut s, "save st.fvs; close; open st.fvs").unwrap();
+    assert_eq!(style(&s), saved);
+    run(&mut s, "cartoon style radius auto").unwrap();
+    assert_eq!(style(&s).tube_radius, None);
+}

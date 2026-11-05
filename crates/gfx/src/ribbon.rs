@@ -4,16 +4,21 @@
 //! through the principal atoms (CA / C4'). The cross-section frame comes
 //! from the carbonyl C=O direction, which lies in the sheet plane for
 //! strands and along the axis for helices, so strands come out flat and
-//! helices as the familiar twisted ribbon. Cross-section sizes (half sizes
-//! in Å) follow ChimeraX for helices; strands and coils are a little thicker
-//! and arrowheads a little smaller (ChimeraX: strand 1.0 × 0.2, coil 0.2,
-//! arrow 2.0):
+//! helices as the familiar twisted ribbon. Sizes and cross-sections come
+//! from the structure's [`RibbonStyle`] (`cartoon style`); by default
+//! (half sizes in Å) they follow ChimeraX for helices, while strands and
+//! coils are a little thicker and arrowheads a little smaller (ChimeraX:
+//! strand 1.0 × 0.2, coil 0.2, arrow 2.0):
 //!
 //! | class   | shape            | half width × half thickness |
 //! |---------|------------------|-----------------------------|
 //! | helix   | ellipse          | 1.0 × 0.2                   |
 //! | strand  | rectangle, arrow | 1.0 × 0.25, arrow 1.7 → 0.25|
 //! | coil    | circle           | 0.25                        |
+//!
+//! In tube mode, helices of 4 or more residues are round tubes along the
+//! helix axis, and the neighboring coil runs on to the first and last
+//! alpha carbon, which lie on the tube surface.
 //!
 //! Every residue gets its own rings, so each vertex belongs to exactly one
 //! residue. The renderer looks colors up per residue, which lets a color
@@ -22,16 +27,10 @@
 use bytemuck::{Pod, Zeroable};
 use flexview_core::glam::Vec3;
 use flexview_core::structure::NONE;
-use flexview_core::{ResidueKind, SecStruct, Structure};
+use flexview_core::{HelixMode, ResidueKind, RibbonStyle, SecStruct, SsStyle, Structure, XSection};
 
-const COIL: (f32, f32) = (0.25, 0.25);
-const HELIX: (f32, f32) = (1.0, 0.2);
-const STRAND: (f32, f32) = (1.0, 0.25);
-const ARROW_BASE: f32 = 1.7;
-const ARROW_TIP: f32 = 0.25;
-/// flexview draws nucleic backbones as a plain tube (deliberately simpler
-/// than ChimeraX's slab).
-const NUCLEIC: (f32, f32) = (0.4, 0.4);
+/// Barbell cross-sections: bar thickness relative to the round ends.
+const BAR_SCALE: f32 = 0.5;
 
 /// Longest principal-atom distance that still counts as connected
 /// (longer means missing residues, which break the ribbon).
@@ -119,6 +118,7 @@ impl Lod {
 enum Shape {
     Round,
     Square,
+    Barbell,
 }
 
 pub fn build(st: &Structure, lod: Lod) -> RibbonMesh {
@@ -196,6 +196,9 @@ struct Segment {
     /// residues: between two such residues the path turns around the axis
     /// (see [`Segment::eval`]).
     axis: Vec<Option<Vec3>>,
+    /// Residue is drawn as part of a helix tube (tube mode, axis known).
+    tube: Vec<bool>,
+    style: RibbonStyle,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -301,6 +304,11 @@ impl Segment {
         }
 
         let axis = helix_axis(&class, &elem, &points);
+        let style = st.display.ribbon_style;
+        let tube = axis
+            .iter()
+            .map(|a| a.is_some() && style.helix_mode == HelixMode::Tube)
+            .collect();
         Segment {
             residues: residues.to_vec(),
             class,
@@ -308,6 +316,8 @@ impl Segment {
             points,
             guides,
             axis,
+            tube,
+            style,
         }
     }
 
@@ -362,19 +372,53 @@ impl Segment {
             let tan = (at(u + h) - at(u - h)) / (2.0 * h);
             return (at(u), tan, ju, u.clamp(0.0, 1.0));
         }
-        let (p0, p1, p2, p3) = (
-            self.ctrl(j - 1),
-            self.ctrl(j),
-            self.ctrl(j + 1),
-            self.ctrl(j + 2),
+        let (pos, tan) = catmull_rom(
+            [
+                self.ctrl(j - 1),
+                self.ctrl(j),
+                self.ctrl(j + 1),
+                self.ctrl(j + 2),
+            ],
+            u,
         );
-        let a = p1 * 2.0;
-        let b = p2 - p0;
-        let c = p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3;
-        let d = -p0 + p1 * 3.0 - p2 * 3.0 + p3;
-        let pos = (a + b * u + c * (u * u) + d * (u * u * u)) * 0.5;
-        let tan = (b + c * (2.0 * u) + d * (3.0 * u * u)) * 0.5;
         (pos, tan, j as usize, u)
+    }
+
+    /// First and last residue of the helix or strand containing `i`.
+    fn element(&self, i: usize) -> (usize, usize) {
+        let (mut s, mut e) = (i, i);
+        while s > 0 && self.same(s - 1, i) {
+            s -= 1;
+        }
+        while e + 1 < self.n() && self.same(e + 1, i) {
+            e += 1;
+        }
+        (s, e)
+    }
+
+    /// Like [`Self::eval`] for residue `i` of a helix tube: a spline
+    /// through the helix axis points, straight beyond its ends.
+    fn eval_tube(&self, i: usize, t: f32) -> (Vec3, Vec3, usize, f32) {
+        let (s, e) = self.element(i);
+        let axis: Vec<Vec3> = (s..=e)
+            .map(|k| self.axis[k].unwrap_or(self.points[k]))
+            .collect();
+        let m = axis.len() as isize;
+        let ctrl = |k: isize| {
+            if k < 0 {
+                axis[0] * 2.0 - axis[1]
+            } else if k >= m {
+                axis[m as usize - 1] * 2.0 - axis[m as usize - 2]
+            } else {
+                axis[k as usize]
+            }
+        };
+        let local = t - s as f32;
+        let edge = local.clamp(0.0, (m - 1) as f32);
+        let j = (edge.floor() as isize).clamp(0, m - 2);
+        let u = edge - j as f32;
+        let (pos, tan) = catmull_rom([ctrl(j - 1), ctrl(j), ctrl(j + 1), ctrl(j + 2)], u);
+        (pos + tan * (local - edge), tan, s + j as usize, u)
     }
 
     /// Point at fraction `u` between residues `j` and `j + 1` of a helix,
@@ -403,47 +447,71 @@ impl Segment {
     /// cross-section shape changes, and between two different strands, so
     /// each strand ends in its own arrow.
     fn breaks(&self, a: usize, b: usize) -> bool {
-        self.shape(a) != self.shape(b) || (self.shape(a) == Shape::Square && !self.same(a, b))
+        self.shape(a) != self.shape(b)
+            || (self.shape(a) != Shape::Round && !self.same(a, b))
+            || ((self.tube[a] || self.tube[b]) && !self.same(a, b))
+    }
+
+    fn ss_style(&self, i: usize) -> &SsStyle {
+        match self.class[i] {
+            Class::Coil => &self.style.coil,
+            Class::Helix => &self.style.helix,
+            Class::Strand => &self.style.strand,
+            Class::Nucleic => &self.style.nucleic,
+        }
     }
 
     fn shape(&self, i: usize) -> Shape {
-        if self.class[i] == Class::Strand {
-            Shape::Square
-        } else {
-            Shape::Round
+        if self.tube[i] {
+            return Shape::Round;
+        }
+        match (self.ss_style(i).xsection, self.class[i]) {
+            (XSection::Oval, _) => Shape::Round,
+            (XSection::Rectangle, _) => Shape::Square,
+            (XSection::Barbell, Class::Helix | Class::Strand) => Shape::Barbell,
+            (XSection::Barbell, _) => Shape::Round,
         }
     }
 
     /// Half width and half thickness at parameter `t` within residue `i`.
     fn size(&self, i: usize, t: f32) -> (f32, f32) {
-        let n = self.n();
+        let half = |s: &SsStyle| (s.width * 0.5, s.thickness * 0.5);
+        let coil = self.style.coil.thickness * 0.5;
+        if self.tube[i] {
+            let r = self.style.tube_radius.unwrap_or(HELIX_RADIUS);
+            return (r, r);
+        }
+        // Arrowhead over the last residue: tapers from the base to the tip.
+        let arrow = |s: &SsStyle| {
+            let (w, h) = half(s);
+            let f = (t - (i as f32 - 0.5)).clamp(0.0, 1.0);
+            let base = w * s.arrow_scale;
+            (base + (coil - base) * f, h)
+        };
         match self.class[i] {
-            Class::Coil => COIL,
-            Class::Nucleic => NUCLEIC,
+            Class::Coil => (coil, coil),
+            Class::Nucleic => {
+                let r = self.style.nucleic.thickness * 0.5;
+                (r, r)
+            }
             Class::Strand => {
-                let last = i + 1 == n || !self.same(i, i + 1);
-                if last {
-                    let f = (t - (i as f32 - 0.5)).clamp(0.0, 1.0);
-                    (ARROW_BASE + (ARROW_TIP - ARROW_BASE) * f, STRAND.1)
+                let s = &self.style.strand;
+                if s.arrow && self.element(i).1 == i {
+                    arrow(s)
                 } else {
-                    STRAND
+                    half(s)
                 }
             }
             Class::Helix => {
-                let mut s = i;
-                while s > 0 && self.same(s - 1, i) {
-                    s -= 1;
+                let s = &self.style.helix;
+                let (first, last) = self.element(i);
+                if s.arrow && last == i && first < last {
+                    return arrow(s);
                 }
-                let mut e = i;
-                while e + 1 < n && self.same(e + 1, i) {
-                    e += 1;
-                }
-                let d = (t - (s as f32 - 0.5)).min(e as f32 + 0.5 - t);
+                let d = (t - (first as f32 - 0.5)).min(last as f32 + 0.5 - t);
                 let f = smoothstep(d.clamp(0.0, 1.0));
-                (
-                    COIL.0 + (HELIX.0 - COIL.0) * f,
-                    COIL.1 + (HELIX.1 - COIL.1) * f,
-                )
+                let (w, h) = half(s);
+                (coil + (w - coil) * f, coil + (h - coil) * f)
             }
         }
     }
@@ -454,14 +522,30 @@ impl Segment {
         let mut prev_normal = self.guides[0];
         for i in 0..n {
             let shape = self.shape(i);
-            let t0 = i as f32 - 0.5;
-            let t1 = i as f32 + 0.5;
+            // Next to a helix tube the coil runs on to the alpha carbon on
+            // the tube surface.
+            let t0 = i as f32
+                - if !self.tube[i] && i > 0 && self.tube[i - 1] {
+                    1.0
+                } else {
+                    0.5
+                };
+            let t1 = i as f32
+                + if !self.tube[i] && i + 1 < n && self.tube[i + 1] {
+                    1.0
+                } else {
+                    0.5
+                };
             let residue = self.residues[i] as u32;
             let mut prev_ring: Option<u32> = None;
             let mut frame = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
             for k in 0..=div {
                 let t = t0 + (t1 - t0) * k as f32 / div as f32;
-                let (pos, tan, j, u) = self.eval(t);
+                let (pos, tan, j, u) = if self.tube[i] {
+                    self.eval_tube(i, t)
+                } else {
+                    self.eval(t)
+                };
                 let tan = tan.normalize_or(prev_normal.cross(Vec3::X).normalize_or(Vec3::X));
                 let g = self.guides[j].lerp(self.guides[j + 1], u);
                 let mut nrm = g - tan * g.dot(tan);
@@ -540,6 +624,18 @@ fn helix_axis(class: &[Class], elem: &[u32], points: &[Vec3]) -> Vec<Option<Vec3
     axis
 }
 
+/// Catmull-Rom point and derivative between `p[1]` and `p[2]`.
+fn catmull_rom(p: [Vec3; 4], u: f32) -> (Vec3, Vec3) {
+    let [p0, p1, p2, p3] = p;
+    let a = p1 * 2.0;
+    let b = p2 - p0;
+    let c = p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3;
+    let d = -p0 + p1 * 3.0 - p2 * 3.0 + p3;
+    let pos = (a + b * u + c * (u * u) + d * (u * u * u)) * 0.5;
+    let tan = (b + c * (2.0 * u) + d * (3.0 * u * u)) * 0.5;
+    (pos, tan)
+}
+
 fn smoothstep(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
@@ -557,6 +653,31 @@ fn vertex(pos: Vec3, normal: Vec3, residue: u32) -> RibbonVertex {
     }
 }
 
+/// Points per round end of a barbell cross-section.
+fn barbell_arc(sides: u32) -> u32 {
+    (sides / 2 + 1).max(4)
+}
+
+/// Barbell geometry for half sizes `a` × `b`: center of the right round
+/// end, bar half thickness, and where the bar meets the right end.
+fn barbell(a: f32, b: f32) -> (f32, f32, f32, f32) {
+    let cx = (a - b).max(0.0);
+    let h = b * BAR_SCALE;
+    let alpha = BAR_SCALE.asin();
+    let jx = (cx - b * alpha.cos()).max(0.0);
+    (cx, h, alpha, jx)
+}
+
+/// Points of a circle (counterclockwise) for caps.
+fn circle(cx: f32, r: f32, sides: u32) -> Vec<(f32, f32)> {
+    (0..sides)
+        .map(|k| {
+            let (s, c) = (std::f32::consts::TAU * k as f32 / sides as f32).sin_cos();
+            (cx + r * c, r * s)
+        })
+        .collect()
+}
+
 /// Outline points and normals of a cross-section, counterclockwise about
 /// the tangent (from `nrm` toward `bin`).
 fn outline(shape: Shape, sides: u32, a: f32, b: f32) -> Vec<((f32, f32), (f32, f32))> {
@@ -568,6 +689,23 @@ fn outline(shape: Shape, sides: u32, a: f32, b: f32) -> Vec<((f32, f32), (f32, f
                 ((a * c, b * s), (b * c, a * s))
             })
             .collect(),
+        Shape::Barbell => {
+            use std::f32::consts::{PI, TAU};
+            let (cx, h, alpha, jx) = barbell(a, b);
+            let m = barbell_arc(sides);
+            let arc = |center: f32, from: f32, to: f32| {
+                (0..m).map(move |k| {
+                    let th = from + (to - from) * k as f32 / (m - 1) as f32;
+                    let (s, c) = th.sin_cos();
+                    ((center + b * c, b * s), (c, s))
+                })
+            };
+            let mut v: Vec<_> = arc(cx, alpha - PI, PI - alpha).collect();
+            v.extend([((jx, h), (0.0, 1.0)), ((-jx, h), (0.0, 1.0))]);
+            v.extend(arc(-cx, alpha, TAU - alpha));
+            v.extend([((-jx, -h), (0.0, -1.0)), ((jx, -h), (0.0, -1.0))]);
+            v
+        }
         Shape::Square => {
             let corners = [(a, b), (-a, b), (-a, -b), (a, -b)];
             let normals = [(0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
@@ -617,6 +755,16 @@ fn connect(mesh: &mut RibbonMesh, shape: Shape, sides: u32, a: u32, b: u32) {
                 quad(mesh, 2 * f, 2 * f + 1);
             }
         }
+        Shape::Barbell => {
+            // Arc, bar, arc, bar: consecutive points within each part.
+            let m = barbell_arc(sides);
+            for start in [0, m, m + 2, 2 * m + 2] {
+                let len = if start == 0 || start == m + 2 { m } else { 2 };
+                for k in start..start + len - 1 {
+                    quad(mesh, k, k + 1);
+                }
+            }
+        }
     }
 }
 
@@ -634,28 +782,44 @@ fn push_cap(
     b: f32,
     residue: u32,
 ) {
-    let pts: Vec<(f32, f32)> = match shape {
-        Shape::Round => outline(shape, sides, a, b)
-            .into_iter()
-            .map(|(p, _)| p)
-            .collect(),
-        Shape::Square => vec![(a, b), (-a, b), (-a, -b), (a, -b)],
+    // Convex pieces (counterclockwise), each a triangle fan.
+    let pieces: Vec<Vec<(f32, f32)>> = match shape {
+        Shape::Round => vec![
+            outline(shape, sides, a, b)
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect(),
+        ],
+        Shape::Square => vec![vec![(a, b), (-a, b), (-a, -b), (a, -b)]],
+        Shape::Barbell => {
+            let (cx, h, _, _) = barbell(a, b);
+            vec![
+                circle(cx, b, sides),
+                circle(-cx, b, sides),
+                vec![(cx, h), (-cx, h), (-cx, -h), (cx, -h)],
+            ]
+        }
     };
-    let center = mesh.vertices.len() as u32;
-    mesh.vertices.push(vertex(pos, facing, residue));
-    for (x, y) in &pts {
-        mesh.vertices
-            .push(vertex(pos + nrm * x + bin * y, facing, residue));
-    }
     // The outline runs counterclockwise about the tangent.
     let forward = facing.dot(nrm.cross(bin)) > 0.0;
-    let m = pts.len() as u32;
-    for k in 0..m {
-        let (p, q) = (center + 1 + k, center + 1 + (k + 1) % m);
-        if forward {
-            mesh.indices.extend_from_slice(&[center, p, q]);
-        } else {
-            mesh.indices.extend_from_slice(&[center, q, p]);
+    for pts in pieces {
+        let (sx, sy) = pts.iter().fold((0.0, 0.0), |(x, y), p| (x + p.0, y + p.1));
+        let (cx, cy) = (sx / pts.len() as f32, sy / pts.len() as f32);
+        let center = mesh.vertices.len() as u32;
+        mesh.vertices
+            .push(vertex(pos + nrm * cx + bin * cy, facing, residue));
+        for (x, y) in &pts {
+            mesh.vertices
+                .push(vertex(pos + nrm * x + bin * y, facing, residue));
+        }
+        let m = pts.len() as u32;
+        for k in 0..m {
+            let (p, q) = (center + 1 + k, center + 1 + (k + 1) % m);
+            if forward {
+                mesh.indices.extend_from_slice(&[center, p, q]);
+            } else {
+                mesh.indices.extend_from_slice(&[center, q, p]);
+            }
         }
     }
 }
@@ -664,6 +828,12 @@ fn push_cap(
 mod tests {
     use super::*;
     use flexview_core::{AtomRecord, Element, StructureBuilder};
+
+    const COIL: (f32, f32) = (0.25, 0.25);
+    const HELIX: (f32, f32) = (1.0, 0.2);
+    const STRAND: (f32, f32) = (1.0, 0.25);
+    const ARROW_BASE: f32 = 1.7;
+    const ARROW_TIP: f32 = 0.25;
 
     /// A chain of ALA backbones (N, CA, C, O) from CA positions and C=O
     /// directions, with secondary structure `ss` for residues `ss_range`.
@@ -881,6 +1051,53 @@ mod tests {
         assert_eq!(seg.size(4, 3.5).0, STRAND.0);
         assert!(seg.breaks(3, 4) && !seg.breaks(4, 5));
         check(&build(&st, Lod::for_total_residues(10)));
+    }
+
+    #[test]
+    fn cartoon_styles_build_valid_meshes() {
+        let lod = Lod {
+            divisions: 4,
+            sides: 8,
+        };
+        let mut st = helix(12, Some(SecStruct::Helix));
+        // Coil residues on both ends so tubes have neighbors.
+        st.residues.ss[0] = SecStruct::Coil;
+        st.residues.ss[11] = SecStruct::Coil;
+        let plain = build(&st, lod).vertices.len();
+        for xs in [XSection::Rectangle, XSection::Barbell] {
+            st.display.ribbon_style.helix.xsection = xs;
+            let m = build(&st, lod);
+            check(&m);
+            assert_ne!(m.vertices.len(), plain);
+        }
+        st.display.ribbon_style.helix.xsection = XSection::Oval;
+        st.display.ribbon_style.helix.arrow = true;
+        let run: Vec<usize> = (0..12).collect();
+        let seg = Segment::new(&st, &run);
+        assert!((seg.size(10, 9.5).0 - 1.7).abs() < 1e-4, "helix arrow base");
+        assert!(
+            (seg.size(10, 10.5).0 - COIL.0).abs() < 1e-4,
+            "helix arrow tip"
+        );
+
+        // Tube: every helix vertex 2.3 Å (the radius) from the z axis.
+        st.display.ribbon_style.helix.arrow = false;
+        st.display.ribbon_style.helix_mode = HelixMode::Tube;
+        let m = build(&st, lod);
+        check(&m);
+        for v in m.vertices.iter().filter(|v| (3..=8).contains(&v.residue)) {
+            let r = (v.pos[0] * v.pos[0] + v.pos[1] * v.pos[1]).sqrt();
+            assert!(r < 2.3 + 0.35, "tube vertex {r} from the axis");
+        }
+        st.display.ribbon_style.tube_radius = Some(1.0);
+        let m = build(&st, lod);
+        let far = m
+            .vertices
+            .iter()
+            .filter(|v| (3..=8).contains(&v.residue))
+            .map(|v| (v.pos[0] * v.pos[0] + v.pos[1] * v.pos[1]).sqrt())
+            .fold(0.0f32, f32::max);
+        assert!(far < 1.4, "{far}");
     }
 
     #[test]

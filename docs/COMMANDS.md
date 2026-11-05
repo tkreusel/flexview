@@ -190,6 +190,24 @@ models) get DSSP on open, as in ChimeraX.
 
 - `show [spec] [atoms|cartoons|models]`, `hide [spec] [atoms|cartoons|models]`
 - `cartoon [spec]`, `cartoon hide [spec]`, `~cartoon [spec]`
+- `cartoon style [spec] [width w] [thickness t] [xsection oval|rectangle|barbell]
+  [arrows true|false] [arrowsHelix true|false] [arrowScale s]
+  [modeHelix default|tube] [radius r|auto]` (ChimeraX): cartoon shape per
+  structure. Options apply to the kinds of secondary structure the
+  specified residues include (`cartoon style #1 & helix xsection barbell`
+  changes only helices; no spec means all). Width and thickness are full
+  sizes in Å; coil and nucleic backbones take only `thickness` (tube
+  diameter) and `oval`/`rectangle`. `arrows` puts arrowheads on strands
+  (default on), `arrowsHelix` on helices; `arrowScale` is the arrow base
+  relative to the width. `modeHelix tube` draws helices of 4+ residues as
+  round tubes along the helix axis with the alpha carbons on the surface
+  (`radius` overrides). No options: log the current style. Kept in
+  sessions. Defaults: helix 2 × 0.4 oval, strand 2 × 0.5 rectangle with
+  arrows (scale 1.7), coil 0.5. **Δ** strands, coil and arrows a little
+  thicker/smaller than ChimeraX (0.4, 0.4, 2.0); no `sides`/`divisions`
+  (detail follows zoom automatically), `ssEnds`, `modeStrand`, `barScale`
+  or `worm`; tube helices are straight-ish tubes along the local axis
+  (ChimeraX "tube" fits an arc).
 - `style [spec] stick|ball|sphere`
 
 Defaults on open (ChimeraX-like): polymer cartoons, ligands as sticks, ions

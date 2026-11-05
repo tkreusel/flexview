@@ -195,7 +195,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "cartoon",
         &[],
-        "cartoon [hide] [spec]",
+        "cartoon [hide] [spec] | cartoon style [spec] [width w] [thickness t] [xsection oval|rectangle|barbell] [arrows b] [arrowsHelix b] [arrowScale s] [modeHelix default|tube] [radius r|auto]",
         "show (or hide) cartoons",
         display::cartoon,
     ),

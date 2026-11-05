@@ -134,6 +134,91 @@ pub struct Display {
     pub ribbon_color: Vec<Rgba>,
     /// Text labels (ChimeraX `label`), at most one per atom or residue.
     pub labels: Vec<Label>,
+    /// Cartoon shape (ChimeraX `cartoon style`), per structure.
+    pub ribbon_style: RibbonStyle,
+}
+
+/// Cross-section of a cartoon piece (`cartoon style xsection`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum XSection {
+    Oval,
+    Rectangle,
+    /// Round edges joined by a thinner bar (ChimeraX "barbell"/"piping").
+    Barbell,
+}
+
+/// Shape of one kind of secondary structure in cartoons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SsStyle {
+    /// Full width (Å).
+    pub width: f32,
+    /// Full thickness (Å).
+    pub thickness: f32,
+    pub xsection: XSection,
+    /// Arrowhead at the C-terminal end.
+    pub arrow: bool,
+    /// Arrow base width relative to `width`.
+    pub arrow_scale: f32,
+}
+
+/// How helices are drawn (`cartoon style modeHelix`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HelixMode {
+    /// A ribbon through the alpha carbons.
+    Default,
+    /// A round tube along the helix axis, alpha carbons on its surface.
+    Tube,
+}
+
+/// Cartoon shape parameters of a structure. Defaults: helices as
+/// ChimeraX; strands, coil and arrowheads a little thicker/smaller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RibbonStyle {
+    pub helix: SsStyle,
+    pub strand: SsStyle,
+    /// Coil and nucleic acid backbones: `thickness` is the tube diameter.
+    pub coil: SsStyle,
+    pub nucleic: SsStyle,
+    pub helix_mode: HelixMode,
+    /// Tube radius in `HelixMode::Tube`; `None` puts the alpha carbons on
+    /// the tube surface (2.3 Å).
+    pub tube_radius: Option<f32>,
+}
+
+impl Default for RibbonStyle {
+    fn default() -> Self {
+        let ss = |width, thickness, xsection, arrow, arrow_scale| SsStyle {
+            width,
+            thickness,
+            xsection,
+            arrow,
+            arrow_scale,
+        };
+        RibbonStyle {
+            helix: ss(2.0, 0.4, XSection::Oval, false, 1.7),
+            strand: ss(2.0, 0.5, XSection::Rectangle, true, 1.7),
+            coil: ss(0.5, 0.5, XSection::Oval, false, 1.0),
+            nucleic: ss(0.8, 0.8, XSection::Oval, false, 1.0),
+            helix_mode: HelixMode::Default,
+            tube_radius: None,
+        }
+    }
+}
+
+impl RibbonStyle {
+    /// Hash of every field (for mesh caches).
+    pub fn hash_into(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        for s in [&self.helix, &self.strand, &self.coil, &self.nucleic] {
+            s.width.to_bits().hash(h);
+            s.thickness.to_bits().hash(h);
+            s.xsection.hash(h);
+            s.arrow.hash(h);
+            s.arrow_scale.to_bits().hash(h);
+        }
+        self.helix_mode.hash(h);
+        self.tube_radius.map(f32::to_bits).hash(h);
+    }
 }
 
 /// What a label is attached to.

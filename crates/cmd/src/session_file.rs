@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use flexview_core::glam::{Affine3A, Quat, Vec3};
 use flexview_core::{
-    AtomStyle, Label, LabelTarget, Lighting, Material, ModelId, ModelSource, Quality, Rgba,
-    SecStruct, Structure,
+    AtomStyle, HelixMode, Label, LabelTarget, Lighting, Material, ModelId, ModelSource, Quality,
+    Rgba, RibbonStyle, SecStruct, SsStyle, Structure, XSection,
 };
 use serde_json::{Value, json};
 
@@ -128,6 +128,7 @@ fn model_json(m: &flexview_core::Model, dir: &Path) -> Option<Value> {
         "ribbon_shown": rle(&d.ribbon_shown, |b| json!(b)),
         "ribbon_color": rle(&d.ribbon_color, color_value),
         "labels": labels,
+        "ribbon_style": ribbon_style_json(&d.ribbon_style),
         "pae": m.pae.as_ref().and_then(|p| p.file.as_ref()).map(|f| f.to_string_lossy()),
         "surface": m.surface.as_ref().map(|x| json!({
             "probe": x.params.probe,
@@ -267,6 +268,8 @@ fn apply_model(st: &mut Structure, m: &Value) -> Result<(), String> {
     })?;
     d.ribbon_shown = unrle(field(m, "ribbon_shown")?, r, Value::as_bool)?;
     d.ribbon_color = unrle(field(m, "ribbon_color")?, r, color_of)?;
+    // Absent in sessions from before cartoon styles.
+    d.ribbon_style = ribbon_style_of(&m["ribbon_style"]);
     d.labels.clear();
     for l in field(m, "labels")?.as_array().ok_or("bad labels")? {
         let index = l["index"].as_u64().ok_or("bad label")? as u32;
@@ -283,6 +286,62 @@ fn apply_model(st: &mut Structure, m: &Value) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+fn ribbon_style_json(st: &RibbonStyle) -> Value {
+    let ss = |s: &SsStyle| {
+        json!({
+            "width": s.width, "thickness": s.thickness,
+            "xsection": match s.xsection {
+                XSection::Oval => "oval",
+                XSection::Rectangle => "rectangle",
+                XSection::Barbell => "barbell",
+            },
+            "arrow": s.arrow, "arrow_scale": s.arrow_scale,
+        })
+    };
+    json!({
+        "helix": ss(&st.helix), "strand": ss(&st.strand),
+        "coil": ss(&st.coil), "nucleic": ss(&st.nucleic),
+        "tube": st.helix_mode == HelixMode::Tube,
+        "tube_radius": st.tube_radius,
+    })
+}
+
+/// Defaults for anything missing.
+fn ribbon_style_of(v: &Value) -> RibbonStyle {
+    let mut st = RibbonStyle::default();
+    if !v.is_object() {
+        return st;
+    }
+    let ss = |v: &Value, s: &mut SsStyle| {
+        let num = |k: &str, x: &mut f32| {
+            if let Some(f) = v[k].as_f64().filter(|f| *f > 0.0) {
+                *x = f as f32;
+            }
+        };
+        num("width", &mut s.width);
+        num("thickness", &mut s.thickness);
+        num("arrow_scale", &mut s.arrow_scale);
+        if let Some(b) = v["arrow"].as_bool() {
+            s.arrow = b;
+        }
+        match v["xsection"].as_str() {
+            Some("oval") => s.xsection = XSection::Oval,
+            Some("rectangle") => s.xsection = XSection::Rectangle,
+            Some("barbell") => s.xsection = XSection::Barbell,
+            _ => {}
+        }
+    };
+    ss(&v["helix"], &mut st.helix);
+    ss(&v["strand"], &mut st.strand);
+    ss(&v["coil"], &mut st.coil);
+    ss(&v["nucleic"], &mut st.nucleic);
+    if v["tube"].as_bool() == Some(true) {
+        st.helix_mode = HelixMode::Tube;
+    }
+    st.tube_radius = v["tube_radius"].as_f64().map(|r| r as f32);
+    st
 }
 
 fn model_id(v: &Value) -> Option<ModelId> {

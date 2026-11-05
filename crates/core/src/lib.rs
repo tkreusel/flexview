@@ -39,7 +39,8 @@ pub use scene::{
 };
 pub use selection::Selection;
 pub use structure::{
-    AtomRecord, AtomStyle, Label, LabelTarget, Sphere, Structure, StructureBuilder,
+    AtomRecord, AtomStyle, HelixMode, Label, LabelTarget, RibbonStyle, Sphere, SsStyle, Structure,
+    StructureBuilder, XSection,
 };
 
 pub use glam;
