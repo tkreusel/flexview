@@ -60,7 +60,7 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         let name = a.rest().join(" ");
         let tool = Tool::parse(&name).ok_or_else(|| {
             CmdError::Usage(format!(
-                "unknown tool \"{name}\" (models, log, sequence, pae)"
+                "unknown tool \"{name}\" (models, log, sequence, pae, volume, inspector, commands)"
             ))
         })?;
         s.effects.push(Effect::Tool { tool, show });

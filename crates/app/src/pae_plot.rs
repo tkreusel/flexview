@@ -133,13 +133,54 @@ impl PaePlot {
             self.model = with_pae.first().copied();
         }
         let Some(id) = self.model else {
-            ui.label(
-                egui::RichText::new(
-                    "No PAE data. Use alphafold pae #1 (finds the JSON next to the model \
-                     file) or alphafold pae #1 file path.json",
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "No PAE loaded. Load reads the JSON next to the model file \
+                         (AlphaFold DB, ColabFold, AlphaFold 3); From file picks one.",
+                    )
+                    .color(TEXT_FAINT),
                 )
-                .color(TEXT_FAINT),
+                .wrap(),
             );
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .max_height(ui.available_height())
+                .show(ui, |ui| {
+                    for m in scene.models().iter().filter(|m| m.volume.is_none()) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("{} {}", m.id, m.structure.name))
+                                    .color(TEXT),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("From file…").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("PAE JSON", &["json"])
+                                            .pick_file()
+                                        {
+                                            commands.push(format!(
+                                                "alphafold pae {} file \"{}\"",
+                                                m.id,
+                                                path.display()
+                                            ));
+                                        }
+                                    }
+                                    if ui
+                                        .small_button("Load")
+                                        .on_hover_text(format!("alphafold pae {}", m.id))
+                                        .clicked()
+                                    {
+                                        commands.push(format!("alphafold pae {}", m.id));
+                                    }
+                                },
+                            );
+                        });
+                    }
+                });
             return commands;
         };
         let m = scene.get(id).expect("model with PAE");

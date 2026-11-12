@@ -1,6 +1,7 @@
 //! Volume viewer (`ui tool show volume`; opens with the first map): per map
 //! a histogram of its values with the contour level as a draggable marker,
-//! surface/mesh style, transparency and step. Dragging changes the level
+//! surface/mesh style, transparency, step, σ levels, color, statistics and
+//! saving; with no maps, `molmap` per structure. Dragging changes the level
 //! live (the surface recomputes in the background); releasing logs one
 //! `volume #n level x` command.
 
@@ -70,12 +71,33 @@ impl VolumePanel {
             .map(|m| m.id)
             .collect();
         if maps.is_empty() {
-            ui.label(
-                egui::RichText::new(
-                    "No maps open. Open .mrc / .map files, `open emdb:1234`, or `molmap #1 5`.",
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "No maps open. Open .mrc / .map files, fetch an EMDB entry \
+                         (File ▸ Fetch by ID), or simulate one from a structure:",
+                    )
+                    .color(TEXT_FAINT),
                 )
-                .color(TEXT_FAINT),
+                .wrap(),
             );
+            for m in scene.models().iter().filter(|m| m.volume.is_none()) {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{} {}", m.id, m.structure.name)).color(TEXT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let c = format!("molmap {} 6", m.id);
+                        if ui
+                            .small_button("Simulate at 6 Å")
+                            .on_hover_text(&c)
+                            .clicked()
+                        {
+                            actions.push(VolumeAction::Command(c));
+                        }
+                    });
+                });
+            }
             return actions;
         }
         egui::ScrollArea::vertical()
@@ -102,14 +124,11 @@ impl VolumePanel {
         let stats = &v.stats;
         // Header: visibility, name, level, style.
         ui.horizontal(|ui| {
-            let (dot, resp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
-            let c = theme::color32(d.color);
-            if m.shown {
-                ui.painter().circle_filled(dot.center(), 5.0, c);
-            } else {
-                ui.painter()
-                    .circle_stroke(dot.center(), 5.0, Stroke::new(1.5, c));
-            }
+            let (eye, resp) = ui.allocate_exact_size(Vec2::new(18.0, 16.0), Sense::click());
+            crate::widgets::eye_icon(ui.painter(), eye.center(), m.shown, resp.hovered());
+            let (chip, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            ui.painter()
+                .rect_filled(chip, CornerRadius::same(2), theme::color32(d.color));
             if resp.on_hover_text("Show / hide").clicked() {
                 let verb = if m.shown { "hide" } else { "show" };
                 actions.push(VolumeAction::Command(format!("{verb} {id} models")));
@@ -212,6 +231,56 @@ impl VolumePanel {
                     .size(12.0)
                     .color(TEXT_WEAK),
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.menu_button("More", |ui| {
+                    if ui.button("Map statistics").clicked() {
+                        ui.close();
+                        actions.push(VolumeAction::Command(format!("measure mapstats {id}")));
+                    }
+                    if ui.button("View").clicked() {
+                        ui.close();
+                        actions.push(VolumeAction::Command(format!("view {id}")));
+                    }
+                    if ui.button("Save map…").clicked() {
+                        ui.close();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("MRC map", &["mrc"])
+                            .set_file_name(format!("{}.mrc", m.structure.name))
+                            .save_file()
+                        {
+                            actions.push(VolumeAction::Command(format!(
+                                "save \"{}\" models {id}",
+                                path.display()
+                            )));
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Close map").clicked() {
+                        ui.close();
+                        actions.push(VolumeAction::Command(format!("close {id}")));
+                    }
+                })
+                .response
+                .on_hover_text("Statistics, view, save, close");
+                ui.menu_button("Color", |ui| {
+                    if let Some(name) = crate::widgets::swatch_grid(ui, 8) {
+                        ui.close();
+                        actions.push(VolumeAction::Command(format!("volume {id} color {name}")));
+                    }
+                });
+                if stats.sd > 0.0 {
+                    for s in [3, 2, 1] {
+                        if ui
+                            .small_button(format!("{s}σ"))
+                            .on_hover_text(format!("volume {id} sdLevel {s}"))
+                            .clicked()
+                        {
+                            actions.push(VolumeAction::Command(format!("volume {id} sdLevel {s}")));
+                        }
+                    }
+                }
+            });
         });
         // Transparency and step on their own row (no overlap when narrow).
         ui.horizontal(|ui| {

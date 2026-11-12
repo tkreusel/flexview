@@ -240,3 +240,25 @@ what is visible, not with triangle count). See DECISIONS.md.
       with a space-group table for mmCIF files without operators
 - [ ] Later: graphical instances for large assemblies (capsids with
       thousands of copies), `sym clear`, icosahedral/helical symmetry
+
+## M7: UI overhaul (2026-11-12)
+
+Goal: every feature reachable without the command line, without crowding
+the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
+
+- [x] Menubar covering every command family (File, Select, Actions,
+      Structure, Analysis, View, Tools, Help), commands as tooltips
+- [x] Inspector panel (Ctrl+I, `ui tool show inspector`): Display, Look,
+      Arrange, Analyze tabs; selection-or-all target; slider previews
+- [x] Dialogs: Fetch by ID (Ctrl+F), Export image with PNG/SVG options
+      (Ctrl+Shift+S), Watch folder, Command reference (`ui tool show commands`)
+- [x] Right-click menus in the 3D view; richer model context menus (color,
+      display, superpose, PAE, assemblies, info)
+- [x] Volume viewer: σ levels, color, statistics, save, molmap; PAE window
+      loads PAE per model or from a file
+- [x] Look: platform fonts, graphite theme, compact outliner with name
+      filter, status bar (selection, motion, background work, watches,
+      working folder)
+- [x] `color sel #808080` reads the hex as a color
+- [ ] Check on the real window (fonts, spacing, narrow widths); screenshot pass
+- [ ] Later: remember panel layout and inspector state between runs

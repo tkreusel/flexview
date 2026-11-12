@@ -1538,3 +1538,116 @@ fn assemblies_and_symmetry_copies() {
     assert_eq!(before, after);
     assert_eq!(p(&s, ModelId::sub(5, 2)).transform_point3(Vec3::X), q);
 }
+
+/// The command forms the GUI generates (menus, inspector, context menus,
+/// dialogs) must all parse and run; the app only builds these strings.
+#[test]
+fn gui_command_forms() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.pdb").unwrap();
+    // Hex colors are colors, not model specs, when last.
+    run(&mut s, "select #1/A:5-9; color sel #808080").unwrap();
+    let st = &s.scene.get(ModelId::new(1)).unwrap().structure;
+    let r5 = (0..st.residues.len())
+        .find(|&r| st.residues.number[r] == 5)
+        .unwrap();
+    assert_eq!(st.display.ribbon_color[r5][..3], [128, 128, 128]);
+    run(&mut s, "color #2 #4e8ce6 cartoons; color #ffa500").unwrap();
+    for c in [
+        // Display tab and Actions menu, on the selection and on everything.
+        "cartoon sel",
+        "cartoon hide sel",
+        "show sel atoms",
+        "show sel & sidechain atoms",
+        "hide sel & (ligand | ions) atoms",
+        "show H atoms",
+        "hide sel & H atoms",
+        "style sel ball",
+        "color bfactor sel palette alphafold atoms",
+        "color bfactor palette bluered range 10,40 cartoons",
+        "color byhydrophobicity sel cartoons",
+        "color sel salmon atoms",
+        "label sel residues size 24",
+        "label sel atoms",
+        "~label sel",
+        "cartoon style modeHelix tube",
+        "cartoon style sel & helix xsection barbell",
+        "cartoon style sel & (helix | strand) thickness 0.6",
+        "cartoon style strand arrows false",
+        "cartoon style helix width 2 thickness 0.4 xsection oval modeHelix default \
+         arrowsHelix false; cartoon style strand width 2 thickness 0.5 xsection rectangle \
+         arrows true arrowScale 1.7; cartoon style coil thickness 0.5",
+        "surface sel resolution 4",
+        "transparency sel 50",
+        "transparency 0",
+        "surface hide sel",
+        // Select menu and viewport context menu.
+        "select ~sel",
+        "select sel :<5",
+        "select protein & @@bfactor<70",
+        "select add #1/A:5",
+        "show #1/A:5 :<5 atoms",
+        "show #1/A:5 & sidechain atoms",
+        "view #1/A:5",
+        // Arrange tab.
+        "matchmaker all to #1 ssFraction false cutoffDistance none",
+        "matchmaker all & /A to #1/A cutoffDistance 2.5",
+        "matchmaker (#2) & /A to #1/A",
+        "tile columns 2 spacingFactor 1.5",
+        "tile off",
+        "turn y -90",
+        "turn x 3 30",
+        "move x -10",
+        "align #2/A:5-9@CA toAtoms #1/A:5-9@CA",
+        "wait",
+        "mseries next",
+        "mseries pauseFrames 5",
+        "stop",
+        // Analyze tab and menu.
+        "contacts sel restrict cross interModel false reveal true select true log true",
+        "~contacts; ~clashes; ~hbonds",
+        "measure sasa sel probeRadius 1.6",
+        "interfaces select true",
+        "measure buriedarea /A withAtoms2 /B",
+        "dssp sel report true",
+        "select #1@CA & :5-6",
+        "select clear",
+        // Look tab.
+        "lighting intensity 0.8",
+        "lighting fillIntensity 0.2",
+        "lighting ambientIntensity 1.1",
+        "lighting bands 3",
+        "lighting bands 0",
+        "material specular 0.3",
+        "material exponent 40",
+        "graphics silhouettes width 2.5",
+        "graphics silhouettes depthJump 0.05",
+        "graphics silhouettes color #202020",
+        "graphics quality renderScale 0.75",
+        "graphics quality ribbonDivisions 10",
+        "graphics quality ribbonDivisions auto",
+        "graphics quality antialias 1",
+        "set bgColor #282c34",
+        "preset publication 1",
+        "preset space-filling",
+        // Panels.
+        "ui tool show inspector",
+        "ui tool hide commands",
+    ] {
+        if let Err(e) = run(&mut s, c) {
+            panic!("{c}: {e}");
+        }
+    }
+    assert!(s.effects.contains(&Effect::Tool {
+        tool: flexview_cmd::Tool::Inspector,
+        show: true
+    }));
+    // Distance/angle/torsion from a selection of exactly 2/3/4 atoms.
+    run(&mut s, "select #1/A:5-6@CA; distance sel").unwrap();
+    run(&mut s, "select #1/A:5@N,CA,C; angle sel").unwrap();
+    run(
+        &mut s,
+        "select #1/A:5@N,CA,C | #1/A:6@N; torsion sel; ~distance",
+    )
+    .unwrap();
+}

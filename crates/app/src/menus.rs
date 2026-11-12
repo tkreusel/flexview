@@ -1,0 +1,620 @@
+//! The menubar: every command family has an entry here, so nothing needs
+//! the command line. Entries show their command as a tooltip. Actions on
+//! atoms apply to the selection, or to everything when nothing is selected.
+
+use eframe::egui::{self, RichText};
+use flexview_core::{Lighting, LightingPreset, Material, MaterialPreset};
+
+use crate::app::{
+    EXPORT_SHORTCUT, FETCH_SHORTCUT, FlexviewApp, INSPECTOR_SHORTCUT, OPEN_SHORTCUT, SAVE_SHORTCUT,
+};
+use crate::inspector::{PRESETS, Tab};
+use crate::models::{color_menu, display_menu};
+use crate::theme::{self, TEXT_FAINT, TEXT_WEAK};
+use crate::widgets::{Target, cmd, menu_cmd, quoted};
+
+fn shortcut_button(ui: &mut egui::Ui, label: &str, shortcut: &egui::KeyboardShortcut) -> bool {
+    let text = ui.ctx().format_shortcut(shortcut);
+    ui.add(egui::Button::new(label).shortcut_text(text))
+        .clicked()
+}
+
+impl FlexviewApp {
+    fn open_inspector(&mut self, tab: Tab) {
+        self.inspector.tab = tab;
+        self.show_inspector = true;
+    }
+
+    pub(crate) fn menus(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        ui.menu_button("File", |ui| self.file_menu(ui, out));
+        ui.menu_button("Select", |ui| self.select_menu(ui, out));
+        ui.menu_button("Actions", |ui| self.actions_menu(ui, out));
+        ui.menu_button("Structure", |ui| self.structure_menu(ui, out));
+        ui.menu_button("Analysis", |ui| self.analysis_menu(ui, out));
+        ui.menu_button("View", |ui| self.view_menu(ui, out));
+        ui.menu_button("Tools", |ui| self.tools_menu(ui, out));
+        ui.menu_button("Help", |ui| self.help_menu(ui, out));
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        if shortcut_button(ui, "Open…", &OPEN_SHORTCUT) {
+            ui.close();
+            self.open_dialog(out);
+        }
+        if shortcut_button(ui, "Fetch by ID…", &FETCH_SHORTCUT) {
+            ui.close();
+            self.fetch.show_dialog();
+        }
+        ui.separator();
+        if shortcut_button(ui, "Save session…", &SAVE_SHORTCUT) {
+            ui.close();
+            self.save_session_dialog(out);
+        }
+        if shortcut_button(ui, "Export image…", &EXPORT_SHORTCUT) {
+            ui.close();
+            self.export.open = true;
+        }
+        let maps: Vec<(flexview_core::ModelId, String)> = self
+            .session
+            .scene
+            .models()
+            .iter()
+            .filter(|m| m.volume.is_some())
+            .map(|m| (m.id, m.structure.name.clone()))
+            .collect();
+        ui.add_enabled_ui(!maps.is_empty(), |ui| {
+            ui.menu_button("Save map", |ui| {
+                for (id, name) in &maps {
+                    if ui.button(format!("{id} {name}…")).clicked() {
+                        ui.close();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_directory(&self.session.cwd)
+                            .add_filter("MRC map", &["mrc"])
+                            .set_file_name(format!("{name}.mrc"))
+                            .save_file()
+                        {
+                            out.push(format!("save {} models {id}", quoted(&path)));
+                        }
+                    }
+                }
+            });
+        });
+        ui.separator();
+        if ui
+            .button("Run script…")
+            .on_hover_text("runscript file.py|file.cxc")
+            .clicked()
+        {
+            ui.close();
+            if let Some(path) = rfd::FileDialog::new()
+                .set_directory(&self.session.cwd)
+                .add_filter("Scripts", &["py", "cxc"])
+                .pick_file()
+            {
+                out.push(format!("runscript {}", quoted(&path)));
+            }
+        }
+        if ui
+            .button("Watch folder…")
+            .on_hover_text("Open new files as a pipeline writes them (watch)")
+            .clicked()
+        {
+            ui.close();
+            self.watch.open = true;
+        }
+        ui.separator();
+        if ui
+            .button("Working folder…")
+            .on_hover_text(format!("cd: now {}", self.session.cwd.display()))
+            .clicked()
+        {
+            ui.close();
+            if let Some(dir) = rfd::FileDialog::new()
+                .set_directory(&self.session.cwd)
+                .pick_folder()
+            {
+                out.push(format!("cd {}", quoted(&dir)));
+            }
+        }
+        menu_cmd(ui, "List working folder", "ls".into(), out);
+        if ui
+            .button("Image folder…")
+            .on_hover_text("set imageDir: where relative image paths are saved")
+            .clicked()
+        {
+            ui.close();
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                out.push(format!("set imageDir {}", quoted(&dir)));
+            }
+        }
+        ui.separator();
+        let sel = !self.session.scene.selection.is_empty();
+        ui.add_enabled_ui(sel, |ui| {
+            menu_cmd(ui, "Close selected models", "close sel".into(), out);
+        });
+        menu_cmd(ui, "Close all models", "close".into(), out);
+        ui.separator();
+        menu_cmd(ui, "Quit", "exit".into(), out);
+    }
+
+    fn select_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let scene = &self.session.scene;
+        menu_cmd(ui, "All", "select all".into(), out);
+        menu_cmd(ui, "Clear", "select clear".into(), out);
+        ui.add_enabled_ui(!scene.selection.is_empty(), |ui| {
+            menu_cmd(ui, "Invert", "select ~sel".into(), out);
+            menu_cmd(
+                ui,
+                "Residues within 5 Å of selection",
+                "select sel :<5".into(),
+                out,
+            );
+        });
+        ui.separator();
+        ui.label(theme::section_label("Structure"));
+        for (label, spec) in [
+            ("Protein", "protein"),
+            ("Nucleic acid", "nucleic"),
+            ("Ligands", "ligand"),
+            ("Ions", "ions"),
+            ("Solvent", "solvent"),
+        ] {
+            menu_cmd(ui, label, format!("select {spec}"), out);
+        }
+        ui.menu_button("Backbone / side chains", |ui| {
+            menu_cmd(ui, "Backbone", "select backbone".into(), out);
+            menu_cmd(ui, "Side chains", "select sidechain".into(), out);
+            menu_cmd(ui, "Hydrogens", "select H".into(), out);
+        });
+        ui.menu_button("Secondary structure", |ui| {
+            menu_cmd(ui, "Helices", "select helix".into(), out);
+            menu_cmd(ui, "Strands", "select strand".into(), out);
+            menu_cmd(ui, "Coil", "select coil".into(), out);
+        });
+        let mut chains: Vec<String> = scene
+            .models()
+            .iter()
+            .flat_map(|m| {
+                m.structure
+                    .chains
+                    .id
+                    .iter()
+                    .map(|c| c.as_str().trim().to_string())
+            })
+            .filter(|c| !c.is_empty())
+            .collect();
+        chains.sort();
+        chains.dedup();
+        ui.add_enabled_ui(!chains.is_empty(), |ui| {
+            ui.menu_button("Chain", |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(400.0)
+                    .show(ui, |ui| {
+                        for c in chains.iter().take(200) {
+                            menu_cmd(ui, &format!("Chain {c}"), format!("select /{c}"), out);
+                        }
+                    });
+            });
+        });
+        ui.separator();
+        ui.label(theme::section_label("Confidence (pLDDT in B-factor)"));
+        menu_cmd(
+            ui,
+            "Residues below 70",
+            "select protein & @@bfactor<70".into(),
+            out,
+        );
+        menu_cmd(
+            ui,
+            "Residues below 50",
+            "select protein & @@bfactor<50".into(),
+            out,
+        );
+        ui.separator();
+        menu_cmd(
+            ui,
+            "Interface residues",
+            "interfaces select true".into(),
+            out,
+        );
+        ui.separator();
+        ui.label(
+            RichText::new("Ctrl-click: select · Ctrl-Shift-click: add")
+                .size(11.0)
+                .color(TEXT_FAINT),
+        );
+    }
+
+    fn actions_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let t = Target::of(&self.session.scene);
+        let s = t.spec;
+        ui.label(theme::section_label(&format!(
+            "Applies to: {}",
+            t.describe()
+        )));
+        display_menu(ui, s, out);
+        ui.separator();
+        ui.menu_button("Color", |ui| color_menu(ui, s, out));
+        ui.menu_button("Labels", |ui| {
+            menu_cmd(ui, "Label residues", cmd(&["label", s, "residues"]), out);
+            menu_cmd(ui, "Label atoms", cmd(&["label", s, "atoms"]), out);
+            menu_cmd(ui, "Remove labels", cmd(&["~label", s]), out);
+        });
+        ui.menu_button("Surface", |ui| {
+            menu_cmd(ui, "Molecular surface", cmd(&["surface", s]), out);
+            menu_cmd(
+                ui,
+                "Gaussian surface (5 Å)",
+                cmd(&["surface", s, "resolution 5"]),
+                out,
+            );
+            menu_cmd(ui, "Hide", cmd(&["surface hide", s]), out);
+            menu_cmd(ui, "Close", cmd(&["surface close", s]), out);
+            ui.separator();
+            menu_cmd(ui, "Electrostatic coloring", cmd(&["coulombic", s]), out);
+            menu_cmd(
+                ui,
+                "Hydrophobicity coloring",
+                cmd(&["color byhydrophobicity", s]),
+                out,
+            );
+            for pct in [0, 50, 70] {
+                menu_cmd(
+                    ui,
+                    &format!("Transparency {pct}%"),
+                    cmd(&["transparency", s, &pct.to_string()]),
+                    out,
+                );
+            }
+        });
+        if ui.button("Cartoon shape…").clicked() {
+            ui.close();
+            self.open_inspector(Tab::Display);
+        }
+        ui.separator();
+        menu_cmd(ui, "View", cmd(&["view", s]), out);
+        menu_cmd(ui, "Show models", cmd(&["show", s, "models"]), out);
+        menu_cmd(ui, "Hide models", cmd(&["hide", s, "models"]), out);
+    }
+
+    fn structure_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let tiled = self.session.scene.tiling.is_some();
+        menu_cmd(
+            ui,
+            "Superpose all on #1",
+            "matchmaker all to #1".into(),
+            out,
+        );
+        if ui
+            .button("Superpose…")
+            .on_hover_text("Reference, chains and options")
+            .clicked()
+        {
+            ui.close();
+            self.open_inspector(Tab::Arrange);
+        }
+        ui.separator();
+        if tiled {
+            menu_cmd(ui, "Untile", "tile off".into(), out);
+        } else {
+            menu_cmd(ui, "Tile", "tile".into(), out);
+        }
+        ui.menu_button("Model series", |ui| {
+            menu_cmd(ui, "Previous model", "mseries previous".into(), out);
+            menu_cmd(ui, "Next model", "mseries next".into(), out);
+            menu_cmd(ui, "Play through all", "mseries".into(), out);
+        });
+        ui.separator();
+        menu_cmd(
+            ui,
+            "Recompute secondary structure",
+            "dssp report true".into(),
+            out,
+        );
+        menu_cmd(ui, "List assemblies", "sym".into(), out);
+        if ui.button("Assemblies and symmetry…").clicked() {
+            ui.close();
+            self.open_inspector(Tab::Arrange);
+        }
+        ui.separator();
+        menu_cmd(ui, "Model metrics", "info models".into(), out);
+        menu_cmd(ui, "Sequences", "info sequence".into(), out);
+    }
+
+    fn analysis_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let t = Target::of(&self.session.scene);
+        let s = t.spec;
+        ui.label(theme::section_label("Measure selected atoms"));
+        for (label, n, word) in [
+            ("Distance", 2, "distance"),
+            ("Angle", 3, "angle"),
+            ("Torsion", 4, "torsion"),
+        ] {
+            ui.add_enabled_ui(t.atoms == n, |ui| {
+                menu_cmd(ui, label, format!("{word} sel"), out);
+            })
+            .response
+            .on_disabled_hover_text(format!("Select exactly {n} atoms (Ctrl-click)"));
+        }
+        menu_cmd(ui, "Remove distances", "~distance".into(), out);
+        ui.separator();
+        ui.label(theme::section_label(&format!(
+            "On {}",
+            t.describe().to_lowercase()
+        )));
+        menu_cmd(ui, "Contacts", cmd(&["contacts", s]), out);
+        menu_cmd(ui, "Clashes", cmd(&["clashes", s]), out);
+        menu_cmd(ui, "Hydrogen bonds", cmd(&["hbonds", s]), out);
+        menu_cmd(
+            ui,
+            "Remove contact lines",
+            "~contacts; ~clashes; ~hbonds".into(),
+            out,
+        );
+        ui.separator();
+        menu_cmd(
+            ui,
+            "Solvent accessible area",
+            cmd(&["measure sasa", s]),
+            out,
+        );
+        menu_cmd(ui, "Chain interfaces", cmd(&["interfaces", s]), out);
+        if ui.button("Buried area and options…").clicked() {
+            ui.close();
+            self.open_inspector(Tab::Analyze);
+        }
+        ui.separator();
+        ui.label(theme::section_label("Predicted structures"));
+        menu_cmd(ui, "PAE plot", "alphafold pae all".into(), out);
+        menu_cmd(
+            ui,
+            "Color PAE domains",
+            "alphafold pae all colorDomains true".into(),
+            out,
+        );
+        ui.separator();
+        ui.label(theme::section_label("Maps"));
+        menu_cmd(
+            ui,
+            "Simulate map (6 Å)",
+            format!("molmap {} 6", if s.is_empty() { "protein" } else { s }),
+            out,
+        );
+        menu_cmd(ui, "Map statistics", "measure mapstats".into(), out);
+        menu_cmd(ui, "Volume viewer", "ui tool show volume".into(), out);
+    }
+
+    fn view_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        ui.label(theme::section_label("Panels"));
+        ui.checkbox(&mut self.show_models, "Models");
+        let text = ui.ctx().format_shortcut(&INSPECTOR_SHORTCUT);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.show_inspector, "Inspector");
+            ui.label(RichText::new(text).color(TEXT_FAINT));
+        });
+        ui.checkbox(&mut self.show_sequence, "Sequence");
+        ui.checkbox(&mut self.show_log, "Log");
+        ui.checkbox(&mut self.show_pae, "PAE plot");
+        ui.checkbox(&mut self.show_volume, "Volume viewer");
+        ui.separator();
+        menu_cmd(ui, "Fit all", "view".into(), out);
+        ui.add_enabled_ui(!self.session.scene.selection.is_empty(), |ui| {
+            menu_cmd(ui, "Fit selection", "view sel".into(), out);
+        });
+        ui.menu_button("Turn", |ui| {
+            for (label, c) in [
+                ("Left 90°", "turn y -90"),
+                ("Right 90°", "turn y 90"),
+                ("Up 90°", "turn x -90"),
+                ("Down 90°", "turn x 90"),
+                ("Clockwise 90°", "turn z -90"),
+                ("Counterclockwise 90°", "turn z 90"),
+            ] {
+                menu_cmd(ui, label, c.into(), out);
+            }
+        });
+        if self.session.scene.motions.is_empty() {
+            menu_cmd(ui, "Spin", "roll".into(), out);
+        } else {
+            menu_cmd(ui, "Stop motion", "stop".into(), out);
+        }
+        ui.separator();
+        ui.menu_button("Presets", |ui| {
+            for (label, name, tip) in PRESETS {
+                if ui.button(*label).on_hover_text(*tip).clicked() {
+                    ui.close();
+                    out.push(format!("preset {name}"));
+                }
+            }
+        });
+        ui.menu_button("Lighting", |ui| self.lighting_menu(ui, out));
+        ui.menu_button("Background", |ui| {
+            for name in ["black", "gray", "white"] {
+                menu_cmd(ui, name, format!("set bgColor {name}"), out);
+            }
+        });
+        let mut sil = self.session.scene.graphics.silhouettes;
+        if ui.checkbox(&mut sil, "Silhouettes").changed() {
+            out.push(format!("graphics silhouettes {sil}"));
+        }
+        if ui.button("Graphics settings…").clicked() {
+            ui.close();
+            self.open_inspector(Tab::Look);
+        }
+    }
+
+    /// Lighting presets, ambient occlusion, depth cue and material.
+    fn lighting_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let g = self.session.scene.graphics;
+        for (label, preset, tip) in [
+            (
+                "Default",
+                LightingPreset::Default,
+                "Soft key light + ambient occlusion",
+            ),
+            ("Full", LightingPreset::Full, "Default plus cast shadows"),
+            (
+                "Soft",
+                LightingPreset::Soft,
+                "Ambient light with occlusion only",
+            ),
+            (
+                "Simple",
+                LightingPreset::Simple,
+                "Classic ChimeraX lighting, no occlusion",
+            ),
+            ("Flat", LightingPreset::Flat, "No shading"),
+            (
+                "Toon",
+                LightingPreset::Toon,
+                "Flat shade bands: preview of SVG export",
+            ),
+        ] {
+            let mut current = Lighting::preset(preset);
+            current.depth_cue = g.lighting.depth_cue;
+            if ui
+                .selectable_label(g.lighting == current, label)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                ui.close();
+                out.push(format!("lighting {}", label.to_lowercase()));
+            }
+        }
+        ui.separator();
+        let mut ao = g.lighting.ambient_occlusion;
+        if ui.checkbox(&mut ao, "Ambient occlusion").changed() {
+            out.push(format!("lighting multiShadow {}", if ao { 64 } else { 0 }));
+        }
+        let mut shadows = g.lighting.shadows;
+        if ui.checkbox(&mut shadows, "Shadows").changed() {
+            out.push(format!("lighting shadows {shadows}"));
+        }
+        let mut cue = g.lighting.depth_cue;
+        if ui.checkbox(&mut cue, "Depth cue").changed() {
+            out.push(format!("lighting depthCue {cue}"));
+        }
+        ui.separator();
+        ui.label(theme::section_label("Material"));
+        for (label, preset, c) in [
+            ("Matte", MaterialPreset::Default, "material default"),
+            ("Dull", MaterialPreset::Dull, "material dull"),
+            ("Shiny", MaterialPreset::Shiny, "material shiny"),
+        ] {
+            if ui
+                .selectable_label(g.material == Material::preset(preset), label)
+                .clicked()
+            {
+                ui.close();
+                out.push(c.into());
+            }
+        }
+    }
+
+    fn tools_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        if ui.button("Command reference…").clicked() {
+            ui.close();
+            self.reference.open = true;
+        }
+        ui.menu_button("Aliases", |ui| {
+            if self.session.aliases.is_empty() {
+                ui.label(RichText::new("No aliases (alias name commands…)").color(TEXT_FAINT));
+            }
+            let names: Vec<(String, String)> = self
+                .session
+                .aliases
+                .iter()
+                .map(|(n, d)| (n.clone(), d.clone()))
+                .collect();
+            for (name, def) in names {
+                if ui.button(&name).on_hover_text(&def).clicked() {
+                    ui.close();
+                    self.input = format!("{name} ");
+                    self.focus_command_line = true;
+                    self.cursor_to_end = true;
+                }
+            }
+            ui.separator();
+            menu_cmd(ui, "List aliases", "alias list".into(), out);
+        });
+        ui.menu_button("Python", |ui| {
+            if ui.button("Run script…").clicked() {
+                ui.close();
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_directory(&self.session.cwd)
+                    .add_filter("Python script", &["py"])
+                    .pick_file()
+                {
+                    out.push(format!("runscript {}", quoted(&path)));
+                }
+            }
+            menu_cmd(ui, "Interpreter info", "python info".into(), out);
+            menu_cmd(ui, "Restart interpreter", "python restart".into(), out);
+            menu_cmd(ui, "Reload plugins", "python plugins".into(), out);
+            if ui.button("Use interpreter…").clicked() {
+                ui.close();
+                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                    out.push(format!("python use {}", quoted(&path)));
+                }
+            }
+            let plugins: Vec<(String, String)> = self
+                .session
+                .plugin_commands
+                .iter()
+                .map(|(n, p)| (n.clone(), p.usage.clone()))
+                .collect();
+            if !plugins.is_empty() {
+                ui.separator();
+                ui.label(theme::section_label("Plugin commands"));
+                for (name, usage) in plugins {
+                    if ui.button(&name).on_hover_text(&usage).clicked() {
+                        ui.close();
+                        self.input = format!("{name} ");
+                        self.focus_command_line = true;
+                        self.cursor_to_end = true;
+                    }
+                }
+            }
+        });
+        ui.separator();
+        ui.checkbox(&mut self.models.table_view, "Model metrics table");
+        menu_cmd(ui, "Clear log", "log clear".into(), out);
+    }
+
+    fn help_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        if ui.button("Command reference…").clicked() {
+            ui.close();
+            self.reference.open = true;
+        }
+        menu_cmd(ui, "List commands in the log", "help".into(), out);
+        ui.separator();
+        ui.label(theme::section_label("Mouse"));
+        for line in [
+            "Left-drag: rotate (each model after Tile)",
+            "Right- or middle-drag: move",
+            "Scroll: zoom",
+            "Ctrl-click: select atom or residue",
+            "Ctrl-Shift-click: add to selection",
+            "Right-click: actions for what is under the pointer",
+        ] {
+            ui.label(RichText::new(line).color(TEXT_WEAK));
+        }
+        ui.separator();
+        ui.label(theme::section_label("Keys"));
+        for line in [
+            "PageUp / PageDown: previous / next model",
+            "Ctrl+C: copy the selected sequence",
+            "Tab: complete a command · ↑/↓: history",
+        ] {
+            ui.label(RichText::new(line).color(TEXT_WEAK));
+        }
+        if let Some(r) = self.viewport.renderer() {
+            ui.separator();
+            ui.label(
+                RichText::new(format!("GPU: {}", r.borrow().adapter_info()))
+                    .color(TEXT_FAINT)
+                    .size(11.0),
+            );
+        }
+    }
+}

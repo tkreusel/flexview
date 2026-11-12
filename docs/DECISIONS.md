@@ -233,3 +233,30 @@ groups common for macromolecules as `x,y,z` operator strings; a unit test
 checks that each is a group (closed modulo lattice translations, with
 identity and no duplicates), and another that the table's I 4 matches
 the SMTRY records of 1a0m.pdb.
+
+## 2026-11-12: UI overhaul: menus for everything, an inspector, a quieter look
+
+Features had outgrown the GUI: surfaces, measurements, contacts,
+assemblies, cartoon styles, labels, quality settings, watch, fetch and
+most options were command-only. Rule from now on: every command family
+has a menu entry, and commands with options get an inspector control;
+widgets still only build command text (logged, scriptable).
+
+- **Menubar as the catalog, inspector for options.** The menubar (File,
+  Select, Actions, Structure, Analysis, View, Tools, Help) lists every
+  action; the right-hand inspector holds the parameterized controls in four
+  tabs (Display, Look, Arrange, Analyze) with collapsible sections, so the
+  first screen stays small. A searchable command reference covers
+  aliases and plugin commands too. Right-click menus in the 3D view and
+  the model list give the actions for what is under the pointer.
+- **Selection-or-all target** (ChimeraX toolbar behavior) instead of
+  per-widget spec fields: simple, and the inspector says which applies.
+- **Sliders commit on release** (one log line per change); graphics
+  sliders preview live by editing a copy of `Scene::graphics`.
+- **Look.** The earlier card/pill style read as a mockup. Now: platform UI
+  fonts, neutral graphite colors, 3 px radii, a dense outliner (26 px
+  rows, eye icons) that scales to 100+ designs, and a real status bar
+  instead of overlays on the 3D view.
+- Found on the way: `color sel #808080` read the hex color as model
+  808080. A trailing hex token with no color after it is now the color
+  (`Args::spec_before_value`).

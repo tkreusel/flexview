@@ -34,6 +34,12 @@ pub struct Viewport {
     /// pointer position); `None` when the pointer is elsewhere.
     hit_now: Option<Hit>,
     last_pick_key: u64,
+    /// What was under the pointer when the context menu opened.
+    context_hit: Option<Hit>,
+    /// What was drawn last frame (for the status bar).
+    pub stats: flexview_gfx::FrameStats,
+    /// Surfaces are being computed in the background.
+    pub busy: bool,
 }
 
 impl Viewport {
@@ -45,6 +51,9 @@ impl Viewport {
             hover: None,
             hit_now: None,
             last_pick_key: 0,
+            context_hit: None,
+            stats: Default::default(),
+            busy: false,
         }
     }
 
@@ -157,7 +166,8 @@ impl Viewport {
         if r.pick_pending() || r.busy() {
             ui.ctx().request_repaint();
         }
-        let stats = r.stats();
+        self.stats = r.stats();
+        self.busy = r.busy();
         drop(r);
 
         if let Some((id, _)) = self.texture {
@@ -207,10 +217,16 @@ impl Viewport {
             }
         }
 
+        // Right-click (without dragging): actions for what is under the
+        // pointer, the selection and the view.
+        if response.secondary_clicked() {
+            self.context_hit = current_hit.flatten();
+        }
+        let context_hit = self.context_hit;
+        response.context_menu(|ui| context_menu(ui, scene, context_hit, &mut commands));
+
         if scene.is_empty() {
             empty_state(&painter, rect);
-        } else {
-            status_overlay(&painter, rect, scene, &stats);
         }
         let files_hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
         if files_hovering {
@@ -395,9 +411,9 @@ fn mark_residue(painter: &egui::Painter, rect: Rect, scene: &Scene, model: Model
 }
 
 fn hover_label(painter: &egui::Painter, pointer: Pos2, text: &str) {
-    let font = FontId::monospace(12.5);
+    let font = FontId::monospace(12.0);
     let galley = painter.layout_no_wrap(text.to_string(), font, theme::TEXT);
-    let pad = Vec2::new(8.0, 5.0);
+    let pad = Vec2::new(7.0, 4.0);
     let mut min = pointer + Vec2::new(14.0, 14.0);
     let size = galley.size() + pad * 2.0;
     let clip = painter.clip_rect();
@@ -410,142 +426,133 @@ fn hover_label(painter: &egui::Painter, pointer: Pos2, text: &str) {
     let r = Rect::from_min_size(min, size);
     painter.rect(
         r,
-        CornerRadius::same(6),
-        Color32::from_rgba_unmultiplied(22, 25, 31, 235),
-        Stroke::new(1.0, theme::BORDER),
+        CornerRadius::same(3),
+        Color32::from_rgba_unmultiplied(30, 31, 34, 240),
+        Stroke::new(1.0, Color32::from_black_alpha(160)),
         egui::StrokeKind::Inside,
     );
     painter.galley(r.min + pad, galley, theme::TEXT);
 }
 
-fn pill(painter: &egui::Painter, anchor: Pos2, align: Align2, text: &str, color: Color32) {
-    let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(11.5), color);
-    let pad = Vec2::new(9.0, 4.0);
-    let size = galley.size() + pad * 2.0;
-    let r = align.anchor_size(anchor, size);
-    painter.rect_filled(
-        r,
-        CornerRadius::same(10),
-        Color32::from_rgba_unmultiplied(18, 20, 25, 190),
-    );
-    painter.galley(r.min + pad, galley, color);
-}
-
-fn thousands(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
+/// Right-click menu of the 3D view: the residue/atom under the pointer,
+/// the selection, and the view.
+fn context_menu(ui: &mut egui::Ui, scene: &Scene, hit: Option<Hit>, out: &mut Vec<String>) {
+    use crate::widgets::menu_cmd;
+    let spec = hit.and_then(|h| hit_spec(scene, h));
+    if let (Some(hit), Some(spec)) = (hit, spec) {
+        let residue = spec.split('@').next().unwrap_or(&spec).to_string();
+        let chain = residue.split(':').next().unwrap_or(&residue).to_string();
+        let model = hit.model.to_string();
+        let title = describe(scene, hit).unwrap_or_else(|| spec.clone());
+        let title = title.split("   ").next().unwrap_or(&title).to_string();
+        ui.label(theme::section_label(&title));
+        menu_cmd(ui, "Select residue", format!("select {residue}"), out);
+        menu_cmd(
+            ui,
+            "Add residue to selection",
+            format!("select add {residue}"),
+            out,
+        );
+        if spec.contains('@') {
+            menu_cmd(ui, "Select atom", format!("select {spec}"), out);
         }
-        out.push(c);
+        menu_cmd(ui, "Select chain", format!("select {chain}"), out);
+        menu_cmd(ui, "Select model", format!("select {model}"), out);
+        ui.separator();
+        menu_cmd(ui, "View residue", format!("view {residue}"), out);
+        menu_cmd(
+            ui,
+            "Show side chain",
+            format!("show {residue} & sidechain atoms"),
+            out,
+        );
+        menu_cmd(
+            ui,
+            "Show residues within 5 Å",
+            format!("show {residue} :<5 atoms"),
+            out,
+        );
+        menu_cmd(ui, "Label residue", format!("label {residue}"), out);
+        if spec.contains('@') {
+            menu_cmd(ui, "Label atom", format!("label {spec} atoms"), out);
+        }
+        ui.menu_button("Color chain", |ui| {
+            crate::models::color_menu(ui, &chain, out)
+        });
+        ui.menu_button("Color residue", |ui| {
+            crate::models::color_menu(ui, &residue, out)
+        });
+        ui.separator();
     }
-    out
-}
-
-fn status_overlay(
-    painter: &egui::Painter,
-    rect: Rect,
-    scene: &Scene,
-    stats: &flexview_gfx::FrameStats,
-) {
-    let shown = scene.models().iter().filter(|m| m.shown).count();
-    let total = scene.models().len();
-    let mut text = if shown == total {
-        format!(
-            "{} model{}",
-            thousands(total),
-            if total == 1 { "" } else { "s" }
-        )
+    if !scene.selection.is_empty() {
+        ui.label(theme::section_label(&format!(
+            "Selection ({} atoms)",
+            crate::widgets::thousands(scene.selection.atom_count())
+        )));
+        menu_cmd(ui, "View selection", "view sel".into(), out);
+        menu_cmd(ui, "Show atoms", "show sel atoms".into(), out);
+        menu_cmd(ui, "Hide atoms", "hide sel atoms".into(), out);
+        menu_cmd(
+            ui,
+            "Show residues within 5 Å",
+            "show sel :<5 atoms".into(),
+            out,
+        );
+        menu_cmd(ui, "Label residues", "label sel".into(), out);
+        ui.menu_button("Color", |ui| crate::models::color_menu(ui, "sel", out));
+        ui.menu_button("Display", |ui| crate::models::display_menu(ui, "sel", out));
+        menu_cmd(ui, "Clear selection", "select clear".into(), out);
+        ui.separator();
+    }
+    if scene.is_empty() {
+        ui.label(theme::section_label("No models open"));
+        return;
+    }
+    menu_cmd(ui, "Fit all in view", "view".into(), out);
+    if scene.motions.is_empty() {
+        menu_cmd(ui, "Spin", "roll".into(), out);
     } else {
-        format!("{shown} of {total} models shown")
-    };
-    text.push_str(&format!(
-        "  ·  {} atoms  ·  {} triangles",
-        thousands(stats.atoms),
-        thousands(stats.triangles)
-    ));
-    let selected = scene.selection.atom_count();
-    if selected > 0 {
-        text.push_str(&format!("  ·  {} selected", thousands(selected)));
+        menu_cmd(ui, "Stop motion", "stop".into(), out);
     }
-    if scene.independent_rotation {
-        text.push_str("  ·  tiled");
-    }
-    pill(
-        painter,
-        rect.left_bottom() + Vec2::new(10.0, -10.0),
-        Align2::LEFT_BOTTOM,
-        &text,
-        theme::TEXT_WEAK,
-    );
-    pill(
-        painter,
-        rect.right_bottom() + Vec2::new(-10.0, -10.0),
-        Align2::RIGHT_BOTTOM,
-        "drag rotate  ·  right-drag pan  ·  scroll zoom  ·  ctrl-click select",
-        theme::TEXT_FAINT,
-    );
+    ui.menu_button("Background", |ui| {
+        for name in ["black", "gray", "white"] {
+            menu_cmd(ui, name, format!("set bgColor {name}"), out);
+        }
+    });
 }
 
 fn empty_state(painter: &egui::Painter, rect: Rect) {
     let c = rect.center();
-    let card = Rect::from_center_size(c, Vec2::new(500.0, 190.0));
-    painter.rect(
-        card,
-        CornerRadius::same(14),
-        Color32::from_rgba_unmultiplied(30, 34, 42, 200),
-        Stroke::new(1.0, theme::BORDER),
-        egui::StrokeKind::Inside,
-    );
-    // A small three-atom motif as a logo.
-    let logo = card.center_top() + Vec2::new(0.0, 38.0);
-    for (off, col) in [
-        (Vec2::new(-16.0, 6.0), theme::ACCENT),
-        (Vec2::new(0.0, -6.0), Color32::from_rgb(240, 120, 110)),
-        (Vec2::new(16.0, 6.0), Color32::from_rgb(120, 210, 150)),
-    ] {
-        painter.line_segment([logo, logo + off], Stroke::new(3.0, theme::TEXT_FAINT));
-        painter.circle_filled(logo + off, 7.0, col);
-    }
-    painter.circle_filled(logo, 5.0, theme::TEXT_WEAK);
     painter.text(
-        card.center_top() + Vec2::new(0.0, 80.0),
+        c + Vec2::new(0.0, -12.0),
         Align2::CENTER_CENTER,
-        "Drop structures here",
-        FontId::proportional(20.0),
-        theme::TEXT,
-    );
-    painter.text(
-        card.center_top() + Vec2::new(0.0, 110.0),
-        Align2::CENTER_CENTER,
-        "PDB · mmCIF · .cxc scripts   —   or File ▸ Open (Ctrl+O)",
-        FontId::proportional(13.0),
+        "No structures open",
+        FontId::proportional(16.0),
         theme::TEXT_WEAK,
     );
     painter.text(
-        card.center_top() + Vec2::new(0.0, 148.0),
+        c + Vec2::new(0.0, 14.0),
         Align2::CENTER_CENTER,
-        "open designs/*.pdb; mm all to #1; tile; color bfactor",
-        FontId::monospace(11.5),
+        "Drop PDB, mmCIF or map files here, or use File ▸ Open (Ctrl+O) or File ▸ Fetch by ID",
+        FontId::proportional(12.5),
         theme::TEXT_FAINT,
     );
 }
 
 fn drop_overlay(painter: &egui::Painter, rect: Rect) {
-    let r = rect.shrink(12.0);
+    let r = rect.shrink(10.0);
     painter.rect(
         r,
-        CornerRadius::same(14),
-        Color32::from_rgba_unmultiplied(86, 156, 255, 28),
-        Stroke::new(2.0, theme::ACCENT),
+        CornerRadius::same(6),
+        Color32::from_rgba_unmultiplied(78, 140, 230, 24),
+        Stroke::new(1.5, theme::ACCENT),
         egui::StrokeKind::Inside,
     );
     painter.text(
         r.center(),
         Align2::CENTER_CENTER,
-        "Release to open",
-        FontId::proportional(22.0),
+        "Drop to open",
+        FontId::proportional(18.0),
         theme::ACCENT,
     );
 }

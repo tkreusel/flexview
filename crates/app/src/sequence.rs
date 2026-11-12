@@ -26,7 +26,7 @@ use eframe::egui::{
 };
 use flexview_core::{ModelId, Scene, SecStruct};
 
-use crate::theme::{self, ACCENT, BORDER, PANEL, TEXT, TEXT_FAINT, TEXT_WEAK};
+use crate::theme::{self, ACCENT, BORDER, PANEL, TEXT_FAINT, TEXT_WEAK};
 
 const CELL_W: f32 = 10.0;
 const ROW_H: f32 = 18.0;
@@ -338,7 +338,7 @@ impl SequenceView {
 
         // Header: title, rows menu, differences, search, info, copy, close.
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Sequence").strong().color(TEXT));
+            ui.label(crate::theme::strong("Sequence"));
             egui::ComboBox::from_id_salt("sequence_rows")
                 .selected_text(self.filter.label())
                 .width(118.0)

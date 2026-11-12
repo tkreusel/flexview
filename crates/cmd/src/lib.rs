@@ -163,6 +163,10 @@ pub enum Tool {
     Sequence,
     Pae,
     Volume,
+    /// The right-hand panel with display, look, arrange and analyze controls.
+    Inspector,
+    /// The searchable command reference window.
+    Commands,
 }
 
 impl Tool {
@@ -173,6 +177,8 @@ impl Tool {
             "sequence" | "sequences" | "sequence viewer" => Tool::Sequence,
             "pae" | "pae plot" | "alphafold error plot" => Tool::Pae,
             "volume" | "volume viewer" | "maps" => Tool::Volume,
+            "inspector" | "properties" => Tool::Inspector,
+            "commands" | "command reference" | "reference" => Tool::Commands,
             _ => return None,
         })
     }

@@ -143,7 +143,13 @@ pub fn color(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         _ => {}
     }
 
-    let spec = a.spec()?;
+    // `#808080` is also a valid model spec; as the last word it is the color.
+    let is_hex = |t: &str| {
+        t.strip_prefix('#').is_some_and(|h| {
+            matches!(h.len(), 3 | 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit())
+        })
+    };
+    let spec = a.spec_before_value(is_hex)?;
     let name = a
         .take()
         .ok_or_else(|| CmdError::Usage("no color given".into()))?;

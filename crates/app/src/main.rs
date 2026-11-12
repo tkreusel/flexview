@@ -9,13 +9,18 @@
 //! terminal or script without a display.
 
 mod app;
+mod dialogs;
 mod history;
+mod inspector;
+mod menus;
+mod models;
 mod pae_plot;
 mod saver;
 mod sequence;
 mod theme;
 mod viewport;
 mod volume_panel;
+mod widgets;
 
 use flexview_cmd::{Level, Session, run_logged};
 

@@ -61,7 +61,7 @@ reference atoms themselves for `<`, and looks across models, so
   writes `C:\pictures\project1\image1.png` (missing folders are created).
   Kept across runs in `~/.flexview/settings.json`; `set imageDir none`
   turns it off. Absolute paths, sessions and maps are unaffected. Saving
-  logs the full path; File ▸ Save image starts in this folder.
+  logs the full path; File ▸ Export image starts in this folder and can change it.
 - `save file.png [width w] [height h] [supersample 3]`: render an image of
   the current view offscreen. A missing width or height keeps the window's
   aspect ratio; with neither, the window size is used (1200×900 in
@@ -172,6 +172,8 @@ models) get DSSP on open, as in ChimeraX.
 ## Coloring
 
 - `color [spec] colorname [atoms|cartoons]` (also `target ac`): CSS names or `#rrggbb`.
+  A hex color that ends the spec is the color, not a model: `color sel #808080`
+  (**Δ** needed because `#808080` is also a valid model spec).
 - `color bfactor [spec] [palette p] [range lo,hi|full] [atoms|cartoons]`:
   default palette `bluered` over the full range of the specified atoms.
   Cartoons use each residue's average B-factor. Palettes: `alphafold`
@@ -259,6 +261,9 @@ middle-drag moves, scroll zooms. Hovering shows `#1/A LYS 23 CA` (atom) or
 `#1/A LYS 23` (ribbon residue) with the B-factor/pLDDT. Ctrl-click selects
 the atom or residue (runs `select …`), Ctrl-Shift-click adds to the
 selection (**Δ** ChimeraX toggles), Ctrl-click on empty space clears it.
+Right-click (without dragging) opens a menu for the residue or atom under
+the pointer (select residue/chain/model, side chain, residues within 5 Å,
+label, color), the selection, and the view.
 Selected items get a green outline.
 
 ## Labels
@@ -295,22 +300,25 @@ options, no 2D labels.
   the models, showing one at a time. `mseries next [spec]` /
   `mseries previous [spec]` (**Δ** flexview): show the model after/before
   the one shown, hiding the others in the spec (default all models); also
-  PageDown/PageUp and the Prev/Next toolbar buttons. **Δ** no `slider`.
+  PageDown/PageUp and the ◀ ▶ toolbar buttons. **Δ** no `slider`.
 - `info models [spec]`: one line per model: polymer length, mean pLDDT
   (B-factor of CA atoms) and the pruned RMSD of the last `matchmaker` or
   `align` that moved it. **Δ** ChimeraX `info models` lists other fields.
-- The model panel's **Table** button shows the same numbers as a sortable
+- The model panel's **Table** view shows the same numbers as a sortable
   table (click a header; click a row to view the model, double-click to
   show only it). `ui models table|cards` switches from commands.
 - `info sequence [spec]`: one-letter sequence of the specified polymer
   residues (all chains without a spec): plain letters for one stretch,
   FASTA (`>name #1/A:5-20`) for several chains or stretches.
-- `ui tool show|hide models|log|sequence|pae`: show or hide panels.
+- `ui tool show|hide models|log|sequence|pae|volume|inspector|commands`: show
+  or hide panels: `inspector` is the right-hand panel (Display, Look,
+  Arrange, Analyze), `commands` the searchable command reference window.
 
 ### Sequence viewer
 
 **Δ** flexview's own design (not ChimeraX's viewer). `ui tool show
-sequence` or View ▸ Sequence panel opens a strip above the 3D view with
+sequence`, the toolbar's Sequence button or View ▸ Sequence opens a strip
+above the 3D view with
 one row per polymer chain:
 
 - Residues are letters on their cartoon color (so pLDDT and other

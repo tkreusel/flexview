@@ -10,7 +10,7 @@
 | `flexview-cmd` | command language, `Session`, `Log`, `Effect`, Python bridge | GUI, GPU |
 | `flexview-gfx` | wgpu rendering of a `Scene`: impostors, ribbons, picking, images, SVG export | `cmd`, egui |
 | `flexview-vector` | label image → planar map → Bézier paths (SVG tracing) | everything else (std + rayon only) |
-| `flexview` (app) | window, panels, input, effects | — |
+| `flexview` (app) | window, menus, panels, dialogs, input, effects (§ App UI) | — |
 
 The CPU-heavy parts (parsing, bonds, alignment, later ribbon meshes and
 marching cubes) live in libraries with tests and can run without a window.
@@ -49,6 +49,47 @@ camera or model positions directly; everything else is a command.
    without bumping the revision: `shown` (`Scene::set_shown`), `rmsd`
    (last superposition), `source` (file and model index, for sessions) and
    `pae` (`Arc<Pae>`, rows = polymer residues, then ligand atoms).
+
+## App UI (`crates/app`)
+
+Layout: one top bar (menubar + toolbar), the model outliner (left), the
+inspector (right), the sequence strip (top, optional), log + command line
+(bottom), a status bar, the 3D view in the center; PAE plot, volume
+viewer and dialogs are windows.
+
+| File | Owns |
+|---|---|
+| `app.rs` | `FlexviewApp`: layout, toolbar, status bar, log, command line, effects, shortcuts |
+| `menus.rs` | the menubar (File, Select, Actions, Structure, Analysis, View, Tools, Help) |
+| `models.rs` | model outliner, metrics table, model/group context menus, shared color/display menus |
+| `inspector.rs` | right panel, tabs Display / Look / Arrange / Analyze |
+| `dialogs.rs` | Fetch by ID, Export image, Watch folder, Command reference |
+| `viewport.rs` | 3D view, navigation, hover, ctrl-click select, right-click menu |
+| `widgets.rs` | `Target`, command-joining, compact buttons, eye icon, `cmd_slider`, swatches |
+| `theme.rs` | palette, platform fonts (Segoe UI/Consolas on Windows), metrics |
+| `sequence.rs`, `pae_plot.rs`, `volume_panel.rs` | tool panels |
+
+Rules:
+
+- **Every feature has a widget, and every widget runs a command.** A new
+  command gets a menu entry (with its command as tooltip), and an
+  inspector control when it has options. The `gui_command_forms` test in
+  `cmd/tests/workflow.rs` runs the command strings the widgets build; add
+  new forms there.
+- **Target**: actions on atoms (toolbar colors, Actions menu, Display and
+  Analyze tabs) apply to `sel` when something is selected, else to
+  everything (`widgets::Target`); the inspector shows which.
+- Widgets collect command strings into one `Vec` per frame; the app runs
+  them after the UI pass, in order. Dialog results are `DialogAction::Run`
+  (a command) or `Insert` (text for the command line).
+- Sliders (`widgets::cmd_slider`) keep their own value while dragged and
+  run one command on release. Look-tab sliders also preview by changing a
+  copy of `Scene::graphics` that is written back after the panel is drawn;
+  that is the only direct state change besides camera dragging, the volume
+  level drag and sequence/PAE drag previews.
+- Look: neutral graphite, 3 px radii, compact rows (26 px model rows),
+  semibold headings, no decoration. Status information lives in the
+  status bar, not over the 3D view.
 
 ## Bonds (`core/src/connectivity.rs`, `templates.rs`)
 

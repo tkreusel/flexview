@@ -115,9 +115,33 @@ impl Args {
 
     /// [`Self::spec`] and the text it was written as (for log messages).
     pub fn spec_with_text(&mut self) -> Result<Option<(Spec, String)>, CmdError> {
+        self.spec_until(|_| false)
+    }
+
+    /// Like [`Self::spec`], but a token that `is_value` accepts is left
+    /// for the caller when it ends the spec run and nothing that
+    /// `is_value` accepts follows: `color sel #808080` reads `#808080` as
+    /// the color, not as model 808080.
+    pub fn spec_before_value(
+        &mut self,
+        is_value: impl Fn(&str) -> bool,
+    ) -> Result<Option<Spec>, CmdError> {
+        Ok(self.spec_until(is_value)?.map(|(spec, _)| spec))
+    }
+
+    fn spec_until(
+        &mut self,
+        is_value: impl Fn(&str) -> bool,
+    ) -> Result<Option<(Spec, String)>, CmdError> {
         let start = self.pos;
         while self.peek().is_some_and(atomspec::is_spec_token) {
             self.pos += 1;
+        }
+        if self.pos > start
+            && is_value(&self.toks[self.pos - 1])
+            && !self.peek().is_some_and(&is_value)
+        {
+            self.pos -= 1;
         }
         if self.pos == start {
             return Ok(None);
