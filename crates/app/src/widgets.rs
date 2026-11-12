@@ -117,8 +117,24 @@ pub fn small_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 
 /// A button that fills an equal share of a row (`n` per row).
 pub fn grid_button(ui: &mut egui::Ui, label: &str, n: usize) -> egui::Response {
+    // The row's width at its first button this pass, so all get equal
+    // shares (each later button would otherwise split what is left).
+    // Sibling rows share a scope id; the row's rect tells them apart.
+    let r = ui.max_rect();
+    let key = ui
+        .scope_id()
+        .with(("grid_row", r.left().to_bits(), r.top().to_bits()));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let row = match ui.data(|d| d.get_temp::<(u64, f32)>(key)) {
+        Some((p, w)) if p == pass => w,
+        _ => {
+            let w = ui.available_width();
+            ui.data_mut(|d| d.insert_temp(key, (pass, w)));
+            w
+        }
+    };
     let gap = ui.spacing().item_spacing.x;
-    let w = ((ui.available_width() - gap * (n as f32 - 1.0)) / n as f32).max(24.0);
+    let w = ((row - gap * (n as f32 - 1.0)) / n as f32).max(24.0);
     ui.add_sized(
         [w, 22.0],
         egui::Button::new(egui::RichText::new(label).size(12.0)),

@@ -198,7 +198,7 @@ impl LightingPreset {
             "simple" => LightingPreset::Simple,
             "soft" | "gentle" => LightingPreset::Soft,
             "flat" => LightingPreset::Flat,
-            "toon" | "bands" | "banded" => LightingPreset::Toon,
+            "toon" | "banded" => LightingPreset::Toon,
             _ => return None,
         })
     }

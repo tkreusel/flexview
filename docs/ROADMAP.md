@@ -241,7 +241,7 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [ ] Later: graphical instances for large assemblies (capsids with
       thousands of copies), `sym clear`, icosahedral/helical symmetry
 
-## M7: UI overhaul (2026-11-12)
+## M8: UI overhaul (2026-11-12)
 
 Goal: every feature reachable without the command line, without crowding
 the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
@@ -260,7 +260,12 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
       filter, status bar (selection, motion, background work, watches,
       working folder)
 - [x] `color sel #808080` reads the hex as a color
-- [ ] Check on the real window (fonts, spacing, narrow widths); screenshot pass
+- [x] Window check (screenshots at 125% scaling): fixed the model panel growing
+      to its maximum width, uneven button rows, emoji glyphs for ◀ ▶, cramped
+      menu titles, the status bar counting only drawn atoms
+- [x] Found on the way: `lighting bands n` was parsed as the toon preset; the
+      `color` command knew only ~60 names (now all CSS colors)
+- [ ] Narrow windows (laptop at 150%): toolbar overflow
 - [ ] Later: remember panel layout and inspector state between runs
 
 ## M7: flexcraft data (proposals from the flexcraft survey, 2026-11-05)

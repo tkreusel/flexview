@@ -96,51 +96,47 @@ impl ModelPanel {
             );
             return commands;
         }
+        // Right to left: the buttons first, the field takes the rest (a
+        // field sized from a guess at the buttons' width grew the panel).
         ui.horizontal(|ui| {
-            let filter_w = ui.available_width() - 76.0;
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter by name or #id")
-                    .desired_width(filter_w.max(60.0)),
-            );
-            ui.spacing_mut().item_spacing.x = 2.0;
-            // Show/hide everything that passes the filter.
-            let visible: Vec<ModelId> = scene
-                .models()
-                .iter()
-                .filter(|m| self.matches(m))
-                .map(|m| m.id)
-                .collect();
-            let spec = if self.filter.trim().is_empty() {
-                String::new()
-            } else {
-                visible
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                // Show/hide everything that passes the filter.
+                let visible: Vec<ModelId> = scene
+                    .models()
                     .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            let any = !visible.is_empty();
-            if ui
-                .add_enabled(
-                    any,
-                    egui::Button::new(egui::RichText::new("Show").size(11.5)),
-                )
-                .on_hover_text("Show all listed models")
-                .clicked()
-            {
-                commands.push(widgets::cmd(&["show", &spec, "models"]));
-            }
-            if ui
-                .add_enabled(
-                    any,
-                    egui::Button::new(egui::RichText::new("Hide").size(11.5)),
-                )
-                .on_hover_text("Hide all listed models")
-                .clicked()
-            {
-                commands.push(widgets::cmd(&["hide", &spec, "models"]));
-            }
+                    .filter(|m| self.matches(m))
+                    .map(|m| m.id)
+                    .collect();
+                let spec = if self.filter.trim().is_empty() {
+                    String::new()
+                } else {
+                    visible
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let any = !visible.is_empty();
+                for (label, verb) in [("Hide", "hide"), ("Show", "show")] {
+                    if ui
+                        .add_enabled(
+                            any,
+                            egui::Button::new(egui::RichText::new(label).size(11.5)),
+                        )
+                        .on_hover_text(format!("{label} all listed models"))
+                        .clicked()
+                    {
+                        commands.push(widgets::cmd(&[verb, &spec, "models"]));
+                    }
+                }
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("Filter by name or #id")
+                        .desired_width(ui.available_width()),
+                );
+            })
         });
         ui.add_space(2.0);
         if self.table_view {

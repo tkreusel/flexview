@@ -254,6 +254,7 @@ impl FlexviewApp {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.scope(|ui| {
                 ui.visuals_mut().button_frame = false;
+                ui.spacing_mut().item_spacing.x = 13.0;
                 self.menus(ui, out);
             });
             vrule(ui);
@@ -294,12 +295,12 @@ impl FlexviewApp {
                         ("Tile", "Arrange models in a grid".into(), "tile".into())
                     },
                     (
-                        "◀",
+                        "Prev",
                         "Show the previous model only (PageUp)".into(),
                         "mseries previous".into(),
                     ),
                     (
-                        "▶",
+                        "Next",
                         "Show the next model only (PageDown)".into(),
                         "mseries next".into(),
                     ),
@@ -329,6 +330,7 @@ impl FlexviewApp {
                         out.push(c);
                     }
                 }
+                ui.visuals_mut().button_frame = false;
                 ui.menu_button("Color ▾", |ui| crate::models::color_menu(ui, s, out))
                     .response
                     .on_hover_text(format!("More colorings ({})", t.describe()));
@@ -390,7 +392,17 @@ impl FlexviewApp {
                     widgets::thousands(st.triangles)
                 ));
                 ui.label(small(
-                    format!("{} atoms", widgets::thousands(st.atoms)),
+                    format!(
+                        "{} atoms",
+                        widgets::thousands(
+                            scene
+                                .models()
+                                .iter()
+                                .filter(|m| m.shown)
+                                .map(|m| m.structure.atoms.len())
+                                .sum(),
+                        )
+                    ),
                     TEXT_FAINT,
                 ));
                 let selected = scene.selection.atom_count();

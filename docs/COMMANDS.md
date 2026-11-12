@@ -189,7 +189,8 @@ models) get DSSP on open, as in ChimeraX.
 
 ## Coloring
 
-- `color [spec] colorname [atoms|cartoons]` (also `target ac`): CSS names or `#rrggbb`.
+- `color [spec] colorname [atoms|cartoons]` (also `target ac`): any CSS color name
+  (`aquamarine`, `rebecca purple`; case and spaces ignored) or `#rrggbb`.
   A hex color that ends the spec is the color, not a model: `color sel #808080`
   (**Δ** needed because `#808080` is also a valid model spec).
 - `color bfactor [spec] [palette p] [range lo,hi|full] [atoms|cartoons]`:
