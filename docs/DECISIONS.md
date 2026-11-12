@@ -260,3 +260,25 @@ widgets still only build command text (logged, scriptable).
 - Found on the way: `color sel #808080` read the hex color as model
   808080. A trailing hex token with no color after it is now the color
   (`Args::spec_before_value`).
+
+## 2026-11-12: Reading flexcraft DesignData natively
+
+`open x.npz` reads flexcraft's `DesignData` in Rust rather than through the
+Python helper calling flexcraft's loader. flexcraft needs jax and runs on
+the cluster, not on this machine, and opening through Python would lose
+the parallel, fast path that opening hundreds of designs relies on. The
+format is simple (numpy arrays, AlphaFold atom14 order), so the reader
+carries its own atom14/atom37 name tables and matches flexcraft's
+`save_pdb` conventions (chain letters by `chain_index`, residue numbers
+from `residue_index`).
+
+`.npz` is a zip file. Instead of adding a zip crate, `io/src/npz.rs` reads
+the central directory itself (with zip64, which numpy always writes) and
+inflates with flate2, which was already a dependency; about 150 lines.
+
+Designs stacked along the residue axis (Bindome) carry no explicit design
+index (`batch_index` is all zero there), so the split follows the
+structure of the data: a new design starts where `chain_index` goes back
+down or `tie_index`/`residue_index` restarts within a chain. A homo-oligomer
+tied with `tie_homomer` restarts `tie_index` only at a chain boundary and
+so stays one design.

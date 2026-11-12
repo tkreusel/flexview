@@ -1651,3 +1651,101 @@ fn gui_command_forms() {
     )
     .unwrap();
 }
+
+#[test]
+fn designdata_npz() {
+    let mut s = session();
+    s.cwd = testdata();
+    // One design: same residues and coordinates as the PDB it came from.
+    run(&mut s, "open designdata_1a0m.npz 1a0m.pdb").unwrap();
+    let log = s.log.text();
+    assert!(
+        log.contains("Opened designdata_1a0m.npz as #1: 2 chains, 32 residues"),
+        "{log}"
+    );
+    let (npz, pdb) = (
+        &s.scene.get(ModelId::new(1)).unwrap().structure,
+        &s.scene.get(ModelId::new(2)).unwrap().structure,
+    );
+    let ca = |st: &flexview_core::Structure, chain: &str, number: i32| {
+        (0..st.residues.len())
+            .find(|&r| {
+                st.chains.id[st.residues.chain[r] as usize] == chain
+                    && st.residues.number[r] == number
+            })
+            .map(|r| st.atoms.coord[st.residues.principal[r] as usize])
+    };
+    for r in 0..npz.residues.len() {
+        let chain = npz.chains.id[npz.residues.chain[r] as usize];
+        let number = npz.residues.number[r];
+        assert_eq!(
+            ca(npz, chain.as_str(), number),
+            ca(pdb, chain.as_str(), number),
+            "{chain} {number}"
+        );
+    }
+    // pLDDT column became the B-factor; DSSP ran (no secondary structure in npz).
+    assert!(npz.atoms.bfactor.iter().any(|&b| b > 1.0));
+    assert!(!npz.ss_from_file);
+
+    // Bindome layout: 3 stacked designs become #3.1-3.
+    run(&mut s, "log clear; open designdata_stacked.npz").unwrap();
+    assert!(
+        s.log.text().contains("as #3.1-3 (3 models)"),
+        "{}",
+        s.log.text()
+    );
+    let design = |s: &Session, k: u32| s.scene.get(ModelId::sub(3, k)).unwrap().structure.clone();
+    let (d1, d2, d3) = (design(&s, 1), design(&s, 2), design(&s, 3));
+    assert_eq!((d1.residues.len(), d2.residues.len()), (32, 32));
+    assert_eq!(
+        d3.residues.len(),
+        31,
+        "padding residue (mask False) dropped"
+    );
+    // Design 2: the blank binder is UNK with backbone and CB, still a ribbon.
+    let binder = |st: &flexview_core::Structure| {
+        (0..st.residues.len())
+            .filter(|&r| st.chains.id[st.residues.chain[r] as usize] == "B")
+            .collect::<Vec<_>>()
+    };
+    assert!(binder(&d2).iter().all(|&r| d2.residues.name[r] == "UNK"));
+    assert!(
+        binder(&d2)
+            .iter()
+            .all(|&r| d2.residues.principal[r] != u32::MAX)
+    );
+    assert!(binder(&d2).iter().all(|&r| d2.residues.atoms(r).len() <= 5));
+    // Each design shifted by 30 A along x.
+    let dx = d2.atoms.coord[0].x - d1.atoms.coord[0].x;
+    assert!((dx - 30.0).abs() < 1e-4, "{dx}");
+
+    // A leading design axis works too.
+    run(&mut s, "log clear; open designdata_batched.npz").unwrap();
+    assert!(s.log.text().contains("as #4.1-2 (2 models)"));
+
+    // Other npz files say what they are instead.
+    let err = run(&mut s, "open profile.npz").unwrap_err().to_string();
+    let log = s.log.text();
+    assert!(
+        log.contains(
+            "not a DesignData file: no atom_positions (arrays: res_ids, boltz_mean, sequence)"
+        ),
+        "{err} / {log}"
+    );
+
+    // Sessions find the design by its index in the file.
+    let dir = std::env::temp_dir().join(format!("flexview-npz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = dir.join("npz.fvs");
+    run(
+        &mut s,
+        &format!("close #1,2,4; color #3.2 red; save \"{}\"", saved.display()),
+    )
+    .unwrap();
+    run(&mut s, &format!("close; open \"{}\"", saved.display())).unwrap();
+    assert_eq!(design(&s, 3).residues.len(), 31);
+    let d2 = design(&s, 2);
+    assert_eq!(d2.display.atom_color[0], [255, 0, 0, 255]);
+    assert_eq!(d2.residues.name[d2.residues.len() - 1], "UNK");
+}

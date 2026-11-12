@@ -262,3 +262,13 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
 - [x] `color sel #808080` reads the hex as a color
 - [ ] Check on the real window (fonts, spacing, narrow widths); screenshot pass
 - [ ] Later: remember panel layout and inspector state between runs
+
+## M7: flexcraft data (proposals from the flexcraft survey, 2026-11-05)
+
+- [x] `open x.npz`: flexcraft DesignData, several designs per file as
+      submodels (Bindome stacking and a leading design axis); own zip/npy
+      reader (no new dependency)
+- [ ] Check on a real Bindome npz from the cluster (tests use files built
+      from 1a0m.pdb to the documented layout: `testdata/make_designdata.py`)
+- [ ] Per-residue attributes from CSV/NPZ, `color byattribute`, color key
+- [ ] Score tables with design folders; frequency contacts over many complexes

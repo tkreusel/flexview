@@ -33,7 +33,10 @@ impl Watch {
             Some(p) => path
                 .file_name()
                 .is_some_and(|n| p.matches(&n.to_string_lossy())),
-            None => flexview_io::Format::from_path(path).is_some(),
+            // .npz only with a pattern: pipelines write many that are not
+            // DesignData (profiles, distograms).
+            None => flexview_io::Format::from_path(path)
+                .is_some_and(|f| f != flexview_io::Format::DesignData),
         }
     }
 

@@ -76,7 +76,7 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     for p in &structures {
         if Format::from_path(p).is_none() {
             return Err(CmdError::Failed(format!(
-                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, maps .mrc .map .ccp4, also .gz, .cxc, .py and .fvs)",
+                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, DesignData .npz, maps .mrc .map .ccp4, also .gz, .cxc, .py and .fvs)",
                 p.display()
             )));
         }
@@ -511,7 +511,10 @@ pub fn ls(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let files = entries.len() - folders;
     let structures = entries
         .iter()
-        .filter(|(d, n)| !d && Format::from_path(Path::new(n)).is_some())
+        // Most .npz files are not structures (profiles, distograms).
+        .filter(|(d, n)| {
+            !d && Format::from_path(Path::new(n)).is_some_and(|f| f != Format::DesignData)
+        })
         .count();
     let mut lines = vec![format!(
         "{title}: {}, {}{}",

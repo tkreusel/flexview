@@ -1,12 +1,14 @@
 //! flexview-io: reading structure files.
 //!
-//! Readers are pure functions from text to [`Structure`]; they never touch a
-//! scene. [`read_many`] parses files in parallel, which is what makes opening
+//! Readers are pure functions from file contents to [`Structure`]; they never
+//! touch a scene. [`read_many`] parses files in parallel, which is what makes opening
 //! hundreds of designs fast.
 
+pub mod designdata;
 pub mod fetch;
 pub mod mmcif;
 pub mod mrc;
+pub mod npz;
 pub mod pae;
 pub mod pdb;
 
@@ -21,7 +23,7 @@ pub enum IoError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error(
-        "unrecognized file format for \"{0}\" (expected .pdb, .ent, .cif or .mmcif, optionally .gz)"
+        "unrecognized file format for \"{0}\" (expected .pdb, .ent, .cif, .mmcif or DesignData .npz, optionally .gz)"
     )]
     UnknownFormat(String),
     #[error("line {line}: {msg}")]
@@ -81,6 +83,8 @@ impl Parsed {
 pub enum Format {
     Pdb,
     Mmcif,
+    /// flexcraft `DesignData` saved as `.npz` (binary; see [`designdata`]).
+    DesignData,
 }
 
 impl Format {
@@ -95,15 +99,31 @@ impl Format {
         match ext.as_str() {
             "pdb" | "ent" | "pdb1" => Some(Format::Pdb),
             "cif" | "mmcif" => Some(Format::Mmcif),
+            "npz" => Some(Format::DesignData),
             _ => None,
         }
     }
 }
 
+/// Parse a text format (PDB, mmCIF); see [`parse_bytes`] for all formats.
 pub fn parse(text: &str, format: Format, name: &str) -> Result<Parsed, IoError> {
     match format {
         Format::Pdb => pdb::parse(text, name),
         Format::Mmcif => mmcif::parse(text, name),
+        Format::DesignData => designdata::parse(text.as_bytes().to_vec(), name),
+    }
+}
+
+/// Parse file contents of any format.
+pub fn parse_bytes(bytes: Vec<u8>, format: Format, name: &str) -> Result<Parsed, IoError> {
+    match format {
+        Format::DesignData => designdata::parse(bytes, name),
+        _ => {
+            let text = String::from_utf8(bytes).map_err(|e| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, e.utf8_error())
+            })?;
+            parse(&text, format, name)
+        }
     }
 }
 
@@ -112,17 +132,16 @@ pub fn is_gzip(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
 }
 
-/// File contents as text, decompressing `.gz` files.
-pub fn read_text(path: &Path) -> Result<String, IoError> {
+/// File contents, decompressing `.gz` files.
+pub fn read_bytes(path: &Path) -> Result<Vec<u8>, IoError> {
     if is_gzip(path) {
         use std::io::Read;
         let file = std::fs::File::open(path)?;
-        let mut text = String::new();
-        flate2::read::MultiGzDecoder::new(std::io::BufReader::new(file))
-            .read_to_string(&mut text)?;
-        Ok(text)
+        let mut bytes = Vec::new();
+        flate2::read::MultiGzDecoder::new(std::io::BufReader::new(file)).read_to_end(&mut bytes)?;
+        Ok(bytes)
     } else {
-        Ok(std::fs::read_to_string(path)?)
+        Ok(std::fs::read(path)?)
     }
 }
 
@@ -130,11 +149,11 @@ pub fn read_text(path: &Path) -> Result<String, IoError> {
 pub fn read_path(path: &Path) -> Result<Parsed, IoError> {
     let format = Format::from_path(path)
         .ok_or_else(|| IoError::UnknownFormat(path.display().to_string()))?;
-    let text = read_text(path)?;
+    let bytes = read_bytes(path)?;
     let name = path
         .file_name()
         .map_or_else(|| "unnamed".into(), |n| n.to_string_lossy());
-    parse(&text, format, &name)
+    parse_bytes(bytes, format, &name)
 }
 
 /// Read many files in parallel. Results are in input order.

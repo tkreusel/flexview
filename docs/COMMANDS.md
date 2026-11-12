@@ -47,6 +47,24 @@ reference atoms themselves for `<`, and looks across models, so
   directory. **Δ** Glob matches are sorted naturally (`d_2` before `d_10`).
   The view is fitted when the first models are opened. With more than 10
   files, one summary line is logged.
+- `open design.npz` (**Δ** flexview): flexcraft `DesignData` saved with
+  `np.savez_compressed(path, **data)`. Needs `atom_positions` (atom14, or
+  atom37); uses `aa` (or the argmax of `aa_profile`; 20 = UNK, drawn with
+  backbone and CB), `atom_mask`, `mask` (masked residues are padding and
+  skipped), `residue_index`, `chain_index`, `batch_index`, `tie_index` and
+  `plddt` when present. Chains are A, B, … by `chain_index` and residues
+  numbered by `residue_index`, exactly as flexcraft's `save_pdb` writes
+  them, so the npz and the PDB of a design line up. `plddt` becomes the
+  B-factor as stored (flexcraft predictions use 0–1: `color bfactor palette
+  esmfold`). Several designs in one file open as submodels `#n.1`, `#n.2`,
+  …: either a leading design axis (`atom_positions` B × N × 14 × 3), or
+  designs stacked along the residue axis as in the Bindome set, split
+  where `batch_index` changes, where `chain_index` goes back down (chain 0
+  after chain 1), or where `tie_index`/`residue_index` restart within a
+  chain (a `tie_homomer` homo-oligomer stays one design). Secondary
+  structure is computed (DSSP). An `.npz` without `atom_positions` is
+  refused with the arrays it does contain; `watch` and `ls` skip `.npz`
+  unless a pattern names them, since pipelines write many profile npz.
 - `open 1abc`, `open pdb:1abc`, `open alphafold:P69905` (also `afdb:`):
   fetch from RCSB (gzipped mmCIF) or AlphaFold DB (current model version,
   found through its API) and open; several IDs download in parallel. A bare
