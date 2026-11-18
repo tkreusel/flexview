@@ -22,6 +22,40 @@ pub enum MotionKind {
     },
 }
 
+/// Flipping through models one at a time (`mseries`): the models in
+/// order and which were shown before (restored by `mseries off`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SeriesState {
+    pub ids: Vec<ModelId>,
+    pub before: Vec<(ModelId, bool)>,
+}
+
+impl SeriesState {
+    /// Start a series over `ids`, remembering what is shown now.
+    pub fn new(scene: &Scene, ids: Vec<ModelId>) -> SeriesState {
+        let before = ids
+            .iter()
+            .filter_map(|&id| Some((id, scene.get(id)?.shown)))
+            .collect();
+        SeriesState { ids, before }
+    }
+
+    /// Position of the one model of the series that is shown, if exactly
+    /// one is.
+    pub fn current(&self, scene: &Scene) -> Option<usize> {
+        let mut shown = self
+            .ids
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| scene.get(**id).is_some_and(|m| m.shown))
+            .map(|(i, _)| i);
+        match (shown.next(), shown.next()) {
+            (Some(i), None) => Some(i),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Motion {
     pub kind: MotionKind,

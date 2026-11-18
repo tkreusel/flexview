@@ -4,6 +4,7 @@
 //! the operations on it that are needed by more than one crate.
 
 pub mod atomspec;
+pub mod attributes;
 pub mod camera;
 pub mod color;
 pub mod connectivity;

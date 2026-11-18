@@ -95,6 +95,17 @@ impl FlexviewApp {
             }
         }
         if ui
+            .button("Load attributes or scores…")
+            .on_hover_text("Residue attributes or model scores from a table, .defattr, .npz or .json (defattr)")
+            .clicked()
+        {
+            ui.close();
+            if let Some(c) = crate::inspector::load_attributes_dialog("") {
+                out.push(c);
+            }
+        }
+        menu_cmd(ui, "Read confidence scores", "scores".into(), out);
+        if ui
             .button("Watch folder…")
             .on_hover_text("Open new files as a pipeline writes them (watch)")
             .clicked()
@@ -267,6 +278,10 @@ impl FlexviewApp {
                 );
             }
         });
+        if ui.button("Color by attribute…").clicked() {
+            ui.close();
+            self.open_inspector(Tab::Display);
+        }
         if ui.button("Cartoon shape…").clicked() {
             ui.close();
             self.open_inspector(Tab::Display);
@@ -303,6 +318,14 @@ impl FlexviewApp {
             menu_cmd(ui, "Previous model", "mseries previous".into(), out);
             menu_cmd(ui, "Next model", "mseries next".into(), out);
             menu_cmd(ui, "Play through all", "mseries".into(), out);
+            ui.add_enabled_ui(self.session.scene.series.is_some(), |ui| {
+                menu_cmd(
+                    ui,
+                    "Leave series, show all again (Esc)",
+                    "mseries off".into(),
+                    out,
+                );
+            });
         });
         ui.separator();
         menu_cmd(
@@ -359,6 +382,14 @@ impl FlexviewApp {
             out,
         );
         menu_cmd(ui, "Chain interfaces", cmd(&["interfaces", s]), out);
+        if ui
+            .button("Contact frequency over models…")
+            .on_hover_text("Which residues are in contact across many complexes (Analyze tab)")
+            .clicked()
+        {
+            ui.close();
+            self.open_inspector(Tab::Analyze);
+        }
         if ui.button("Buried area and options…").clicked() {
             ui.close();
             self.open_inspector(Tab::Analyze);
@@ -398,6 +429,21 @@ impl FlexviewApp {
         ui.checkbox(&mut self.show_volume, "Volume viewer");
         ui.separator();
         menu_cmd(ui, "Fit all", "view".into(), out);
+        menu_cmd(ui, "Reset orientation", "stop; view orient".into(), out);
+        if self.session.scene.series.is_some() {
+            menu_cmd(ui, "Leave model series (Esc)", "mseries off".into(), out);
+        }
+        let key = self.session.scene.color_key.as_ref().map(|k| k.shown);
+        ui.add_enabled_ui(key.is_some(), |ui| {
+            let mut shown = key.unwrap_or(false);
+            if ui
+                .checkbox(&mut shown, "Color key")
+                .on_disabled_hover_text("Color with a palette first (pLDDT, by attribute)")
+                .changed()
+            {
+                out.push(if shown { "key" } else { "~key" }.into());
+            }
+        });
         ui.add_enabled_ui(!self.session.scene.selection.is_empty(), |ui| {
             menu_cmd(ui, "Fit selection", "view sel".into(), out);
         });

@@ -105,7 +105,7 @@ pub struct AttrTest {
     pub value: AttrValue,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Attr {
     AtomElement,
     AtomName,
@@ -116,6 +116,12 @@ pub enum Attr {
     /// 0 coil, 1 helix, 2 strand (ChimeraX `ss_type`).
     ResidueSsType,
     ResidueSsId,
+    /// A loaded or built-in residue attribute by name (`::myscore>0.5`).
+    ResidueCustom(String),
+    /// Model name (`##name=design_*`).
+    ModelName,
+    /// A model score or built-in model attribute (`##iptm>0.8`).
+    ModelCustom(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +132,10 @@ pub enum Cmp {
     Le,
     Gt,
     Ge,
+    /// A bare name: the attribute has a value.
+    Present,
+    /// `^name`: the attribute has no value.
+    Missing,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,8 +146,38 @@ pub enum AttrValue {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ResItem {
-    Range(i32, i32),
+    /// Inclusive, ordered by number, then insertion code (blank first), as
+    /// ChimeraX: `:10` is residue 10 only, `:10-12` excludes 12A.
+    Range(ResId, ResId),
     Name(String),
+}
+
+/// Residue number and insertion code (`b' '` for none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ResId {
+    pub number: i32,
+    pub insertion: u8,
+}
+
+impl ResId {
+    pub fn new(number: i32) -> ResId {
+        ResId {
+            number,
+            insertion: b' ',
+        }
+    }
+
+    /// Blank sorts before any insertion code.
+    fn key(self) -> (i32, u8) {
+        (
+            self.number,
+            if self.insertion == b' ' {
+                0
+            } else {
+                self.insertion
+            },
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,13 +377,41 @@ impl Parser {
 }
 
 fn parse_word(w: &str) -> Result<Spec, SpecError> {
-    // An attribute test, possibly after a hierarchy part (#1/A@@bfactor>50).
+    let and = |mut parts: Vec<Spec>| {
+        if parts.len() == 1 {
+            parts.pop().unwrap()
+        } else {
+            Spec::Intersect(parts)
+        }
+    };
+    // Model attributes, possibly after model numbers and before chain,
+    // residue and atom parts: `##iptm>0.8`, `#1-50##name=d_*/A`.
+    if let Some(at) = w.find("##") {
+        let body = &w[at + 2..];
+        let end = body.find(['/', ':', '@']).unwrap_or(body.len());
+        let mut parts = Vec::new();
+        if at > 0 {
+            parts.push(Spec::Hier(parse_hier(&w[..at])?));
+        }
+        parts.push(parse_attr_list(&body[..end], AttrLevel::Model, w)?);
+        if end < body.len() {
+            parts.push(parse_word(&body[end..])?);
+        }
+        return Ok(and(parts));
+    }
+    // A residue or atom attribute test, possibly after a hierarchy part
+    // (#1/A@@bfactor>50).
     if let Some(at) = [w.find("@@"), w.find("::")].into_iter().flatten().min() {
-        let test = Spec::Attr(parse_attr(&w[at..])?);
+        let level = if w[at..].starts_with("@@") {
+            AttrLevel::Atom
+        } else {
+            AttrLevel::Residue
+        };
+        let test = parse_attr_list(&w[at + 2..], level, w)?;
         return Ok(if at == 0 {
             test
         } else {
-            Spec::Intersect(vec![Spec::Hier(parse_hier(&w[..at])?), test])
+            and(vec![Spec::Hier(parse_hier(&w[..at])?), test])
         });
     }
     if w.starts_with(['#', '/', ':', '@']) {
@@ -373,23 +441,78 @@ fn element_symbol(w: &str) -> Option<Element> {
     (el != Element::UNKNOWN && el.symbol() == w).then_some(el)
 }
 
-/// `@@bfactor>50`, `::name=ALA`, `@@element!=H`.
-fn parse_attr(w: &str) -> Result<AttrTest, SpecError> {
+/// `@@bfactor>50`, `::name=ALA,number<20`, `##iptm>0.8`: tests of one
+/// level separated by commas, all of which must hold (ChimeraX).
+fn parse_attr_list(body: &str, level: AttrLevel, word: &str) -> Result<Spec, SpecError> {
+    let mut tests = Vec::new();
+    let mut quote = None;
+    let mut start = 0;
+    for (i, c) in body.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, ',') => {
+                tests.push(Spec::Attr(parse_attr(&body[start..i], level, word)?));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    tests.push(Spec::Attr(parse_attr(&body[start..], level, word)?));
+    Ok(if tests.len() == 1 {
+        tests.pop().unwrap()
+    } else {
+        Spec::Intersect(tests)
+    })
+}
+
+/// Which level an attribute test is about (`@@`, `::`, `##`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttrLevel {
+    Atom,
+    Residue,
+    Model,
+}
+
+/// One test: `name op value`, a bare `name` (has a value) or `^name`
+/// (has none; loaded attributes and scores only).
+fn parse_attr(text: &str, level: AttrLevel, word: &str) -> Result<AttrTest, SpecError> {
     let bad = |what| SpecError::Bad {
         what,
-        text: w.to_string(),
+        text: word.to_string(),
     };
-    let (atom_level, body) = if let Some(b) = w.strip_prefix("@@") {
-        (true, b)
-    } else if let Some(b) = w.strip_prefix("::") {
-        (false, b)
-    } else {
-        return Err(bad("attribute test"));
+    let valid_name = |n: &str| {
+        n.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
-    let op_at = body
-        .find(['=', '!', '<', '>'])
-        .ok_or_else(|| bad("attribute test (missing comparison)"))?;
-    let (name, rest) = body.split_at(op_at);
+    let custom = |name: &str| -> Result<Attr, SpecError> {
+        if !valid_name(name) {
+            return Err(bad("attribute name"));
+        }
+        match level {
+            AttrLevel::Atom => Err(bad("attribute name")),
+            AttrLevel::Residue => Ok(Attr::ResidueCustom(name.to_string())),
+            AttrLevel::Model => Ok(Attr::ModelCustom(name.to_string())),
+        }
+    };
+    if let Some(name) = text.strip_prefix('^') {
+        return Ok(AttrTest {
+            attr: custom(name)?,
+            op: Cmp::Missing,
+            value: AttrValue::Number(0.0),
+        });
+    }
+    let Some(op_at) = text.find(['=', '!', '<', '>']) else {
+        // A bare name: the attribute has a value.
+        return Ok(AttrTest {
+            attr: custom(text).map_err(|_| bad("attribute test (missing comparison)"))?,
+            op: Cmp::Present,
+            value: AttrValue::Number(0.0),
+        });
+    };
+    let (name, rest) = text.split_at(op_at);
     let (op, value) = [
         ("==", Cmp::Eq),
         ("!=", Cmp::Ne),
@@ -406,18 +529,22 @@ fn parse_attr(w: &str) -> Result<AttrTest, SpecError> {
     if value.is_empty() {
         return Err(bad("attribute value"));
     }
-    let attr = match (atom_level, name.to_ascii_lowercase().as_str()) {
-        (true, "element") => Attr::AtomElement,
-        (true, "name") => Attr::AtomName,
-        (true, "bfactor") => Attr::AtomBfactor,
-        (true, "occupancy") => Attr::AtomOccupancy,
-        (false, "name") => Attr::ResidueName,
-        (false, "number") => Attr::ResidueNumber,
-        (false, "ss_type") => Attr::ResidueSsType,
-        (false, "ss_id") => Attr::ResidueSsId,
-        _ => return Err(bad("attribute name")),
+    let attr = match (level, name.to_ascii_lowercase().as_str()) {
+        (AttrLevel::Atom, "element") => Attr::AtomElement,
+        (AttrLevel::Atom, "name") => Attr::AtomName,
+        (AttrLevel::Atom, "bfactor") => Attr::AtomBfactor,
+        (AttrLevel::Atom, "occupancy") => Attr::AtomOccupancy,
+        (AttrLevel::Residue, "name") => Attr::ResidueName,
+        (AttrLevel::Residue, "number") => Attr::ResidueNumber,
+        (AttrLevel::Residue, "ss_type") => Attr::ResidueSsType,
+        (AttrLevel::Residue, "ss_id") => Attr::ResidueSsId,
+        (AttrLevel::Model, "name") => Attr::ModelName,
+        _ => custom(name)?,
     };
-    let textual = matches!(attr, Attr::AtomElement | Attr::AtomName | Attr::ResidueName);
+    let textual = matches!(
+        attr,
+        Attr::AtomElement | Attr::AtomName | Attr::ResidueName | Attr::ModelName
+    );
     let value = if textual {
         if !matches!(op, Cmp::Eq | Cmp::Ne) {
             return Err(bad("comparison for a name"));
@@ -441,6 +568,18 @@ impl AttrTest {
             Cmp::Le => x <= v,
             Cmp::Gt => x > v,
             Cmp::Ge => x >= v,
+            Cmp::Present => true,
+            Cmp::Missing => false,
+        }
+    }
+
+    /// A value that may be missing: `^name` matches only missing values,
+    /// every other test needs one.
+    fn test_option(&self, x: Option<f32>) -> bool {
+        match (self.op, x) {
+            (Cmp::Missing, x) => x.is_none(),
+            (_, Some(v)) => self.test_number(v),
+            (_, None) => false,
         }
     }
 
@@ -452,12 +591,33 @@ impl AttrTest {
         if self.op == Cmp::Ne { !m } else { m }
     }
 
+    /// Whether a model-level test holds for the model (`None` for atom
+    /// and residue tests).
+    fn model_test(&self, m: &Model) -> Option<bool> {
+        match &self.attr {
+            Attr::ModelName => Some(self.test_text(&m.structure.name)),
+            Attr::ModelCustom(name) => {
+                Some(self.test_option(crate::attributes::model_value(m, name)))
+            }
+            _ => None,
+        }
+    }
+
     fn eval(&self, m: &Model) -> Vec<bool> {
         let s = &m.structure;
+        if let Some(b) = self.model_test(m) {
+            return vec![b; s.atoms.len()];
+        }
+        if let Attr::ResidueCustom(name) = &self.attr {
+            let res: Vec<bool> = (0..s.residues.len())
+                .map(|r| self.test_option(crate::attributes::residue_value(s, name, r)))
+                .collect();
+            return s.atoms.residue.iter().map(|&r| res[r as usize]).collect();
+        }
         (0..s.atoms.len())
             .map(|a| {
                 let r = s.atoms.residue[a] as usize;
-                match self.attr {
+                match &self.attr {
                     Attr::AtomElement => self.test_text(s.atoms.element[a].symbol()),
                     Attr::AtomName => self.test_text(s.atoms.name[a].as_str()),
                     Attr::AtomBfactor => self.test_number(s.atoms.bfactor[a]),
@@ -470,6 +630,9 @@ impl AttrTest {
                         SecStruct::Strand => 2.0,
                     }),
                     Attr::ResidueSsId => self.test_number(s.residues.ss_id[r] as f32),
+                    Attr::ResidueCustom(_) | Attr::ModelName | Attr::ModelCustom(_) => {
+                        unreachable!("handled above")
+                    }
                 }
             })
             .collect()
@@ -548,23 +711,42 @@ fn parse_hier(w: &str) -> Result<Hier, SpecError> {
     Ok(h)
 }
 
-/// `5`, `-3`, `5-10`, `-3-10`, `-10--3`.
-fn parse_range(s: &str) -> Option<(i32, i32)> {
-    let num_end = |t: &str| {
-        let start = usize::from(t.starts_with('-'));
-        start
-            + t[start..]
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(t.len() - start)
-    };
-    let e = num_end(s);
-    let a: i32 = s[..e].parse().ok()?;
-    let rest = &s[e..];
+/// A residue number with an optional insertion code (`10`, `-3`, `52A`)
+/// at the start of `t`, and the rest of `t`.
+fn parse_res_id(t: &str) -> Option<(ResId, &str)> {
+    let start = usize::from(t.starts_with('-'));
+    let digits = t[start..]
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(t.len() - start);
+    let e = start + digits;
+    let number: i32 = t[..e].parse().ok()?;
+    let rest = &t[e..];
+    match rest.as_bytes().first() {
+        Some(&c) if c.is_ascii_alphabetic() => Some((
+            ResId {
+                number,
+                insertion: c.to_ascii_uppercase(),
+            },
+            &rest[1..],
+        )),
+        _ => Some((
+            ResId {
+                number,
+                insertion: b' ',
+            },
+            rest,
+        )),
+    }
+}
+
+/// `5`, `-3`, `52A`, `5-10`, `-3-10`, `-10--3`, `52A-60`.
+fn parse_range(s: &str) -> Option<(ResId, ResId)> {
+    let (a, rest) = parse_res_id(s)?;
     if rest.is_empty() {
         return Some((a, a));
     }
-    let b: i32 = rest.strip_prefix('-')?.parse().ok()?;
-    Some((a, b))
+    let (b, rest) = parse_res_id(rest.strip_prefix('-')?)?;
+    rest.is_empty().then_some((a, b))
 }
 
 /// Case-insensitive match with `*` (any run) and `?` (any one char).
@@ -688,7 +870,8 @@ impl Spec {
             }
             Spec::Keyword(Keyword::All) => true,
             Spec::Keyword(Keyword::Sel) => scene.selection.mask(m.id).is_some(),
-            Spec::Keyword(_) | Spec::Element(_) | Spec::Attr(_) => false,
+            Spec::Attr(t) => t.model_test(m).unwrap_or(false),
+            Spec::Keyword(_) | Spec::Element(_) => false,
             Spec::Not(s) => !s.whole_model(scene, m),
             Spec::Zone { .. } => false,
             Spec::Union(v) => v.iter().any(|s| s.whole_model(scene, m)),
@@ -769,7 +952,14 @@ impl Hier {
                 chain_ok[s.residues.chain[r] as usize]
                     && self.residues.as_ref().is_none_or(|items| {
                         items.iter().any(|it| match it {
-                            ResItem::Range(a, b) => (*a..=*b).contains(&s.residues.number[r]),
+                            ResItem::Range(a, b) => {
+                                let id = ResId {
+                                    number: s.residues.number[r],
+                                    insertion: s.residues.insertion[r].to_ascii_uppercase(),
+                                }
+                                .key();
+                                a.key() <= id && id <= b.key()
+                            }
                             ResItem::Name(p) => wildcard_match(p, s.residues.name[r].as_str()),
                         })
                     })
@@ -875,8 +1065,8 @@ mod tests {
         assert_eq!(
             h.residues,
             Some(vec![
-                ResItem::Range(10, 20),
-                ResItem::Range(-2, -2),
+                ResItem::Range(ResId::new(10), ResId::new(20)),
+                ResItem::Range(ResId::new(-2), ResId::new(-2)),
                 ResItem::Name("ALA".into())
             ])
         );
@@ -932,10 +1122,83 @@ mod tests {
 
     #[test]
     fn ranges() {
-        assert_eq!(parse_range("-10--3"), Some((-10, -3)));
-        assert_eq!(parse_range("-3-10"), Some((-3, 10)));
-        assert_eq!(parse_range("12"), Some((12, 12)));
-        assert_eq!(parse_range("12x"), None);
+        let r = |n| ResId::new(n);
+        assert_eq!(parse_range("-10--3"), Some((r(-10), r(-3))));
+        assert_eq!(parse_range("-3-10"), Some((r(-3), r(10))));
+        assert_eq!(parse_range("12"), Some((r(12), r(12))));
+        let ins = ResId {
+            number: 52,
+            insertion: b'A',
+        };
+        assert_eq!(parse_range("52a"), Some((ins, ins)));
+        assert_eq!(parse_range("52A-60"), Some((ins, r(60))));
+        assert_eq!(parse_range("12xy"), None);
+    }
+
+    /// Chain A: residues 10, 10A, 10B, 11 (insertion codes), with a
+    /// loaded attribute; the model has a score.
+    fn insertion_scene() -> (Scene, crate::scene::ModelId) {
+        use crate::structure::{AtomRecord, StructureBuilder};
+        let mut b = StructureBuilder::new("design_7");
+        for (i, (num, ins)) in [(10, b' '), (10, b'A'), (10, b'B'), (11, b' ')]
+            .into_iter()
+            .enumerate()
+        {
+            b.add_atom(AtomRecord {
+                chain_id: "A",
+                residue_name: "ALA",
+                residue_number: num,
+                insertion: ins,
+                atom_name: "CA",
+                element: Element::C,
+                coord: glam::Vec3::new(i as f32 * 3.8, 0.0, 0.0),
+                bfactor: 50.0 + i as f32 * 10.0,
+                occupancy: 1.0,
+                hetero: false,
+            });
+        }
+        let mut st = b.finish();
+        st.residue_attrs
+            .insert("score".into(), vec![0.1, f32::NAN, 0.7, 0.9]);
+        let mut scene = Scene::new();
+        let id = scene.add(st);
+        scene
+            .get_mut(id)
+            .unwrap()
+            .scores
+            .insert("iptm".into(), 0.82);
+        (scene, id)
+    }
+
+    #[test]
+    fn insertion_codes_and_attributes() {
+        let (scene, id) = insertion_scene();
+        let count = |spec: &str| parse(spec).unwrap().resolve(&scene).atom_count();
+        // :10 is residue 10 only; ranges order insertion codes after blank.
+        assert_eq!(count(":10"), 1);
+        assert_eq!(count(":10A"), 1);
+        assert_eq!(count(":10a-11"), 3);
+        assert_eq!(count(":10-10B"), 3);
+        // Loaded residue attributes, several tests per word, present/missing.
+        assert_eq!(count("::score>0.5"), 2);
+        assert_eq!(count("::score>0.5,number<11"), 1);
+        assert_eq!(count("::score"), 3);
+        assert_eq!(count("::^score"), 1);
+        assert_eq!(count("::nosuch>1"), 0);
+        assert_eq!(count("@@bfactor>55,bfactor<75"), 2);
+        assert_eq!(count("::kdHydrophobicity>1"), 4);
+        // Model attributes: scores, name, built-ins; with other parts.
+        assert_eq!(count("##iptm>0.8"), 4);
+        assert_eq!(count("##iptm<0.8"), 0);
+        assert_eq!(count("##name=design_*"), 4);
+        assert_eq!(count("##name=other"), 0);
+        assert_eq!(count("#1##iptm>0.5/A:11"), 1);
+        assert_eq!(count("##residues=4"), 4);
+        assert_eq!(count("##^iptm"), 0);
+        assert!(parse("##iptm>x").is_err());
+        assert!(parse("::1bad>2").is_err());
+        assert!(is_spec_token("##iptm>0.8") && is_spec_token("::score"));
+        let _ = id;
     }
 
     #[test]

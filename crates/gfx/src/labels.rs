@@ -105,6 +105,17 @@ impl TextAtlas {
     }
 }
 
+/// Coverage of `text` at `px` pixels (one byte per pixel, width ×
+/// height), with [`PAD`] pixels around it; for text composited on the CPU
+/// (the color key in saved images).
+pub fn text_coverage(text: &str, px: f32) -> (u32, u32, Vec<u8>) {
+    let font = FontRef::try_from_slice(FONT_DATA).expect("bundled font");
+    rasterize(&font, text, px)
+}
+
+/// Pixels around rasterized text.
+pub const TEXT_PAD: u32 = PAD;
+
 /// Coverage image of `text` (one byte per pixel) with [`PAD`] around it.
 fn rasterize(font: &FontRef<'static>, text: &str, px: f32) -> (u32, u32, Vec<u8>) {
     let scaled = font.as_scaled(PxScale::from(px));

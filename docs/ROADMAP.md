@@ -265,8 +265,14 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
       menu titles, the status bar counting only drawn atoms
 - [x] Found on the way: `lighting bands n` was parsed as the toon preset; the
       `color` command knew only ~60 names (now all CSS colors)
-- [ ] Narrow windows (laptop at 150%): toolbar overflow
-- [ ] Later: remember panel layout and inspector state between runs
+- [x] Narrow windows: toolbar groups that do not fit go into a "More ▾" menu
+      (dropdowns first, then colors, then view buttons, then Open/Fetch)
+- [x] Panel layout kept between runs (`~/.flexview/ui.json`: open panels,
+      sizes, inspector tab, model table view and score columns)
+- [x] `view orient` and a Reset button (after spinning there was no way back)
+- [x] Model series mode: bar over the view (Prev, scrub slider, Next, Play,
+      Show all), Esc / `mseries off` / `~mseries` restore what was shown
+      before, `mseries goto`
 
 ## M7: flexcraft data (proposals from the flexcraft survey, 2026-11-05)
 
@@ -275,5 +281,15 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
       reader (no new dependency)
 - [ ] Check on a real Bindome npz from the cluster (tests use files built
       from 1a0m.pdb to the documented layout: `testdata/make_designdata.py`)
-- [ ] Per-residue attributes from CSV/NPZ, `color byattribute`, color key
-- [ ] Score tables with design folders; frequency contacts over many complexes
+- [x] Per-residue attributes and model scores: `defattr` (ChimeraX
+      `.defattr`, CSV/TSV, Rosetta `.sc`, NPZ, JSON; `open` for tables),
+      `color byattribute`, `key` (window, PNG, SVG), sessions
+- [x] Score tables with design folders: `scores` reads AlphaFold 3 / Server,
+      Boltz and ColabFold confidence files next to the models; score columns
+      in the model table; `##iptm>0.8`; frequency contacts over many
+      complexes (`contacts … frequency true` → `contact_frequency`)
+- [x] Atom specs: insertion codes (`:52A`), model attributes (`##name`,
+      scores), several tests per word (`::a>1,b<2`), loaded residue
+      attributes (`::conservation>0.5`, `::^x`)
+- [ ] Later: string-valued attributes, per-atom loaded attributes, a key
+      for categorical colorings (by chain, PAE domains)

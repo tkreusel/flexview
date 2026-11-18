@@ -12,20 +12,27 @@ are marked **Δ**.
 | `#1`, `#1-5,8` | models (`#1` includes its submodels) |
 | `#1.2`, `#1.1-5,8`, `#1,2.3` | submodels (models of multi-model files) |
 | `/A`, `/A,B` | chain IDs (case-sensitive) |
-| `:10`, `:10-50`, `:-3-5`, `:ALA,GLY`, `:HI?` | residue numbers / names (names case-insensitive, `*` `?` wildcards) |
+| `:10`, `:10-50`, `:-3-5`, `:52A`, `:52A-60`, `:ALA,GLY`, `:HI?` | residue numbers (with insertion codes) / names (names case-insensitive, `*` `?` wildcards) |
 | `@CA`, `@CA,CB`, `@C*` | atom names (case-insensitive, wildcards) |
 | `#1/A:10-20@CA` | combined, order `# / : @` |
 | `protein nucleic ligand solvent ions backbone sidechain helix strand coil sel all` | keywords |
 | `H`, `C`, `Fe`, `Zn` | element symbols (case-sensitive: `C` carbon, `Ca` calcium) |
 | `@@bfactor>50`, `@@element=O`, `@@name=C*`, `@@occupancy<1` | atom attribute tests |
-| `::name=ALA`, `::number<=20`, `::ss_type=1` (0 coil, 1 helix, 2 strand), `::ss_id=3` | residue attribute tests |
+| `::name=ALA`, `::number<=20`, `::ss_type=1` (0 coil, 1 helix, 2 strand), `::ss_id=3`, `::kdHydrophobicity>1` | residue attribute tests |
+| `::conservation>0.5`, `::contact_frequency`, `::^score` | loaded residue attributes (`defattr`, `contacts … frequency true`): a value, has a value, has none |
+| `##iptm>0.8`, `##name=design_*`, `##plddt>80`, `#1-50##iptm>0.8/A` | model attributes: scores (`scores`, `defattr`), name, built-ins (`plddt`, `rmsd`, `residues`, `atoms`) |
+| `::score>0.5,number<100`, `@@bfactor>40,bfactor<60` | several tests of one level: all must hold |
 | `#1/A@@bfactor>70` | hierarchy combined with an attribute test |
 | `:LIG @<5`, `:LIG :<5`, `#2 #<10` | zones: atoms / whole residues / whole models within 5 Å of the atoms before the operator, in any model (`@>5` … beyond) |
 | `~x`, `x & y`, `x \| y`, `x y`, `( )` | not, and, or, union (precedence: `~`, juxtaposition, `&`, `\|`) |
 
 Attribute tests compare with `= == != < <= > >=`; names (`element`, `name`)
 allow `= !=` with `*`/`?` wildcards, case-insensitive. `hide H` hides
-hydrogens.
+hydrogens. A residue number alone (`:10`) is that residue without an
+insertion code; ranges order insertion codes after the plain number
+(`:10-12` includes 10A and 11B, not 12A), as ChimeraX. A bare attribute
+name is true where it has a value, `^name` where it has none; tests of
+attributes a residue or model does not have are false.
 
 Zones (ChimeraX): the operator applies to everything before it in the
 sequence (`#1/B :<5` = residues within 5 Å of chain B), includes the
@@ -33,8 +40,9 @@ reference atoms themselves for `<`, and looks across models, so
 `#2 & (#1 :<4)` is the part of #2 near #1. Write the distance attached
 (`:<5`, not `:< 5`).
 
-**Δ not yet:** residue insertion codes (`:10A`), model attributes
-(`##name`), more than one attribute test per word.
+**Δ** atom-level attribute tests are limited to `element`, `name`,
+`bfactor`, `occupancy` (no loaded atom attributes); attribute values are
+numbers (names for `name`/`element`); no `//` chain attributes.
 
 ## Files
 
@@ -158,6 +166,11 @@ reference atoms themselves for `<`, and looks across models, so
   flexview restores the exact positions from before `tile`, so
   superpositions survive; ChimeraX moves every model onto the first one.
 - `view [spec]`: fit the view to the spec (or all shown models).
+- `view orient` (ChimeraX): look down the scene z axis (x right, y up)
+  and fit everything shown: undoes rotating and spinning the view. The
+  toolbar's **Reset**, View ▸ Reset orientation and the 3D view's
+  right-click menu run `stop; view orient`. Models rotated individually
+  after `tile` keep their rotations.
 - `turn [x|y|z|ax,ay,az] [angle] [frames] [models spec] [center x,y,z|spec]`:
   rotate by `angle` degrees per frame about a screen axis (x right, y up,
   z toward you), default `y 90` in one frame, as in ChimeraX. With
@@ -301,6 +314,67 @@ Selected items get a green outline.
 **Δ** no attribute substitution in `text`, no `offset`/`bgColor`/`height`
 options, no 2D labels.
 
+## Attributes, scores and the color key
+
+Residues carry named numeric attributes (built in: `bfactor` (residue
+mean), `occupancy`, `number`, `ss_type`, `ss_id`, `kdHydrophobicity`;
+loaded: anything) and models carry scores (loaded: `iptm`, `total_score`,
+…; built in: `plddt`, `rmsd`, `residues`, `atoms`). They can be colored
+by, tested in specs (`::name>x`, `##name>x`), shown as model-table
+columns, and are kept in sessions.
+
+- `defattr file [spec] [attrName name] [columns a,b]` (ChimeraX, extended):
+  assign to the specified structures (all without a spec). By file type:
+  - `.defattr` (ChimeraX): `attribute: name`, `recipient: residues|atoms|
+    structures`, then `<tab>spec<tab>value` lines; specs resolve within
+    the specified models. **Δ** numeric values only; atom recipients set
+    the residue's value.
+  - `.csv` `.tsv` `.txt` (header row) and Rosetta `.sc` (`SCORE:` lines):
+    every numeric column becomes an attribute (`columns` picks some,
+    `attrName` renames a single one). With a residue column (`residue`,
+    `resnum`, `resi`, `position`, … with insertion codes like `52A`) and
+    optionally `chain`: residue attributes, per model when a model column
+    names it, else for all specified models. With only a model column
+    (`name`, `description`, `model`, `file`, `design`, `tag`, …): model
+    scores, one row per model. Rows match models by name or file name
+    without folders and extensions, case-insensitive, also with a Rosetta
+    `_0001` suffix. The log reports rows that matched no open model.
+  - `.npz`: 1-D arrays with one value per polymer residue become residue
+    attributes (DesignData structure arrays are skipped, `plddt` kept); a
+    2-D array with one row per specified model assigns row i to model i;
+    scalars become scores.
+  - `.json`: top-level numbers and booleans become scores.
+- `open file.csv|.tsv|.sc|.defattr` (also drag and drop): `defattr` on all
+  open structures. **Δ**
+- `scores [spec] [file path] [columns a,b]` **Δ**: without `file`, read the
+  confidence files predictors write next to each model, in parallel:
+  AlphaFold Server `fold_x_summary_confidences_0.json` (for
+  `fold_x_model_0.cif`), AlphaFold 3 `x_summary_confidences.json`, Boltz
+  `confidence_x_model_0.json`, ColabFold `…_scores_rank_001_….json`
+  (`iptm`, `ptm`, `ranking_score`, `max_pae`, `confidence_score`, …). With
+  `file`, as `defattr`.
+- `color byattribute name [spec] [palette p] [range lo,hi|full]
+  [noValueColor c] [atoms|cartoons] [key true]` (ChimeraX): residue
+  attribute (atoms take their residue's value; `bfactor` and `occupancy`
+  are per atom), else model attribute (whole models, e.g. a grid of
+  designs by `iptm`). `r:name` / `m:name` / `a:name` pick the level.
+  Default palette `bluered` over the range of the specified values;
+  residues without a value keep their color unless `noValueColor`. Logs
+  `1386 atoms, 401 residues, residue conservation range 0.200 to 0.900`.
+  `color bfactor` is `color byattribute bfactor`.
+- `key [true|false] [title text] [position bottomRight|bottomLeft|topRight|
+  topLeft]`, `~key`: the color key of the last palette coloring (`color
+  bfactor`, `byattribute`, `byhydrophobicity`; the `key true` option shows
+  it too): a gradient bar with the range and midpoint and a title (the
+  attribute; `pLDDT` for the AlphaFold palette). Drawn in the window and
+  in saved PNG and SVG images (SVG: `<g id="color-key">` with a
+  `linearGradient` and `<text>`). **Δ** ChimeraX's `key` is an
+  interactive tool with more options.
+- In the GUI: Display ▸ Color by attribute (attribute list from the open
+  models, palette, range, key), File ▸ Load attributes or scores / Read
+  confidence scores, the model table's **Columns ▾** (score columns,
+  sortable; higher-is-better scores sort descending first).
+
 ## Reviewing many models
 
 - `watch folder [pattern glob] [alignTo spec] [existing false]
@@ -319,10 +393,17 @@ options, no 2D labels.
   the models, showing one at a time. `mseries next [spec]` /
   `mseries previous [spec]` (**Δ** flexview): show the model after/before
   the one shown, hiding the others in the spec (default all models); also
-  PageDown/PageUp and the ◀ ▶ toolbar buttons. **Δ** no `slider`.
+  PageDown/PageUp and the Prev/Next toolbar buttons. `mseries goto #12`
+  (**Δ**) shows that model. Flipping or playing starts a *series*: the
+  window shows a bar over the view (Prev, a slider to scrub through the
+  models, Next, the model shown, Play/Pause, **Show all**); `mseries off`
+  or `~mseries` (**Δ**), Esc, or Show all leave it and show the models
+  that were shown before it started. **Δ** no `slider` option (the bar
+  has one).
 - `info models [spec]`: one line per model: polymer length, mean pLDDT
   (B-factor of CA atoms) and the pruned RMSD of the last `matchmaker` or
-  `align` that moved it. **Δ** ChimeraX `info models` lists other fields.
+  `align` that moved it, the scores, and the names of loaded residue
+  attributes. **Δ** ChimeraX `info models` lists other fields.
 - The model panel's **Table** view shows the same numbers as a sortable
   table (click a header; click a row to view the model, double-click to
   show only it). `ui models table|cards` switches from commands.
@@ -458,6 +539,16 @@ front.
   nucleic N/O may do either), donor–acceptor ≤ 3.2 Å + `distSlop`, angle at
   the donor hydrogen ≥ 120° − `angleSlop` when hydrogens are present, else
   heavy-atom angles at donor and acceptor ≥ 90° − `angleSlop`.
+- `frequency true` (**Δ**, `contacts`, `clashes`, `hbonds`): over many
+  complexes (one per model, e.g. a target with different binders), the
+  fraction of models in which each residue position (chain, number,
+  insertion code) is in a found pair, as residue attribute
+  `contact_frequency` (`clash_frequency`, `hbond_frequency`) on every
+  specified model (0 if never). Pairs are counted within models only
+  (`interModel false`) and no lines are drawn unless `makePseudobonds
+  true`. Logs the most frequent positions; `color byattribute
+  contact_frequency` shows them, `select ::contact_frequency>0.5` selects
+  them. Example: `contacts /A restrict /B frequency true`.
 - `~contacts`, `~clashes`, `~hbonds` `[name n]`: remove their lines.
 - `measure sasa [spec] [probeRadius 1.4] [sum spec]` (ChimeraX): solvent
   accessible area (Shrake–Rupley, 256 points per atom, van der Waals radii

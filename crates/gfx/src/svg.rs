@@ -1531,6 +1531,11 @@ fn assemble(
         paths += lines.matches("<line").count();
         out.push_str(&lines);
     }
+    let key = crate::key::svg(scene, w, h);
+    if !key.is_empty() {
+        paths += 1;
+        out.push_str(&key);
+    }
     let text = labels_svg(scene, w, h, g.near, g.far);
     if !text.is_empty() {
         paths += text.matches("<text").count();

@@ -40,6 +40,8 @@ pub struct Viewport {
     pub stats: flexview_gfx::FrameStats,
     /// Surfaces are being computed in the background.
     pub busy: bool,
+    /// Where the view was drawn last frame (for overlays the app adds).
+    pub rect: Rect,
 }
 
 impl Viewport {
@@ -54,6 +56,7 @@ impl Viewport {
             context_hit: None,
             stats: Default::default(),
             busy: false,
+            rect: Rect::NOTHING,
         }
     }
 
@@ -83,6 +86,7 @@ impl Viewport {
     ) -> Vec<String> {
         let mut commands = Vec::new();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.rect = rect;
         // Pixels rendered per point: UI scale times `graphics quality
         // renderScale` (lower on slow GPUs; the texture is upscaled).
         let ppp = ui.ctx().pixels_per_point() * scene.graphics.quality.render_scale;
@@ -225,6 +229,9 @@ impl Viewport {
         let context_hit = self.context_hit;
         response.context_menu(|ui| context_menu(ui, scene, context_hit, &mut commands));
 
+        if let Some(key) = scene.color_key.as_ref().filter(|k| k.shown) {
+            draw_key(&painter, rect, key, scene.graphics.background);
+        }
         if scene.is_empty() {
             empty_state(&painter, rect);
         }
@@ -509,16 +516,98 @@ fn context_menu(ui: &mut egui::Ui, scene: &Scene, hit: Option<Hit>, out: &mut Ve
         return;
     }
     menu_cmd(ui, "Fit all in view", "view".into(), out);
+    menu_cmd(ui, "Reset orientation", "view orient".into(), out);
     if scene.motions.is_empty() {
         menu_cmd(ui, "Spin", "roll".into(), out);
     } else {
         menu_cmd(ui, "Stop motion", "stop".into(), out);
+        menu_cmd(
+            ui,
+            "Stop and reset orientation",
+            "stop; view orient".into(),
+            out,
+        );
+    }
+    if scene.series.is_some() {
+        menu_cmd(ui, "Leave model series (Esc)", "mseries off".into(), out);
+    }
+    if let Some(k) = &scene.color_key {
+        let c = if k.shown { "~key" } else { "key" };
+        menu_cmd(
+            ui,
+            if k.shown {
+                "Hide color key"
+            } else {
+                "Show color key"
+            },
+            c.into(),
+            out,
+        );
     }
     ui.menu_button("Background", |ui| {
         for name in ["black", "gray", "white"] {
             menu_cmd(ui, name, format!("set bgColor {name}"), out);
         }
     });
+}
+
+/// The color key over the view, laid out as in saved images.
+fn draw_key(
+    painter: &egui::Painter,
+    rect: Rect,
+    key: &flexview_core::attributes::ColorKey,
+    background: flexview_core::Rgba,
+) {
+    let l = key.layout(rect.width(), rect.height());
+    let at = |x: f32, y: f32| rect.min + Vec2::new(x, y);
+    let lum =
+        0.299 * background[0] as f32 + 0.587 * background[1] as f32 + 0.114 * background[2] as f32;
+    let text = if lum < 127.5 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    let [x0, y0, x1, y1] = l.bar;
+    let mut mesh = egui::Mesh::default();
+    let n = 48;
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let x = x0 + t * (x1 - x0);
+        let c = key.color_at(t);
+        let c = Color32::from_rgb(c[0], c[1], c[2]);
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(at(x, y0), c);
+        mesh.colored_vertex(at(x, y1), c);
+        if i > 0 {
+            mesh.add_triangle(base - 2, base - 1, base);
+            mesh.add_triangle(base - 1, base, base + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.rect_stroke(
+        Rect::from_min_max(at(x0, y0), at(x1, y1)),
+        CornerRadius::ZERO,
+        Stroke::new(1.0, text.gamma_multiply(0.35)),
+        egui::StrokeKind::Outside,
+    );
+    let font = FontId::proportional(l.font);
+    for (x, top, s, anchor) in &l.ticks {
+        let align = match *anchor {
+            a if a < 0.25 => Align2::LEFT_TOP,
+            a if a > 0.75 => Align2::RIGHT_TOP,
+            _ => Align2::CENTER_TOP,
+        };
+        painter.text(at(*x, *top), align, s, font.clone(), text);
+    }
+    if !key.title.is_empty() {
+        painter.text(
+            at(l.title[0], l.title[1]),
+            Align2::LEFT_BOTTOM,
+            &key.title,
+            font,
+            text,
+        );
+    }
 }
 
 fn empty_state(painter: &egui::Painter, rect: Rect) {

@@ -1631,6 +1631,22 @@ fn gui_command_forms() {
         "preset publication 1",
         "preset space-filling",
         // Panels.
+        // Attributes, key, reset, series (later GUI additions).
+        "color byattribute bfactor sel palette bluered noValueColor gray",
+        "color byattribute kdHydrophobicity palette redblue range -4,4 noValueColor gray",
+        "color byattribute plddt",
+        "key",
+        "key position topLeft",
+        "key title \"Hydropathy (KD)\"",
+        "~key",
+        "stop; view orient",
+        "mseries next",
+        "mseries goto #2",
+        "mseries #1-2",
+        "stop",
+        "mseries off",
+        "contacts sel restrict cross interModel false frequency true",
+        "contacts frequency true",
         "ui tool show inspector",
         "ui tool hide commands",
     ] {
@@ -1751,4 +1767,175 @@ fn designdata_npz() {
     let d2 = design(&s, 2);
     assert_eq!(d2.display.atom_color[0], [255, 0, 0, 255]);
     assert_eq!(d2.residues.name[d2.residues.len() - 1], "UNK");
+}
+
+/// Residue attributes and model scores from tables, defattr, npz and
+/// confidence JSON; coloring by them, specs, the key, sessions.
+#[test]
+fn attributes_scores_and_key() {
+    let dir = design_dir("attrs");
+    let mut s = session();
+    s.cwd = dir.clone();
+    run(&mut s, "open design_1.pdb design_2.pdb").unwrap();
+    // Residue attribute for both models from a table without a model column.
+    std::fs::write(
+        dir.join("cons.csv"),
+        "chain,resnum,conservation\nA,2,0.9\nA,3,0.2\nB,2,0.5\n",
+    )
+    .unwrap();
+    run(&mut s, "defattr cons.csv").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("Assigned residue attribute conservation to 6 residues of 2 models")
+    );
+    run(&mut s, "select ::conservation>0.4").unwrap();
+    let per_model = s.scene.selection.atom_count() / 2;
+    assert!(per_model > 0);
+    run(&mut s, "select ::^conservation & protein; select clear").unwrap();
+    // Model scores from a Rosetta-style table, matched by name (+ _0001).
+    std::fs::write(
+        dir.join("scores.sc"),
+        "SCORE: total_score iptm description\nSCORE: -10 0.85 design_1_0001\n\
+         SCORE: -5 0.40 design_2\nSCORE: -1 0.1 other\n",
+    )
+    .unwrap();
+    run(&mut s, "open scores.sc").unwrap();
+    assert!(
+        s.log.text().contains(
+            "Read scores total_score, iptm for 2 of 2 models (1 row matched no open model)"
+        )
+    );
+    assert_eq!(s.scene.get(ModelId::new(1)).unwrap().scores["iptm"], 0.85);
+    run(&mut s, "select ##iptm>0.5").unwrap();
+    assert_eq!(s.scene.selection.models(), [ModelId::new(1)]);
+    run(&mut s, "info models").unwrap();
+    assert!(s.log.text().contains("iptm 0.85"));
+    // Coloring by residue attribute, by model score; the key.
+    run(
+        &mut s,
+        "color byattribute conservation palette 0,red:1,blue noValueColor gray key true",
+    )
+    .unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("residue conservation range 0.200 to 0.900")
+    );
+    let key = s.scene.color_key.clone().unwrap();
+    assert!(key.shown && key.title == "conservation");
+    let st = &s.scene.get(ModelId::new(1)).unwrap().structure;
+    let r2 = (0..st.residues.len())
+        .find(|&r| st.residues.number[r] == 2 && st.chains.id[st.residues.chain[r] as usize] == "A")
+        .unwrap();
+    assert_eq!(st.display.ribbon_color[r2], Palette::map(&key.stops, 0.9));
+    run(&mut s, "color byattribute iptm").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("model iptm range 0.400 to 0.850 (2 models with a value)")
+    );
+    run(
+        &mut s,
+        "color byattribute r:number; color bfactor palette alphafold",
+    )
+    .unwrap();
+    assert_eq!(s.scene.color_key.as_ref().unwrap().title, "pLDDT");
+    run(&mut s, "key title Confidence position topLeft; ~key").unwrap();
+    let key = s.scene.color_key.clone().unwrap();
+    assert!(!key.shown && key.title == "Confidence");
+    assert!(run(&mut s, "color byattribute nosuch").is_err());
+    assert!(run(&mut s, "key position middle").is_err());
+    // ChimeraX defattr, model recipient and residue recipient.
+    std::fs::write(
+        dir.join("x.defattr"),
+        "attribute: hotspot\nrecipient: residues\n\t#1/A:5\t1\n\t:6\t2\n",
+    )
+    .unwrap();
+    run(&mut s, "defattr x.defattr #1").unwrap();
+    assert!(
+        s.log
+            .text()
+            .contains("Assigned residue attribute hotspot to 3 residues")
+    );
+    // Confidence JSON next to the model files (AlphaFold 3 naming).
+    std::fs::copy(dir.join("design_1.pdb"), dir.join("fold_a_model_0.pdb")).unwrap();
+    std::fs::write(
+        dir.join("fold_a_summary_confidences_0.json"),
+        r#"{"iptm": 0.71, "ptm": 0.8, "ranking_score": 0.9, "chain_ptm": [0.8, 0.7]}"#,
+    )
+    .unwrap();
+    run(&mut s, "open fold_a_model_0.pdb; scores #3").unwrap();
+    assert!(s.log.text().contains("for 1 of 1 model"));
+    assert_eq!(
+        s.scene.get(ModelId::new(3)).unwrap().scores["ranking_score"],
+        0.9
+    );
+    assert!(run(&mut s, "scores #1").is_err());
+    // NPZ: one value per polymer residue (DesignData plddt, tie_weights).
+    run(
+        &mut s,
+        &format!(
+            "defattr \"{}\" #1",
+            testdata().join("designdata_1a0m.npz").display()
+        ),
+    )
+    .unwrap();
+    assert!(
+        s.scene
+            .get(ModelId::new(1))
+            .unwrap()
+            .structure
+            .residue_attrs
+            .contains_key("plddt")
+    );
+    // Sessions keep attributes, scores and the key.
+    run(&mut s, "key true; save attrs.fvs; close; open attrs.fvs").unwrap();
+    let m = s.scene.get(ModelId::new(1)).unwrap();
+    assert_eq!(m.scores["iptm"], 0.85);
+    assert!(m.structure.residue_attrs["conservation"].contains(&0.9));
+    assert!(s.scene.color_key.as_ref().unwrap().shown);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `contacts … frequency true` across complexes; `mseries` series mode;
+/// `view orient`.
+#[test]
+fn contact_frequency_series_and_orient() {
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb 1a0m.pdb 1a0m.pdb").unwrap();
+    run(&mut s, "contacts /A restrict /B frequency true").unwrap();
+    let log = s.log.text();
+    assert!(log.contains("contact_frequency over 3 models"), "{log}");
+    assert!(s.scene.pseudobonds.is_empty(), "no lines by default");
+    let st = &s.scene.get(ModelId::new(2)).unwrap().structure;
+    let f = &st.residue_attrs["contact_frequency"];
+    assert!(f.contains(&1.0), "identical copies: always in contact");
+    run(
+        &mut s,
+        "select ::contact_frequency>0.5; color byattribute contact_frequency",
+    )
+    .unwrap();
+    assert!(s.scene.selection.atom_count() > 0);
+
+    // Series mode remembers what was shown and restores it.
+    run(&mut s, "hide #3 models; mseries next").unwrap();
+    let shown = |s: &Session| -> Vec<bool> { s.scene.models().iter().map(|m| m.shown).collect() };
+    assert_eq!(shown(&s), [true, false, false]);
+    assert!(s.scene.series.is_some());
+    run(&mut s, "mseries next; mseries goto #3").unwrap();
+    assert_eq!(shown(&s), [false, false, true]);
+    assert_eq!(s.scene.series.as_ref().unwrap().current(&s.scene), Some(2));
+    run(&mut s, "mseries off").unwrap();
+    assert_eq!(shown(&s), [true, true, false]);
+    assert!(s.scene.series.is_none());
+    run(&mut s, "mseries pauseFrames 2; wait 1; ~mseries").unwrap();
+    assert_eq!(shown(&s), [true, true, false]);
+    assert!(s.scene.motions.is_empty());
+    run(&mut s, "mseries off").unwrap();
+    assert_eq!(shown(&s), [true, true, true]);
+
+    // view orient undoes rotating the view.
+    run(&mut s, "turn y 40; roll; wait 3; stop; view orient").unwrap();
+    assert_eq!(s.scene.camera.rotation, Quat::IDENTITY);
 }

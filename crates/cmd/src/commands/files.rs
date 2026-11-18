@@ -63,6 +63,13 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let (scripts, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .partition(|p| has_ext(p, "cxc") || has_ext(p, "py"));
+    // Attribute and score tables apply to the models already open (and
+    // those opened with them).
+    let (attr_files, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| {
+        ["defattr", "csv", "tsv", "sc"]
+            .iter()
+            .any(|e| has_ext(p, e))
+    });
     let (maps, structures): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .partition(|p| flexview_io::mrc::is_map_path(p));
@@ -76,7 +83,7 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     for p in &structures {
         if Format::from_path(p).is_none() {
             return Err(CmdError::Failed(format!(
-                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, DesignData .npz, maps .mrc .map .ccp4, also .gz, .cxc, .py and .fvs)",
+                "unrecognized format for {} (supported: .pdb .ent .cif .mmcif, DesignData .npz, maps .mrc .map .ccp4, also .gz, .cxc, .py, .fvs, and attribute or score tables .defattr .csv .tsv .sc)",
                 p.display()
             )));
         }
@@ -91,6 +98,9 @@ pub fn open(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         if was_empty {
             s.scene.view_all();
         }
+    }
+    for p in attr_files {
+        super::load_attributes(s, &p, None, None, None)?;
     }
     for p in scripts {
         if has_ext(&p, "py") {

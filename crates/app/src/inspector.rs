@@ -37,7 +37,13 @@ pub enum Tab {
 
 impl Tab {
     const ALL: [Tab; 4] = [Tab::Display, Tab::Look, Tab::Arrange, Tab::Analyze];
-    fn label(self) -> &'static str {
+    pub fn parse(s: &str) -> Option<Tab> {
+        Tab::ALL
+            .into_iter()
+            .find(|t| t.label().eq_ignore_ascii_case(s))
+    }
+
+    pub fn label(self) -> &'static str {
         match self {
             Tab::Display => "Display",
             Tab::Look => "Look",
@@ -162,6 +168,12 @@ pub struct Inspector {
     buried_a: String,
     buried_b: String,
     molmap_resolution: f32,
+    frequency: bool,
+    // Color by attribute
+    attribute: String,
+    attr_palette: usize,
+    attr_range: String,
+    attr_no_value_gray: bool,
 }
 
 impl Default for Inspector {
@@ -208,6 +220,11 @@ impl Default for Inspector {
             buried_a: "/A".into(),
             buried_b: "/B".into(),
             molmap_resolution: 6.0,
+            frequency: false,
+            attribute: String::new(),
+            attr_palette: 2,
+            attr_range: String::new(),
+            attr_no_value_gray: true,
         }
     }
 }
@@ -462,6 +479,10 @@ impl Inspector {
             });
         });
 
+        section(ui, "Color by attribute", false, |ui| {
+            self.attribute_section(ui, scene, &t, out);
+        });
+
         section(ui, "Labels", false, |ui| {
             prop_row(ui, "Size", |ui| {
                 ui.add(
@@ -546,6 +567,189 @@ impl Inspector {
                 }
             });
         });
+    }
+
+    /// Attribute names offered for coloring: loaded residue attributes and
+    /// model scores of the target's models, then built-ins.
+    fn attribute_choices(scene: &Scene, t: &Target) -> Vec<(String, &'static str)> {
+        let mut residue: Vec<String> = Vec::new();
+        let mut model: Vec<String> = Vec::new();
+        for m in scene.models() {
+            if t.is_selection() && scene.selection.mask(m.id).is_none() {
+                continue;
+            }
+            for k in m.structure.residue_attrs.keys() {
+                if !residue.contains(k) {
+                    residue.push(k.clone());
+                }
+            }
+            for k in m.scores.keys() {
+                if !model.contains(k) {
+                    model.push(k.clone());
+                }
+            }
+        }
+        let mut out: Vec<(String, &'static str)> =
+            residue.into_iter().map(|n| (n, "residue")).collect();
+        out.extend(model.into_iter().map(|n| (n, "model")));
+        for b in ["bfactor", "kdHydrophobicity", "occupancy", "number"] {
+            out.push((b.to_string(), "built-in"));
+        }
+        for b in ["plddt", "rmsd", "residues"] {
+            out.push((b.to_string(), "model, built-in"));
+        }
+        out
+    }
+
+    fn attribute_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        scene: &Scene,
+        t: &Target,
+        out: &mut Vec<String>,
+    ) {
+        let choices = Self::attribute_choices(scene, t);
+        if !choices.iter().any(|c| c.0 == self.attribute) {
+            self.attribute = choices.first().map(|c| c.0.clone()).unwrap_or_default();
+        }
+        prop_row(ui, "Attribute", |ui| {
+            let kind = choices
+                .iter()
+                .find(|c| c.0 == self.attribute)
+                .map_or("", |c| c.1);
+            egui::ComboBox::from_id_salt("attr_name")
+                .width(ui.available_width())
+                .selected_text(format!("{}  ({kind})", self.attribute))
+                .show_ui(ui, |ui| {
+                    for (name, kind) in &choices {
+                        ui.selectable_value(
+                            &mut self.attribute,
+                            name.clone(),
+                            format!("{name}  ({kind})"),
+                        );
+                    }
+                });
+        });
+        prop_row(ui, "Palette", |ui| {
+            egui::ComboBox::from_id_salt("attr_palette")
+                .width(ui.available_width())
+                .selected_text(PALETTES[self.attr_palette].1)
+                .show_ui(ui, |ui| {
+                    for (i, (_, l)) in PALETTES.iter().enumerate() {
+                        ui.selectable_value(&mut self.attr_palette, i, *l);
+                    }
+                });
+        });
+        prop_row(ui, "Range", |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.attr_range)
+                    .hint_text("full, or e.g. 0,1")
+                    .desired_width(ui.available_width()),
+            );
+        });
+        ui.checkbox(&mut self.attr_no_value_gray, "Gray where there is no value");
+        let range = self.attr_range.trim().replace(' ', "");
+        let range = if range.is_empty() {
+            String::new()
+        } else {
+            format!("range {range}")
+        };
+        let c = cmd(&[
+            "color byattribute",
+            &self.attribute,
+            t.spec,
+            "palette",
+            PALETTES[self.attr_palette].0,
+            &range,
+            if self.attr_no_value_gray {
+                "noValueColor gray"
+            } else {
+                ""
+            },
+        ]);
+        ui.horizontal(|ui| {
+            if grid_button(ui, "Color", 2).on_hover_text(&c).clicked() && !self.attribute.is_empty()
+            {
+                out.push(c.clone());
+            }
+            if grid_button(ui, "Load file…", 2)
+                .on_hover_text(
+                    "Residue attributes or model scores from .csv/.tsv, Rosetta .sc, \
+                     ChimeraX .defattr, .npz or confidence .json (defattr)",
+                )
+                .clicked()
+            {
+                if let Some(c) = load_attributes_dialog(t.spec) {
+                    out.push(c);
+                }
+            }
+        });
+        if widgets::small_button(ui, "Read confidence scores next to models")
+            .on_hover_text(
+                "scores: iptm, ptm, ranking_score … from AlphaFold 3 / Server, Boltz and \
+                 ColabFold files next to each model",
+            )
+            .clicked()
+        {
+            out.push(cmd(&["scores", t.spec]));
+        }
+        ui.add_space(4.0);
+        ui.label(theme::section_label("Color key"));
+        match &scene.color_key {
+            None => hint(
+                ui,
+                "Appears after coloring with a palette (pLDDT, attribute).",
+            ),
+            Some(k) => {
+                ui.horizontal(|ui| {
+                    let mut shown = k.shown;
+                    if ui.checkbox(&mut shown, "Show key").changed() {
+                        out.push(if shown { "key" } else { "~key" }.into());
+                    }
+                    let positions = [
+                        ("Bottom right", "bottomRight"),
+                        ("Bottom left", "bottomLeft"),
+                        ("Top right", "topRight"),
+                        ("Top left", "topLeft"),
+                    ];
+                    let current = positions
+                        .iter()
+                        .find(|p| p.1 == k.position.name())
+                        .map_or("", |p| p.0);
+                    egui::ComboBox::from_id_salt("key_position")
+                        .width(ui.available_width())
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (label, name) in positions {
+                                if ui
+                                    .selectable_label(name == k.position.name(), label)
+                                    .clicked()
+                                {
+                                    out.push(format!("key position {name}"));
+                                }
+                            }
+                        });
+                });
+                prop_row(ui, "Title", |ui| {
+                    let id = ui.make_persistent_id("key_title");
+                    let mut text: String = ui
+                        .data(|d| d.get_temp(id))
+                        .unwrap_or_else(|| k.title.clone());
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut text).desired_width(ui.available_width()),
+                    );
+                    if r.changed() {
+                        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                    }
+                    if r.lost_focus() {
+                        ui.data_mut(|d| d.remove::<String>(id));
+                        if text != k.title {
+                            out.push(format!("key title \"{}\"", text.replace('"', "'")));
+                        }
+                    }
+                });
+            }
+        }
     }
 
     fn surface_cmd(&self, s: &str) -> String {
@@ -1240,22 +1444,39 @@ impl Inspector {
             }
             let spinning = !scene.motions.is_empty();
             ui.horizontal(|ui| {
-                if grid_button(ui, if spinning { "Stop" } else { "Spin" }, 2)
+                if grid_button(ui, if spinning { "Stop" } else { "Spin" }, 3)
                     .on_hover_text(if spinning { "stop" } else { "roll" })
                     .clicked()
                 {
                     out.push(if spinning { "stop" } else { "roll" }.into());
                 }
-                if grid_button(ui, "Fit view", 2)
+                if grid_button(ui, "Fit view", 3)
                     .on_hover_text("view")
                     .clicked()
                 {
                     out.push("view".into());
                 }
+                if grid_button(ui, "Reset", 3)
+                    .on_hover_text("Stop motion and look down the z axis again (stop; view orient)")
+                    .clicked()
+                {
+                    out.push("stop; view orient".into());
+                }
             });
         });
 
-        section(ui, "Model series", false, |ui| {
+        section(ui, "Model series", scene.series.is_some(), |ui| {
+            if scene.series.is_some()
+                && ui
+                    .add(
+                        egui::Button::new("Leave series, show all again (Esc)")
+                            .min_size(Vec2::new(ui.available_width(), 22.0)),
+                    )
+                    .on_hover_text("mseries off: show the models shown before the series")
+                    .clicked()
+            {
+                out.push("mseries off".into());
+            }
             ui.horizontal(|ui| {
                 if grid_button(ui, "Previous", 3)
                     .on_hover_text("mseries previous (PageUp)")
@@ -1436,6 +1657,10 @@ impl Inspector {
                 ui.checkbox(&mut self.reveal, "Show atoms");
                 ui.checkbox(&mut self.select_found, "Select");
                 ui.checkbox(&mut self.log_pairs, "List");
+                ui.checkbox(&mut self.frequency, "Frequency over models")
+                    .on_hover_text(
+                        "Per residue position, the fraction of the models (complexes) in \n                         contact, as a residue attribute to color by; no lines",
+                    );
             });
             let word = self.contact_kind.command();
             let mut c = cmd(&[word, s]);
@@ -1451,6 +1676,7 @@ impl Inspector {
                 (self.reveal, "reveal"),
                 (self.select_found, "select"),
                 (self.log_pairs, "log"),
+                (self.frequency, "frequency"),
             ] {
                 if on {
                     c.push_str(&format!(" {key} true"));
@@ -1605,4 +1831,15 @@ impl Inspector {
             });
         });
     }
+}
+
+/// File dialog for `defattr`: residue attributes or model scores.
+pub fn load_attributes_dialog(spec: &str) -> Option<String> {
+    let path = rfd::FileDialog::new()
+        .add_filter(
+            "Attributes and scores",
+            &["csv", "tsv", "tab", "sc", "txt", "defattr", "npz", "json"],
+        )
+        .pick_file()?;
+    Some(cmd(&["defattr", &crate::widgets::quoted(&path), spec]))
 }

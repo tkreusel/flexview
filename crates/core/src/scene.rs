@@ -61,6 +61,9 @@ pub struct Model {
     pub volume: Option<crate::volume::Volume>,
     /// Molecular surface (`surface`).
     pub surface: Option<crate::molsurf::MolSurface>,
+    /// Numeric model attributes, e.g. design scores (`defattr`, score
+    /// tables, AlphaFold confidence files): `##iptm>0.8`, table columns.
+    pub scores: std::collections::BTreeMap<String, f32>,
     /// Bounding sphere in the structure's own frame; reset by
     /// `Scene::get_mut` in case coordinates change.
     local_bounds: OnceLock<Option<Sphere>>,
@@ -312,6 +315,11 @@ pub struct Scene {
     pub graphics: Graphics,
     /// Running `turn`/`move`/`roll` motions, advanced once per frame.
     pub motions: Vec<crate::motion::Motion>,
+    /// Color key of the last palette coloring (`key`, `color ... key true`).
+    pub color_key: Option<crate::attributes::ColorKey>,
+    /// Model series being flipped through (`mseries`), with what was shown
+    /// before it started (`mseries off` restores that).
+    pub series: Option<crate::motion::SeriesState>,
     revision: u64,
     added: usize,
     maps_added: usize,
@@ -422,6 +430,7 @@ impl Scene {
             pae: None,
             volume: None,
             surface: None,
+            scores: Default::default(),
             local_bounds: OnceLock::new(),
         };
         let at = self.models.partition_point(|m| m.id < id);
@@ -445,6 +454,13 @@ impl Scene {
         self.pseudobonds.retain(|g| !g.bonds.is_empty());
         self.revision += 1;
         self.selection.remove_model(id);
+        if let Some(series) = self.series.as_mut() {
+            series.ids.retain(|x| *x != id);
+            series.before.retain(|x| x.0 != id);
+            if series.ids.len() < 2 {
+                self.series = None;
+            }
+        }
         Some(self.models.remove(i))
     }
 

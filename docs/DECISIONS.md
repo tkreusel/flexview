@@ -282,3 +282,33 @@ structure of the data: a new design starts where `chain_index` goes back
 down or `tie_index`/`residue_index` restarts within a chain. A homo-oligomer
 tied with `tie_homomer` restarts `tie_index` only at a chain boundary and
 so stays one design.
+
+## 2026-11-18: Attributes and scores as plain numbers on residues and models
+
+`Structure::residue_attrs` (name → one f32 per residue, NaN = no value)
+and `Model::scores` (name → f32) hold everything loaded from files or
+computed (contact frequencies). Numbers only: every use (coloring, specs,
+sorting, keys) is numeric, and design pipelines write numbers; ChimeraX's
+string and per-atom attributes can come later. Per-residue rather than
+per-atom keeps 100 designs × a few attributes small and fast to save
+(sessions store them directly, NaN as null). Built-ins (`bfactor`,
+`kdHydrophobicity`, `plddt`, `rmsd`, …) are computed on lookup in
+`core::attributes`, so specs, `color byattribute` and the table share one
+definition.
+
+Tables are matched to models by normalized name (folders, extensions
+and case dropped; Rosetta's `_0001` suffix allowed), since design tables
+name designs, not model numbers. Which columns mean "model" and
+"residue" is guessed from common header names; `columns`/`attrName` cover
+the rest. Confidence JSON is read whole with serde_json (ColabFold files
+carry the PAE matrix, ~0.1 s each, in parallel); the small AlphaFold 3 /
+Boltz summary files are preferred when present.
+
+Insertion codes follow ChimeraX exactly: `:10` no longer matches 10A
+(before, residue numbers alone were compared).
+
+`mseries` now has state (`Scene::series`: the models and what was shown
+before), because "flipping" left the user with one model shown and no
+obvious way back. The window shows a bar while a series is active;
+`mseries off`/Esc restore the earlier visibility rather than showing
+everything.

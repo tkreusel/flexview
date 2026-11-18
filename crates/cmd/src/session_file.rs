@@ -130,6 +130,9 @@ fn model_json(m: &flexview_core::Model, dir: &Path) -> Option<Value> {
         "ribbon_color": rle(&d.ribbon_color, color_value),
         "labels": labels,
         "ribbon_style": ribbon_style_json(&d.ribbon_style),
+        // NaN (no value) is written as null.
+        "residue_attrs": st.residue_attrs,
+        "scores": m.scores,
         "pae": m.pae.as_ref().and_then(|p| p.file.as_ref()).map(|f| f.to_string_lossy()),
         "surface": m.surface.as_ref().map(|x| json!({
             "probe": x.params.probe,
@@ -194,6 +197,12 @@ pub fn save(s: &mut Session, path: &Path) -> Result<(), CmdError> {
                         "ribbon_divisions": q.ribbon_divisions},
         },
         "aliases": s.aliases,
+        "color_key": scene.color_key.as_ref().map(|k| json!({
+            "title": k.title,
+            "stops": k.stops.iter().map(|(v, c)| json!([v, color_value(*c)])).collect::<Vec<_>>(),
+            "shown": k.shown,
+            "position": k.position.name(),
+        })),
         "pseudobonds": scene.pseudobonds.iter().map(|g| json!({
             "name": g.name,
             "color": color_value(g.color),
@@ -271,6 +280,18 @@ fn apply_model(st: &mut Structure, m: &Value) -> Result<(), String> {
     d.ribbon_color = unrle(field(m, "ribbon_color")?, r, color_of)?;
     // Absent in sessions from before cartoon styles.
     d.ribbon_style = ribbon_style_of(&m["ribbon_style"]);
+    st.residue_attrs.clear();
+    for (name, values) in m["residue_attrs"].as_object().into_iter().flatten() {
+        let v: Vec<f32> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| x.as_f64().map_or(f32::NAN, |x| x as f32))
+            .collect();
+        if v.len() == r {
+            st.residue_attrs.insert(name.clone(), v);
+        }
+    }
     d.labels.clear();
     for l in field(m, "labels")?.as_array().ok_or("bad labels")? {
         let index = l["index"].as_u64().ok_or("bad label")? as u32;
@@ -497,6 +518,12 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
             problems.push(format!("{id}: {e} (display state not restored)"));
         }
         model.shown = m["shown"].as_bool().unwrap_or(true);
+        model.scores = m["scores"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_f64()? as f32)))
+            .collect();
         model.rmsd = m["rmsd"].as_array().and_then(|r| {
             Some((
                 ModelId::sub(r[0].as_u64()? as u32, r[1].as_u64()? as u32),
@@ -519,6 +546,23 @@ pub fn restore(s: &mut Session, path: &Path) -> Result<(), CmdError> {
             s.scene.set_position(id, pos);
         }
     }
+
+    s.scene.color_key = doc["color_key"]
+        .as_object()
+        .map(|k| flexview_core::attributes::ColorKey {
+            title: k["title"].as_str().unwrap_or_default().to_string(),
+            stops: k["stops"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| Some((s[0].as_f64()? as f32, color_of(&s[1])?)))
+                .collect(),
+            shown: k["shown"].as_bool().unwrap_or(false),
+            position: k["position"]
+                .as_str()
+                .and_then(flexview_core::attributes::KeyPosition::parse)
+                .unwrap_or_default(),
+        });
 
     // Pseudobonds (distances, contacts, H-bonds), where both atoms exist.
     s.scene.pseudobonds.clear();

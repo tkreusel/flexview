@@ -12,6 +12,7 @@ mod app;
 mod dialogs;
 mod history;
 mod inspector;
+mod layout;
 mod menus;
 mod models;
 mod pae_plot;

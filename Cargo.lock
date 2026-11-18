@@ -1154,6 +1154,7 @@ dependencies = [
  "flexview-gfx",
  "flexview-io",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]

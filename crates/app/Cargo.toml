@@ -13,6 +13,7 @@ flexview-cmd.workspace = true
 flexview-gfx.workspace = true
 eframe.workspace = true
 rfd.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 flexview-io.workspace = true

@@ -2,7 +2,7 @@
 
 use flexview_core::ModelId;
 use flexview_core::metrics::metrics;
-use flexview_core::motion::{Motion, MotionKind};
+use flexview_core::motion::{Motion, MotionKind, SeriesState};
 
 use super::{require_models, resolve};
 use crate::args::Args;
@@ -19,8 +19,31 @@ fn models_of(s: &Session, a: &mut Args) -> Result<Vec<ModelId>, CmdError> {
 
 /// `mseries spec [step i] [pauseFrames M] [loop N]` (ChimeraX): play
 /// through the models one at a time. `mseries next|previous [spec]`: show
-/// the model after/before the one shown (flipping through designs).
+/// the model after/before the one shown (flipping through designs);
+/// `mseries goto spec`: show that model; `mseries off` (`~mseries`): leave
+/// the series, showing what was shown before it started.
 pub fn mseries(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    if a.eat("off") {
+        a.finish()?;
+        return leave(s);
+    }
+    if a.eat("goto") {
+        let spec = a
+            .spec()?
+            .ok_or_else(|| CmdError::Usage("goto needs a model, e.g. mseries goto #12".into()))?;
+        a.finish()?;
+        let target = *require_models(&resolve(s, Some(&spec)))?
+            .first()
+            .expect("non-empty");
+        let ids = match &s.scene.series {
+            Some(x) if x.ids.contains(&target) => x.ids.clone(),
+            _ => s.scene.ids(),
+        };
+        enter(s, &ids);
+        s.scene.show_only(&ids, target);
+        log_shown(s, &ids, target);
+        return Ok(());
+    }
     let direction = if a.eat("next") {
         Some(1isize)
     } else if a.eat("previous") || a.eat("prev") {
@@ -28,11 +51,17 @@ pub fn mseries(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     } else {
         None
     };
-    let ids = models_of(s, a)?;
+    // Without a spec, next/previous continue the current series.
+    let ids = match (&s.scene.series, direction, a.is_empty()) {
+        (Some(x), Some(_), true) => x.ids.clone(),
+        _ => models_of(s, a)?,
+    };
     if let Some(dir) = direction {
         a.finish()?;
+        enter(s, &ids);
         return flip(s, &ids, dir);
     }
+    enter(s, &ids);
     let kw = a.keywords(&["step", "pauseFrames", "loop"])?;
     let step: usize = kw.parse("step")?.unwrap_or(1);
     let pause: u32 = kw.parse("pauseFrames")?.unwrap_or(10);
@@ -53,6 +82,70 @@ pub fn mseries(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     Ok(())
 }
 
+/// Start a series over `ids` unless it is the current one; models already
+/// in the current series keep their shown state from before it.
+fn enter(s: &mut Session, ids: &[ModelId]) {
+    if s.scene.series.as_ref().is_some_and(|x| x.ids == ids) {
+        return;
+    }
+    let mut new = SeriesState::new(&s.scene, ids.to_vec());
+    if let Some(old) = &s.scene.series {
+        for e in &mut new.before {
+            if let Some(o) = old.before.iter().find(|o| o.0 == e.0) {
+                e.1 = o.1;
+            }
+        }
+    }
+    s.scene.series = Some(new);
+}
+
+/// `mseries off`: stop playing and show what was shown before the series
+/// (all models if no series is active).
+fn leave(s: &mut Session) -> Result<(), CmdError> {
+    s.scene
+        .motions
+        .retain(|m| !matches!(m.kind, MotionKind::Series { .. }));
+    match s.scene.series.take() {
+        Some(series) => {
+            for (id, shown) in &series.before {
+                s.scene.set_shown(*id, *shown);
+            }
+            let n = series.before.iter().filter(|x| x.1).count();
+            s.log.info(format!(
+                "Left the model series, showing {}",
+                super::plural(n, "model")
+            ));
+        }
+        None => {
+            for id in s.scene.ids() {
+                s.scene.set_shown(id, true);
+            }
+            s.log.info("Showing all models");
+        }
+    }
+    Ok(())
+}
+
+/// `~mseries`.
+pub fn unmseries(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    a.finish()?;
+    leave(s)
+}
+
+fn log_shown(s: &mut Session, ids: &[ModelId], id: ModelId) {
+    let index = ids.iter().position(|x| *x == id).unwrap_or(0);
+    let name = s
+        .scene
+        .get(id)
+        .map(|m| m.structure.name.clone())
+        .unwrap_or_default();
+    s.log.info(format!(
+        "Showing {id} {name} ({} of {})",
+        index + 1,
+        ids.len()
+    ));
+}
+
 /// Show the next (`dir` 1) or previous (-1) model of `ids` and hide the
 /// others; with zero or several shown, start at the first (or last).
 fn flip(s: &mut Session, ids: &[ModelId], dir: isize) -> Result<(), CmdError> {
@@ -70,16 +163,7 @@ fn flip(s: &mut Session, ids: &[ModelId], dir: isize) -> Result<(), CmdError> {
     };
     let id = ids[index];
     s.scene.show_only(ids, id);
-    let name = s
-        .scene
-        .get(id)
-        .map(|m| m.structure.name.clone())
-        .unwrap_or_default();
-    s.log.info(format!(
-        "Showing {id} {name} ({} of {})",
-        index + 1,
-        ids.len()
-    ));
+    log_shown(s, ids, id);
     Ok(())
 }
 
@@ -106,6 +190,21 @@ pub fn info(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         }
         if let Some((r, rmsd)) = x.rmsd {
             line.push_str(&format!(", RMSD to {r} {rmsd:.3}"));
+        }
+        for (k, v) in &m.scores {
+            line.push_str(&format!(
+                ", {k} {}",
+                flexview_core::attributes::fmt_value(*v)
+            ));
+        }
+        let attrs: Vec<&str> = m
+            .structure
+            .residue_attrs
+            .keys()
+            .map(String::as_str)
+            .collect();
+        if !attrs.is_empty() {
+            line.push_str(&format!("; residue attributes {}", attrs.join(", ")));
         }
         lines.push(line);
     }

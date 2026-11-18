@@ -49,6 +49,13 @@ camera or model positions directly; everything else is a command.
    without bumping the revision: `shown` (`Scene::set_shown`), `rmsd`
    (last superposition), `source` (file and model index, for sessions) and
    `pae` (`Arc<Pae>`, rows = polymer residues, then ligand atoms).
+8. `Structure::residue_attrs` vectors have length `residues.len()` (NaN =
+   no value); `Structure::subset` carries them over. `Model::scores` are
+   per-model numbers. Lookups (including built-ins) go through
+   `core::attributes`. `Scene::color_key` is the palette of the last
+   palette coloring, drawn by the window and by PNG/SVG export from the
+   same `ColorKey::layout`. `Scene::series` is the active model series
+   (`mseries`); `Scene::remove` drops closed models from it.
 
 ## App UI (`crates/app`)
 
@@ -66,6 +73,7 @@ viewer and dialogs are windows.
 | `dialogs.rs` | Fetch by ID, Export image, Watch folder, Command reference |
 | `viewport.rs` | 3D view, navigation, hover, ctrl-click select, right-click menu |
 | `widgets.rs` | `Target`, command-joining, compact buttons, eye icon, `cmd_slider`, swatches |
+| `layout.rs` | panel layout kept in `~/.flexview/ui.json` |
 | `theme.rs` | palette, platform fonts (Segoe UI/Consolas on Windows), metrics |
 | `sequence.rs`, `pae_plot.rs`, `volume_panel.rs` | tool panels |
 
@@ -87,6 +95,10 @@ Rules:
   copy of `Scene::graphics` that is written back after the panel is drawn;
   that is the only direct state change besides camera dragging, the volume
   level drag and sequence/PAE drag previews.
+- The toolbar measures its groups each frame; groups that do not fit go
+  into "More ▾" (dropdowns first, then the last group). Overlays on the 3D
+  view: the color key (`viewport.rs`) and the model-series bar
+  (`app.rs`, an `egui::Area` over `Viewport::rect`).
 - Look: neutral graphite, 3 px radii, compact rows (26 px model rows),
   semibold headings, no decoration. Status information lives in the
   status bar, not over the 3D view.

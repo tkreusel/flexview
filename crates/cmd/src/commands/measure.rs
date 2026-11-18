@@ -183,9 +183,12 @@ struct PairCommand {
     color: Rgba,
     radius: f32,
     dashes: u32,
+    /// `frequency true`: per-residue fraction of models in contact,
+    /// stored as a residue attribute (`contact_frequency`, …).
+    frequency: bool,
 }
 
-const PAIR_KEYS: [&str; 12] = [
+const PAIR_KEYS: [&str; 13] = [
     "restrict",
     "interModel",
     "intraMol",
@@ -198,6 +201,7 @@ const PAIR_KEYS: [&str; 12] = [
     "color",
     "radius",
     "dashes",
+    "frequency",
 ];
 
 fn pair_command(
@@ -232,27 +236,129 @@ fn pair_command(
             .ok_or_else(|| CmdError::Usage(format!("unknown color \"{c}\"")))?,
         None => color,
     };
+    let frequency = flag("frequency", false)?;
     let cmd = PairCommand {
         test: resolve(s, spec.as_ref()),
         opts: PairOptions {
             restrict,
-            inter_model: flag("interModel", true)?,
+            // Frequencies count contacts within each model (complex).
+            inter_model: !frequency && flag("interModel", true)?,
             intra_mol: flag("intraMol", true)?,
             intra_res: flag("intraRes", false)?,
         },
         reveal: flag("reveal", false)?,
         select: flag("select", false)?,
-        pseudobonds: flag("makePseudobonds", true)?,
+        pseudobonds: flag("makePseudobonds", !frequency)?,
         log: flag("log", false)?,
         name: kw.str("name").unwrap_or(name).to_string(),
         color,
         radius: kw.parse("radius")?.unwrap_or(radius),
         dashes: kw.parse("dashes")?.unwrap_or(6),
+        frequency,
     };
     if cmd.test.is_empty() {
         return Err(CmdError::Failed("no atoms specified".into()));
     }
     Ok((cmd, kw))
+}
+
+/// `frequency true`: for each residue position (chain, number, insertion
+/// code), the fraction of the specified models in which it is in a found
+/// pair, as residue attribute `attr` of every specified model (0 where
+/// never in contact). Logs the most frequent positions.
+fn frequency(s: &mut Session, c: &PairCommand, pairs: &[(AtomRef, AtomRef)], attr: &str) {
+    use std::collections::{HashMap, HashSet};
+    type Key = (String, i32, u8);
+    let key = |st: &flexview_core::Structure, r: usize| -> Key {
+        (
+            st.chains.id[st.residues.chain[r] as usize]
+                .as_str()
+                .trim()
+                .to_string(),
+            st.residues.number[r],
+            st.residues.insertion[r],
+        )
+    };
+    let models: Vec<ModelId> = c.test.models();
+    // Residues in contact, per model.
+    let mut hit: HashMap<ModelId, HashSet<usize>> = HashMap::new();
+    for &(x, y) in pairs {
+        for (id, a) in [x, y] {
+            if let Some(m) = s.scene.get(id) {
+                hit.entry(id)
+                    .or_default()
+                    .insert(m.structure.atoms.residue[a as usize] as usize);
+            }
+        }
+    }
+    // Per position: models having it, models with it in contact.
+    let mut seen: HashMap<Key, (u32, u32, String)> = HashMap::new();
+    for &id in &models {
+        let Some(m) = s.scene.get(id) else { continue };
+        let st = &m.structure;
+        let mask = c.test.mask(id).unwrap_or(&[]);
+        let in_contact = hit.get(&id);
+        for r in 0..st.residues.len() {
+            if !st
+                .residues
+                .atoms(r)
+                .any(|a| mask.get(a).copied().unwrap_or(false))
+                && !in_contact.is_some_and(|h| h.contains(&r))
+            {
+                continue;
+            }
+            let e = seen
+                .entry(key(st, r))
+                .or_insert_with(|| (0, 0, st.residues.name[r].as_str().to_string()));
+            e.0 += 1;
+            if in_contact.is_some_and(|h| h.contains(&r)) {
+                e.1 += 1;
+            }
+        }
+    }
+    let freq = |k: &Key| seen.get(k).map(|&(n, h, _)| h as f32 / n.max(1) as f32);
+    for &id in &models {
+        let Some(m) = s.scene.get_mut(id) else {
+            continue;
+        };
+        let st = &mut m.structure;
+        let values: Vec<f32> = (0..st.residues.len())
+            .map(|r| freq(&key(st, r)).unwrap_or(f32::NAN))
+            .collect();
+        st.residue_attrs.insert(attr.to_string(), values);
+    }
+    let mut top: Vec<(&Key, &(u32, u32, String))> = seen.iter().filter(|(_, v)| v.1 > 0).collect();
+    top.sort_by(|a, b| {
+        let fa = a.1.1 as f32 / a.1.0 as f32;
+        let fb = b.1.1 as f32 / b.1.0 as f32;
+        fb.total_cmp(&fa).then(a.0.cmp(b.0))
+    });
+    let list: Vec<String> = top
+        .iter()
+        .take(10)
+        .map(|((chain, num, ins), (n, h, name))| {
+            let ins = if *ins == b' ' {
+                String::new()
+            } else {
+                (*ins as char).to_string()
+            };
+            format!(
+                "/{chain} {name} {num}{ins} {:.0}%",
+                100.0 * *h as f32 / *n as f32
+            )
+        })
+        .collect();
+    s.log.info(format!(
+        "{attr} over {}: {} residue positions in contact; most frequent: {}\n\
+         (color byattribute {attr} to show it)",
+        super::plural(models.len(), "model"),
+        top.len(),
+        if list.is_empty() {
+            "none".to_string()
+        } else {
+            list.join(", ")
+        }
+    ));
 }
 
 /// Pseudobonds, reveal, select and the log for found pairs.
@@ -379,6 +485,14 @@ fn pair_finder(
         })
         .collect();
     report(s, &c, &pairs, what, details);
+    if c.frequency {
+        let attr = if what == "clashes" {
+            "clash_frequency"
+        } else {
+            "contact_frequency"
+        };
+        frequency(s, &c, &pairs, attr);
+    }
     Ok(())
 }
 
@@ -412,6 +526,9 @@ pub fn hbonds_cmd(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         })
         .collect();
     report(s, &c, &pairs, "hydrogen bonds found", details);
+    if c.frequency {
+        frequency(s, &c, &pairs, "hbond_frequency");
+    }
     Ok(())
 }
 

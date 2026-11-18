@@ -959,7 +959,8 @@ impl Renderer {
         height: u32,
         supersample: u32,
     ) -> Result<(), GfxError> {
-        let pixels = self.render_image(scene, width, height, supersample)?;
+        let mut pixels = self.render_image(scene, width, height, supersample)?;
+        crate::key::draw_png(scene, &mut pixels, width, height);
         write_png(path, width, height, &pixels)
     }
 

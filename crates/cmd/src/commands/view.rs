@@ -14,6 +14,19 @@ use crate::{CmdError, Session};
 const VIEW_PAD: f32 = 1.05;
 
 pub fn view(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    // `view orient` (ChimeraX): look down the scene z axis, x to the
+    // right, and fit everything shown; undoes rotating the view.
+    if a.eat("orient") {
+        a.finish()?;
+        s.scene.camera.rotation = flexview_core::glam::Quat::IDENTITY;
+        if let Some(sp) = s.scene.bounds(None) {
+            s.scene.camera.fit(Sphere {
+                radius: sp.radius * VIEW_PAD,
+                ..sp
+            });
+        }
+        return Ok(());
+    }
     let spec = a.spec()?;
     a.finish()?;
     let sphere = match spec {

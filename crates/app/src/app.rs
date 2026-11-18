@@ -37,6 +37,9 @@ pub(crate) const INSPECTOR_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
 const CMD_ID: &str = "command_line";
 
+/// A named toolbar group: (label, tooltip, command) per button.
+type ToolGroup = (&'static str, Vec<(String, String, String)>);
+
 pub struct FlexviewApp {
     pub(crate) session: Session,
     pub(crate) viewport: Viewport,
@@ -70,6 +73,12 @@ pub struct FlexviewApp {
     /// Command-line arguments, run after the first frame so `view` fits the
     /// real window size.
     startup: Vec<String>,
+    /// Panel layout, kept in ~/.flexview/ui.json; sizes are updated from
+    /// the panels each frame.
+    layout: crate::layout::Layout,
+    /// What ui.json holds now, and when it was last compared.
+    layout_saved: String,
+    layout_checked: std::time::Instant,
 }
 
 impl FlexviewApp {
@@ -100,24 +109,31 @@ impl FlexviewApp {
                 .error("No GPU renderer: wgpu could not be initialized".to_string()),
         }
         let history = crate::history::load(&session.config_dir);
+        let layout = crate::layout::Layout::load(&session.config_dir);
+        let mut models = ModelPanel::default();
+        models.table_view = layout.table_view;
+        models.score_columns =
+            (!layout.score_columns.is_empty()).then(|| layout.score_columns.clone());
+        let mut inspector = Inspector::default();
+        inspector.tab = crate::inspector::Tab::parse(&layout.inspector_tab).unwrap_or_default();
         FlexviewApp {
             session,
             viewport,
             sequence: Default::default(),
             pae_plot: Default::default(),
             volume_panel: Default::default(),
-            models: Default::default(),
-            inspector: Default::default(),
+            models,
+            inspector,
             fetch: Default::default(),
             export: Default::default(),
             watch: Default::default(),
             reference: Default::default(),
             show_volume: false,
-            show_models: true,
-            show_log: true,
-            show_sequence: false,
+            show_models: layout.show_models,
+            show_log: layout.show_log,
+            show_sequence: layout.show_sequence,
             show_pae: false,
-            show_inspector: true,
+            show_inspector: layout.show_inspector,
             drag_base: None,
             applied_preview: None,
             input: String::new(),
@@ -126,6 +142,9 @@ impl FlexviewApp {
             focus_command_line: true,
             cursor_to_end: false,
             startup,
+            layout_saved: layout.to_json(),
+            layout,
+            layout_checked: std::time::Instant::now(),
         }
     }
 
@@ -249,7 +268,144 @@ impl FlexviewApp {
 
     // ------------------------------------------------------------- Top bar
 
+    /// Toolbar actions in groups; groups that do not fit the window go
+    /// into a "More" menu, last group first.
+    fn toolbar_groups(&self) -> Vec<ToolGroup> {
+        let scene = &self.session.scene;
+        let t = Target::of(scene);
+        let s = t.spec;
+        let tiled = scene.tiling.is_some();
+        let tip = |what: &str| format!("{what} ({})", t.describe());
+        vec![
+            (
+                "View",
+                vec![
+                    (
+                        "Fit".into(),
+                        "Fit all shown models in view".into(),
+                        "view".into(),
+                    ),
+                    (
+                        "Reset".into(),
+                        "Stop motion and reset the orientation (view orient)".into(),
+                        "stop; view orient".into(),
+                    ),
+                    (
+                        "Superpose".into(),
+                        "Superpose every model on #1 (Arrange tab for options)".into(),
+                        "matchmaker all to #1".into(),
+                    ),
+                    if tiled {
+                        (
+                            "Untile".into(),
+                            "Put models back where they were before tiling".into(),
+                            "tile off".into(),
+                        )
+                    } else {
+                        (
+                            "Tile".into(),
+                            "Arrange models in a grid".into(),
+                            "tile".into(),
+                        )
+                    },
+                    (
+                        "Prev".into(),
+                        "Show the previous model only (PageUp)".into(),
+                        "mseries previous".into(),
+                    ),
+                    (
+                        "Next".into(),
+                        "Show the next model only (PageDown)".into(),
+                        "mseries next".into(),
+                    ),
+                ],
+            ),
+            (
+                "Color",
+                vec![
+                    (
+                        "pLDDT".into(),
+                        tip("Color by B-factor / pLDDT, AlphaFold palette"),
+                        cmd(&["color bfactor", s, "palette alphafold"]),
+                    ),
+                    (
+                        "Chain".into(),
+                        tip("Color by chain"),
+                        cmd(&["color bychain", s]),
+                    ),
+                    (
+                        "Rainbow".into(),
+                        tip("N- to C-terminus rainbow"),
+                        cmd(&["rainbow", s]),
+                    ),
+                ],
+            ),
+        ]
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let font = egui::FontId::proportional(12.5);
+        let pad = ui.spacing().button_padding.x * 2.0 + 2.0;
+        let text_w = |ui: &egui::Ui, s: &str| {
+            ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), TEXT).size().x) + pad
+        };
+        let groups = self.toolbar_groups();
+        let empty = self.session.scene.is_empty();
+        let t = Target::of(&self.session.scene);
+        let s = t.spec;
+        // Widths: menus, Open/Fetch, groups, the Color/Display dropdowns,
+        // the right side. Rules between groups count 11 px each.
+        let menus_w: f32 = [
+            "File",
+            "Select",
+            "Actions",
+            "Structure",
+            "Analysis",
+            "View",
+            "Tools",
+            "Help",
+        ]
+        .iter()
+        .map(|m| text_w(ui, m) - pad + 13.0)
+        .sum::<f32>()
+            + 11.0;
+        let files_w = text_w(ui, "Open") + text_w(ui, "Fetch") + 11.0;
+        let group_w: Vec<f32> = groups
+            .iter()
+            .map(|(_, items)| items.iter().map(|(l, _, _)| text_w(ui, l)).sum::<f32>() + 11.0)
+            .collect();
+        let drop_w = text_w(ui, "Color ▾") + text_w(ui, "Display ▾");
+        let right_w =
+            text_w(ui, "Export") + text_w(ui, "Sequence") + text_w(ui, "Inspector") + 30.0;
+        let more_w = text_w(ui, "More ▾") + 6.0;
+        let avail = ui.available_width();
+        // Drop the dropdowns first, then groups from the last.
+        let mut show_drops = true;
+        let mut shown_groups = groups.len();
+        let mut show_files = true;
+        let total = |drops: bool, n: usize, files: bool| {
+            menus_w
+                + if files { files_w } else { 0.0 }
+                + group_w[..n].iter().sum::<f32>()
+                + if drops { drop_w } else { 0.0 }
+                + right_w
+                + if drops && n == groups.len() && files {
+                    0.0
+                } else {
+                    more_w
+                }
+        };
+        if total(show_drops, shown_groups, show_files) > avail {
+            show_drops = false;
+        }
+        while shown_groups > 0 && total(show_drops, shown_groups, show_files) > avail {
+            shown_groups -= 1;
+        }
+        if total(show_drops, shown_groups, show_files) > avail {
+            show_files = false;
+        }
+        let overflow = !show_drops || shown_groups < groups.len() || !show_files;
+
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.scope(|ui| {
@@ -258,89 +414,78 @@ impl FlexviewApp {
                 self.menus(ui, out);
             });
             vrule(ui);
-            if tool_button(ui, "Open")
-                .on_hover_text("Open structures, maps, scripts or sessions (Ctrl+O)")
-                .clicked()
-            {
-                self.open_dialog(out);
-            }
-            if tool_button(ui, "Fetch")
-                .on_hover_text("Open by PDB, AlphaFold DB or EMDB ID (Ctrl+F)")
-                .clicked()
-            {
-                self.fetch.show_dialog();
-            }
-            vrule(ui);
-
-            let scene = &self.session.scene;
-            let empty = scene.is_empty();
-            let tiled = scene.tiling.is_some();
-            let t = Target::of(scene);
-            let s = t.spec;
-            ui.add_enabled_ui(!empty, |ui| {
-                let buttons: [(&str, String, String); 5] = [
-                    ("Fit", "Fit all shown models in view".into(), "view".into()),
-                    (
-                        "Superpose",
-                        "Superpose every model on #1 (Arrange tab for options)".into(),
-                        "matchmaker all to #1".into(),
-                    ),
-                    if tiled {
-                        (
-                            "Untile",
-                            "Put models back where they were before tiling".into(),
-                            "tile off".into(),
-                        )
-                    } else {
-                        ("Tile", "Arrange models in a grid".into(), "tile".into())
-                    },
-                    (
-                        "Prev",
-                        "Show the previous model only (PageUp)".into(),
-                        "mseries previous".into(),
-                    ),
-                    (
-                        "Next",
-                        "Show the next model only (PageDown)".into(),
-                        "mseries next".into(),
-                    ),
-                ];
-                for (label, tip, c) in buttons {
-                    if tool_button(ui, label)
-                        .on_hover_text(format!("{tip}\n{c}"))
-                        .clicked()
-                    {
-                        out.push(c);
-                    }
+            if show_files {
+                if tool_button(ui, "Open")
+                    .on_hover_text("Open structures, maps, scripts or sessions (Ctrl+O)")
+                    .clicked()
+                {
+                    self.open_dialog(out);
+                }
+                if tool_button(ui, "Fetch")
+                    .on_hover_text("Open by PDB, AlphaFold DB or EMDB ID (Ctrl+F)")
+                    .clicked()
+                {
+                    self.fetch.show_dialog();
                 }
                 vrule(ui);
-                for (label, tip, c) in [
-                    (
-                        "pLDDT",
-                        "Color by B-factor / pLDDT, AlphaFold palette",
-                        cmd(&["color bfactor", s, "palette alphafold"]),
-                    ),
-                    ("Chain", "Color by chain", cmd(&["color bychain", s])),
-                    ("Rainbow", "N- to C-terminus rainbow", cmd(&["rainbow", s])),
-                ] {
-                    if tool_button(ui, label)
-                        .on_hover_text(format!("{tip} ({})\n{c}", t.describe()))
-                        .clicked()
-                    {
-                        out.push(c);
+            }
+            ui.add_enabled_ui(!empty, |ui| {
+                for (_, items) in &groups[..shown_groups] {
+                    for (label, tip, c) in items {
+                        if tool_button(ui, label)
+                            .on_hover_text(format!("{tip}\n{c}"))
+                            .clicked()
+                        {
+                            out.push(c.clone());
+                        }
                     }
+                    vrule(ui);
                 }
-                ui.visuals_mut().button_frame = false;
-                ui.menu_button("Color ▾", |ui| crate::models::color_menu(ui, s, out))
-                    .response
-                    .on_hover_text(format!("More colorings ({})", t.describe()));
-                ui.menu_button("Display ▾", |ui| crate::models::display_menu(ui, s, out))
-                    .response
-                    .on_hover_text(format!(
-                        "Show, hide and style atoms, cartoons and surfaces ({})",
-                        t.describe()
-                    ));
+                if show_drops {
+                    ui.visuals_mut().button_frame = false;
+                    ui.menu_button("Color ▾", |ui| crate::models::color_menu(ui, s, out))
+                        .response
+                        .on_hover_text(format!("More colorings ({})", t.describe()));
+                    ui.menu_button("Display ▾", |ui| crate::models::display_menu(ui, s, out))
+                        .response
+                        .on_hover_text(format!(
+                            "Show, hide and style atoms, cartoons and surfaces ({})",
+                            t.describe()
+                        ));
+                }
             });
+            if overflow {
+                ui.visuals_mut().button_frame = false;
+                ui.menu_button("More ▾", |ui| {
+                    if !show_files {
+                        if ui.button("Open…").clicked() {
+                            ui.close();
+                            self.open_dialog(out);
+                        }
+                        if ui.button("Fetch by ID…").clicked() {
+                            ui.close();
+                            self.fetch.show_dialog();
+                        }
+                        ui.separator();
+                    }
+                    ui.add_enabled_ui(!empty, |ui| {
+                        for (name, items) in &groups[shown_groups..] {
+                            ui.label(theme::section_label(name));
+                            for (label, tip, c) in items {
+                                crate::widgets::menu_cmd(ui, label, c.clone(), out);
+                                let _ = tip;
+                            }
+                            ui.separator();
+                        }
+                        if !show_drops {
+                            ui.menu_button("Color", |ui| crate::models::color_menu(ui, s, out));
+                            ui.menu_button("Display", |ui| crate::models::display_menu(ui, s, out));
+                        }
+                    });
+                })
+                .response
+                .on_hover_text("Toolbar buttons that do not fit the window");
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(2.0);
@@ -710,6 +855,148 @@ impl FlexviewApp {
         self.cursor_to_end = true;
     }
 
+    /// Copy the panel flags and table state into the layout.
+    fn sync_layout(&mut self) {
+        let l = &mut self.layout;
+        l.show_models = self.show_models;
+        l.show_log = self.show_log;
+        l.show_sequence = self.show_sequence;
+        l.show_inspector = self.show_inspector;
+        l.inspector_tab = self.inspector.tab.label().to_string();
+        l.table_view = self.models.table_view;
+        l.score_columns = self.models.score_columns.clone().unwrap_or_default();
+    }
+
+    /// Write ui.json when the layout changed (checked once a second, and
+    /// not while a mouse button is down, so a panel drag writes once).
+    fn keep_layout(&mut self) {
+        if self.layout_checked.elapsed() < std::time::Duration::from_secs(1) {
+            return;
+        }
+        self.layout_checked = std::time::Instant::now();
+        self.sync_layout();
+        let text = self.layout.to_json();
+        if text != self.layout_saved {
+            self.layout.save(&self.session.config_dir);
+            self.layout_saved = text;
+        }
+    }
+
+    /// While flipping through models (`mseries`): a bar over the top of
+    /// the view with previous/next, a slider over the series, the model
+    /// shown, play/pause and a way out (also Esc).
+    fn series_bar(&mut self, ctx: &egui::Context, out: &mut Vec<String>) {
+        let Some(series) = self.session.scene.series.clone() else {
+            return;
+        };
+        let rect = self.viewport.rect;
+        if !rect.is_positive() {
+            return;
+        }
+        let n = series.ids.len();
+        let current = series.current(&self.session.scene);
+        let playing = self
+            .session
+            .scene
+            .motions
+            .iter()
+            .any(|m| matches!(m.kind, flexview_core::motion::MotionKind::Series { .. }));
+        egui::Area::new(egui::Id::unique("series_bar"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(rect.center_top() + egui::vec2(0.0, 10.0))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(37, 38, 41, 235))
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if widgets::small_button(ui, "Prev")
+                                .on_hover_text("mseries previous (PageUp)")
+                                .clicked()
+                            {
+                                out.push("mseries previous".into());
+                            }
+                            // Scrub: shows models while dragging, logs one
+                            // `mseries goto` on release.
+                            let value = current.unwrap_or(0) as f32;
+                            let w = (rect.width() * 0.25).clamp(120.0, 320.0);
+                            ui.spacing_mut().slider_width = w;
+                            match widgets::cmd_slider(
+                                ui,
+                                "series_slider",
+                                value,
+                                0.0..=(n.max(2) - 1) as f32,
+                                0,
+                            ) {
+                                widgets::SliderEvent::Preview(v) => {
+                                    let id = series.ids[(v.round() as usize).min(n - 1)];
+                                    self.session.scene.show_only(&series.ids, id);
+                                }
+                                widgets::SliderEvent::Commit(v) => {
+                                    let id = series.ids[(v.round() as usize).min(n - 1)];
+                                    out.push(format!("mseries goto {id}"));
+                                }
+                                widgets::SliderEvent::None => {}
+                            }
+                            if widgets::small_button(ui, "Next")
+                                .on_hover_text("mseries next (PageDown)")
+                                .clicked()
+                            {
+                                out.push("mseries next".into());
+                            }
+                            let label = match current {
+                                Some(i) => {
+                                    let id = series.ids[i];
+                                    let name = self
+                                        .session
+                                        .scene
+                                        .get(id)
+                                        .map_or("", |m| m.structure.name.as_str());
+                                    format!("{id} {name}   {} / {n}", i + 1)
+                                }
+                                None => format!("{n} models"),
+                            };
+                            ui.add(
+                                egui::Label::new(RichText::new(label).size(12.0).color(TEXT))
+                                    .truncate(),
+                            );
+                            ui.add_space(6.0);
+                            if playing {
+                                if widgets::small_button(ui, "Pause").on_hover_text("stop").clicked()
+                                {
+                                    out.push("stop".into());
+                                }
+                            } else if widgets::small_button(ui, "Play")
+                                .on_hover_text("mseries: show each model for 10 frames")
+                                .clicked()
+                            {
+                                let spec = flexview_cmd::id_list(&series.ids);
+                                out.push(format!("mseries {spec}"));
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Show all  Esc").size(12.0).color(Color32::WHITE),
+                                    )
+                                    .fill(theme::ACCENT_DIM)
+                                    .min_size(egui::vec2(0.0, 20.0)),
+                                )
+                                .on_hover_text(
+                                    "Leave the series: show the models shown before it (mseries off)",
+                                )
+                                .clicked()
+                            {
+                                out.push("mseries off".into());
+                            }
+                        });
+                    });
+            });
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context, out: &mut Vec<String>) {
         let view_px = self.viewport.view_size.get();
         let actions = [
@@ -761,6 +1048,14 @@ impl eframe::App for FlexviewApp {
         if ctx.input_mut(|i| i.consume_shortcut(&INSPECTOR_SHORTCUT)) {
             self.show_inspector = !self.show_inspector;
         }
+        // Esc leaves a model series (unless a text field or menu has it).
+        if self.session.scene.series.is_some()
+            && ctx.memory(|m| m.focused().is_none())
+            && !egui::Popup::is_any_open(&ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            out.push("mseries off".into());
+        }
         // Flip through models one at a time.
         if !self.session.scene.is_empty() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::PageDown)) {
@@ -790,32 +1085,34 @@ impl eframe::App for FlexviewApp {
             .exact_size(22.0)
             .show(ui, |ui| self.status_bar(ui, &mut out));
         if self.show_models {
-            egui::Panel::left("models")
+            let shown = egui::Panel::left("models")
                 .frame(
                     egui::Frame::new()
                         .fill(PANEL)
                         .inner_margin(Margin::symmetric(8, 6)),
                 )
                 .resizable(true)
-                .default_size(270.0)
+                .default_size(self.layout.models_width)
                 .size_range(180.0..=520.0)
                 .show(ui, |ui| {
                     out.extend(self.models.show(ui, &self.session.scene));
                 });
+            self.layout.models_width = shown.response.rect.width();
         }
         if self.show_inspector {
-            egui::Panel::right("inspector")
+            let shown = egui::Panel::right("inspector")
                 .frame(
                     egui::Frame::new()
                         .fill(PANEL)
                         .inner_margin(Margin::symmetric(8, 4)),
                 )
                 .resizable(true)
-                .default_size(290.0)
+                .default_size(self.layout.inspector_width)
                 .size_range(240.0..=480.0)
                 .show(ui, |ui| {
                     out.extend(self.inspector.show(ui, &mut self.session));
                 });
+            self.layout.inspector_width = shown.response.rect.width();
         }
         let mut log_rect = None;
         if self.show_log {
@@ -826,10 +1123,11 @@ impl eframe::App for FlexviewApp {
                         .inner_margin(Margin::symmetric(8, 4)),
                 )
                 .resizable(true)
-                .default_size(190.0)
+                .default_size(self.layout.log_height)
                 .size_range(100.0..=700.0)
                 .show(ui, |ui| self.log_panel(ui));
             log_rect = Some(shown.response.rect);
+            self.layout.log_height = shown.response.rect.height();
         } else {
             egui::Panel::bottom("command_line_only")
                 .frame(
@@ -843,7 +1141,7 @@ impl eframe::App for FlexviewApp {
             let hovered_3d = self.viewport.hovered_residue(&self.session.scene);
             let mut commands = Vec::new();
             let mut copy = None;
-            egui::Panel::top("sequence")
+            let shown = egui::Panel::top("sequence")
                 .frame(
                     egui::Frame::new()
                         .fill(PANEL)
@@ -851,11 +1149,12 @@ impl eframe::App for FlexviewApp {
                         .stroke(Stroke::new(1.0, BORDER)),
                 )
                 .resizable(true)
-                .default_size(130.0)
+                .default_size(self.layout.sequence_height)
                 .size_range(70.0..=520.0)
                 .show(ui, |ui| {
                     (commands, copy) = self.sequence.show(ui, &self.session.scene, hovered_3d);
                 });
+            self.layout.sequence_height = shown.response.rect.height();
             if let Some(text) = copy {
                 self.copy_text(&ctx, text);
             }
@@ -946,6 +1245,7 @@ impl eframe::App for FlexviewApp {
                     .show(ui, frame, &mut self.session.scene, marked),
             );
         });
+        self.series_bar(&ctx, &mut out);
         for c in out {
             self.execute(&c);
         }
@@ -958,5 +1258,11 @@ impl eframe::App for FlexviewApp {
             ctx.request_repaint();
         }
         self.handle_effects(&ctx);
+        self.keep_layout();
+    }
+
+    fn on_exit(&mut self) {
+        self.sync_layout();
+        self.layout.save(&self.session.config_dir);
     }
 }

@@ -17,13 +17,14 @@ use crate::widgets::{self, menu_cmd, quoted};
 const ROW_H: f32 = 26.0;
 
 /// Column the model table is sorted by.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum SortKey {
     Id,
     Name,
     Length,
     Plddt,
     Rmsd,
+    Score(String),
 }
 
 pub struct ModelPanel {
@@ -33,6 +34,8 @@ pub struct ModelPanel {
     pub table_view: bool,
     sort_key: SortKey,
     sort_ascending: bool,
+    /// Score columns of the table; `None` = the first two.
+    pub score_columns: Option<Vec<String>>,
     /// Name filter (case-insensitive substring).
     filter: String,
 }
@@ -44,6 +47,7 @@ impl Default for ModelPanel {
             table_view: false,
             sort_key: SortKey::Id,
             sort_ascending: true,
+            score_columns: None,
             filter: String::new(),
         }
     }
@@ -194,19 +198,97 @@ impl ModelPanel {
         }
     }
 
-    /// Sortable table: length, mean pLDDT and RMSD per model.
+    /// Score names over all models, in first-seen order.
+    fn score_names(scene: &Scene) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for m in scene.models() {
+            for k in m.scores.keys() {
+                if !names.contains(k) {
+                    names.push(k.clone());
+                }
+            }
+        }
+        names
+    }
+
+    /// Score columns to show: the chosen ones that exist; by default the
+    /// first two (`iptm`, `ptm` and the like first).
+    fn visible_scores(&self, all: &[String]) -> Vec<String> {
+        if let Some(chosen) = &self.score_columns {
+            return chosen.iter().filter(|c| all.contains(c)).cloned().collect();
+        }
+        let preferred = ["iptm", "ptm", "ranking_score", "confidence_score"];
+        let mut v: Vec<String> = preferred
+            .iter()
+            .filter_map(|p| all.iter().find(|a| a.eq_ignore_ascii_case(p)).cloned())
+            .collect();
+        let rest: Vec<String> = all.iter().filter(|a| !v.contains(a)).cloned().collect();
+        v.extend(rest);
+        v.truncate(2);
+        v
+    }
+
+    /// "Columns" menu: which scores the table shows.
+    fn columns_menu(&mut self, ui: &mut egui::Ui, all: &[String]) {
+        if all.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    "No scores loaded. File ▸ Load attributes or scores, or\n\
+                     File ▸ Read confidence scores (AlphaFold, Boltz, ColabFold).",
+                )
+                .color(TEXT_FAINT),
+            );
+            return;
+        }
+        let mut visible = self.visible_scores(all);
+        for name in all {
+            let mut on = visible.contains(name);
+            if ui.checkbox(&mut on, name).changed() {
+                if on {
+                    visible.push(name.clone());
+                } else {
+                    visible.retain(|v| v != name);
+                }
+                // Keep the order of `all`.
+                visible.sort_by_key(|v| all.iter().position(|a| a == v));
+                self.score_columns = Some(visible.clone());
+            }
+        }
+    }
+
+    /// Sortable table: length, mean pLDDT, RMSD and score columns.
     fn table(&mut self, ui: &mut egui::Ui, scene: &Scene, commands: &mut Vec<String>) {
         use flexview_core::metrics::metrics;
+        let all_scores = Self::score_names(scene);
+        let scores = self.visible_scores(&all_scores);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(if all_scores.is_empty() {
+                    "Metrics".to_string()
+                } else {
+                    format!("{} score columns", scores.len())
+                })
+                .size(11.5)
+                .color(TEXT_FAINT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(egui::RichText::new("Columns ▾").size(11.5), |ui| {
+                    self.columns_menu(ui, &all_scores)
+                })
+                .response
+                .on_hover_text("Score columns to show (from defattr / scores)");
+            });
+        });
         let mut rows: Vec<(&Model, flexview_core::metrics::ModelMetrics)> = scene
             .models()
             .iter()
             .filter(|m| self.matches(m))
             .map(|m| (m, metrics(m)))
             .collect();
-        let key = self.sort_key;
+        let key = self.sort_key.clone();
         let nan_last = |v: Option<f32>| v.unwrap_or(f32::NAN);
         rows.sort_by(|(a, ma), (b, mb)| {
-            let ord = match key {
+            let ord = match &key {
                 SortKey::Id => a.id.cmp(&b.id),
                 SortKey::Name => natural(&a.structure.name, &b.structure.name),
                 SortKey::Length => ma.residues.cmp(&mb.residues),
@@ -214,14 +296,24 @@ impl ModelPanel {
                 SortKey::Rmsd => {
                     nan_last(ma.rmsd.map(|r| r.1)).total_cmp(&nan_last(mb.rmsd.map(|r| r.1)))
                 }
+                SortKey::Score(k) => nan_last(a.scores.get(k).copied())
+                    .total_cmp(&nan_last(b.scores.get(k).copied())),
             };
             ord.then(a.id.cmp(&b.id))
         });
         if !self.sort_ascending {
+            // Missing values stay last either way.
             rows.reverse();
+            let missing = |(m, x): &(&Model, flexview_core::metrics::ModelMetrics)| match &key {
+                SortKey::Plddt => x.plddt.is_none(),
+                SortKey::Rmsd => x.rmsd.is_none(),
+                SortKey::Score(k) => !m.scores.contains_key(k),
+                _ => false,
+            };
+            rows.sort_by_key(|r| missing(r));
         }
         let width = ui.available_width();
-        let cols = TableCols::new(width);
+        let cols = TableCols::new(width, &scores);
         // Header.
         let (hrect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
         ui.painter().hline(
@@ -232,12 +324,12 @@ impl ModelPanel {
         for (k, label, (x0, x1), right) in cols.headers() {
             let r =
                 egui::Rect::from_x_y_ranges(hrect.left() + x0..=hrect.left() + x1, hrect.y_range());
-            let resp = ui.interact(r, ui.scope_id().with(("sort", label)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("sort", &label)), Sense::click());
             let active = self.sort_key == k;
             let text = if active {
                 format!("{label} {}", if self.sort_ascending { "▴" } else { "▾" })
             } else {
-                label.to_string()
+                label.clone()
             };
             let color = if active || resp.hovered() {
                 TEXT
@@ -255,14 +347,28 @@ impl ModelPanel {
                     Pos2::new(r.left() + 4.0, r.center().y),
                 )
             };
-            ui.painter()
-                .text(pos, anchor, text, FontId::proportional(11.5), color);
-            if resp.on_hover_text("Sort by this column").clicked() {
+            let galley = truncated(
+                ui,
+                &text,
+                r.width() - 6.0,
+                FontId::proportional(11.5),
+                color,
+            );
+            let pos = match anchor {
+                egui::Align2::RIGHT_CENTER => {
+                    pos - Vec2::new(galley.size().x, galley.size().y / 2.0)
+                }
+                _ => pos - Vec2::new(0.0, galley.size().y / 2.0),
+            };
+            ui.painter().galley(pos, galley, color);
+            if resp.on_hover_text(format!("Sort by {label}")).clicked() {
                 if active {
                     self.sort_ascending = !self.sort_ascending;
                 } else {
+                    // Higher is better for confidence-like columns.
+                    self.sort_ascending = !matches!(k, SortKey::Plddt)
+                        && !matches!(&k, SortKey::Score(n) if !lower_is_better(n));
                     self.sort_key = k;
-                    self.sort_ascending = !matches!(k, SortKey::Plddt);
                 }
             }
         }
@@ -293,7 +399,7 @@ impl ModelPanel {
                     let y = rect.center().y;
                     let at = |x: f32| rect.left() + x;
                     // Visibility: model color filled when shown.
-                    let dot = Pos2::new(at(cols.eye.0 + 9.0), y);
+                    let dot = Pos2::new(at(9.0), y);
                     if m.shown {
                         p.rect_filled(
                             egui::Rect::from_center_size(dot, Vec2::splat(9.0)),
@@ -343,6 +449,16 @@ impl ModelPanel {
                     if let Some((_, r)) = x.rmsd {
                         text(at(cols.rmsd.1), format!("{r:.2}"), dim(TEXT_WEAK), true);
                     }
+                    for (name, (_, x1)) in &cols.scores {
+                        if let Some(v) = m.scores.get(name) {
+                            text(
+                                at(*x1),
+                                flexview_core::attributes::fmt_value(*v),
+                                dim(TEXT),
+                                true,
+                            );
+                        }
+                    }
                     let id = m.id;
                     let resp = resp.on_hover_text(format!(
                         "{}\nClick: view · Double-click: show only · Right-click: actions",
@@ -357,6 +473,19 @@ impl ModelPanel {
                 }
             });
     }
+}
+
+/// Scores where smaller is better (errors, energies, RMSDs), sorted
+/// ascending on the first click.
+fn lower_is_better(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [
+        "pae", "rmsd", "score", "energy", "dg", "ddg", "clash", "disorder",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+        && !n.contains("ranking_score")
+        && !n.contains("confidence")
 }
 
 fn show_only(id: ModelId) -> String {
@@ -781,6 +910,28 @@ fn model_menu(ui: &mut egui::Ui, scene: &Scene, m: &Model, commands: &mut Vec<St
             }
         }
     });
+    ui.menu_button("Attributes and scores", |ui| {
+        if ui.button("Load file for this model…").clicked() {
+            ui.close();
+            if let Some(c) = crate::inspector::load_attributes_dialog(&s) {
+                commands.push(c);
+            }
+        }
+        menu_cmd(
+            ui,
+            "Read confidence scores",
+            format!("scores {id}"),
+            commands,
+        );
+        for name in m.structure.residue_attrs.keys() {
+            menu_cmd(
+                ui,
+                &format!("Color by {name}"),
+                format!("color byattribute {name} {id}"),
+                commands,
+            );
+        }
+    });
     ui.menu_button("Assemblies", |ui| {
         menu_cmd(ui, "List assemblies", format!("sym {id}"), commands);
         menu_cmd(
@@ -815,39 +966,50 @@ fn model_menu(ui: &mut egui::Ui, scene: &Scene, m: &Model, commands: &mut Vec<St
 
 /// Column ranges (x from the row's left edge) of the model table.
 struct TableCols {
-    eye: (f32, f32),
     id: (f32, f32),
     name: (f32, f32),
     len: (f32, f32),
     plddt: (f32, f32),
     rmsd: (f32, f32),
+    scores: Vec<(String, (f32, f32))>,
 }
 
 impl TableCols {
-    fn new(width: f32) -> TableCols {
-        let rmsd = (width - 44.0, width);
+    fn new(width: f32, scores: &[String]) -> TableCols {
+        // From the right: scores, RMSD, pLDDT, length; the name gets the rest.
+        let mut right = width;
+        let mut score_cols: Vec<(String, (f32, f32))> = Vec::new();
+        for s in scores.iter().rev() {
+            score_cols.push((s.clone(), (right - 50.0, right)));
+            right -= 50.0;
+        }
+        score_cols.reverse();
+        let rmsd = (right - 44.0, right);
         let plddt = (rmsd.0 - 52.0, rmsd.0);
         let len = (plddt.0 - 40.0, plddt.0);
-        let eye = (0.0, 18.0);
-        let id = (eye.1, eye.1 + 34.0);
+        let id = (18.0, 52.0);
         TableCols {
-            eye,
             id,
             name: (id.1, len.0.max(id.1 + 20.0)),
             len,
             plddt,
             rmsd,
+            scores: score_cols,
         }
     }
 
-    fn headers(&self) -> [(SortKey, &'static str, (f32, f32), bool); 5] {
-        [
-            (SortKey::Id, "#", (self.eye.0, self.id.1), false),
-            (SortKey::Name, "Name", self.name, false),
-            (SortKey::Length, "Len", self.len, true),
-            (SortKey::Plddt, "pLDDT", self.plddt, true),
-            (SortKey::Rmsd, "RMSD", self.rmsd, true),
-        ]
+    fn headers(&self) -> Vec<(SortKey, String, (f32, f32), bool)> {
+        let mut h = vec![
+            (SortKey::Id, "#".to_string(), (0.0, self.id.1), false),
+            (SortKey::Name, "Name".to_string(), self.name, false),
+            (SortKey::Length, "Len".to_string(), self.len, true),
+            (SortKey::Plddt, "pLDDT".to_string(), self.plddt, true),
+            (SortKey::Rmsd, "RMSD".to_string(), self.rmsd, true),
+        ];
+        for (name, range) in &self.scores {
+            h.push((SortKey::Score(name.clone()), name.clone(), *range, true));
+        }
+        h
     }
 }
 

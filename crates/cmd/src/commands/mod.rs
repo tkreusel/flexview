@@ -2,6 +2,7 @@
 
 mod align;
 mod alphafold;
+mod attrs;
 mod color;
 mod display;
 mod files;
@@ -15,6 +16,7 @@ mod select;
 mod series;
 mod user;
 
+pub(crate) use attrs::load as load_attributes;
 pub(crate) use files::natural_cmp;
 pub(crate) use loops::for_line;
 pub(crate) use surface::compute as compute_surfaces;
@@ -126,8 +128,8 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "view",
         &[],
-        "view [spec]",
-        "fit the view to the spec or all shown models",
+        "view [spec] | view orient",
+        "fit the view to the spec or all shown models; orient: reset the rotation",
         view::view,
     ),
     def(
@@ -168,7 +170,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "color",
         &["colour"],
-        "color [spec] color [atoms|cartoons] | color bfactor|bychain|byelement|byhetero|byhydrophobicity [spec] ...",
+        "color [spec] color [atoms|cartoons] | color bfactor|bychain|byelement|byhetero|byhydrophobicity [spec] ... | color byattribute name [spec] [palette p] [range lo,hi|full] [noValueColor c] [key true]",
         "color atoms and cartoons",
         color::color,
     ),
@@ -308,9 +310,16 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "mseries",
         &[],
-        "mseries spec [step i] [pauseFrames M] [loop N] | mseries next|previous [spec]",
+        "mseries spec [step i] [pauseFrames M] [loop N] | mseries next|previous [spec] | mseries goto spec | mseries off",
         "show models one at a time",
         series::mseries,
+    ),
+    def(
+        "~mseries",
+        &[],
+        "~mseries",
+        "leave the model series (mseries off)",
+        series::unmseries,
     ),
     def(
         "info",
@@ -350,7 +359,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "contacts",
         &[],
-        "contacts [spec] [restrict cross|both|any|spec] [interModel true] [intraMol true] [intraRes false] [overlapCutoff -0.4] [hbondAllowance 0] [reveal false] [select false] [makePseudobonds true] [log false] [color c] [radius r] [dashes n] [name n]",
+        "contacts [spec] [restrict cross|both|any|spec] [interModel true] [intraMol true] [intraRes false] [overlapCutoff -0.4] [hbondAllowance 0] [reveal false] [select false] [makePseudobonds true] [log false] [color c] [radius r] [dashes n] [name n] [frequency false]",
         "find atoms in contact (van der Waals overlap)",
         measure::contacts_cmd,
     ),
@@ -378,7 +387,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "hbonds",
         &[],
-        "hbonds [spec] [restrict cross|both|any|spec] [interModel true] [intraMol true] [intraRes false] [distSlop 0.4] [angleSlop 20] [reveal false] [select false] [makePseudobonds true] [log false] [color c] [radius r] [dashes n] [name n]",
+        "hbonds [spec] [restrict cross|both|any|spec] [interModel true] [intraMol true] [intraRes false] [distSlop 0.4] [angleSlop 20] [reveal false] [select false] [makePseudobonds true] [log false] [color c] [radius r] [dashes n] [name n] [frequency false]",
         "find hydrogen bonds",
         measure::hbonds_cmd,
     ),
@@ -424,6 +433,28 @@ pub static COMMANDS: &[CommandDef] = &[
         "predicted aligned error: plot, color domains",
         alphafold::alphafold,
     ),
+    def(
+        "defattr",
+        &[],
+        "defattr file.defattr|.csv|.tsv|.sc|.npz|.json [spec] [attrName name] [columns a,b]",
+        "assign residue attributes or model scores from a file",
+        attrs::defattr,
+    ),
+    def(
+        "scores",
+        &[],
+        "scores [spec] [file path] [columns a,b]",
+        "model scores from confidence files next to the models, or from a table",
+        attrs::scores,
+    ),
+    def(
+        "key",
+        &[],
+        "key [true|false] [title text] [position bottomRight|bottomLeft|topRight|topLeft]",
+        "show the color key of the last palette coloring",
+        attrs::key,
+    ),
+    def("~key", &[], "~key", "hide the color key", attrs::unkey),
     def(
         "watch",
         &[],
@@ -530,7 +561,7 @@ pub(crate) fn require_models(sel: &Selection) -> Result<Vec<ModelId>, CmdError> 
 }
 
 /// "#1-3,5" style compact list for log messages; submodels as "#2.1-20".
-pub(crate) fn id_list(ids: &[ModelId]) -> String {
+pub fn id_list(ids: &[ModelId]) -> String {
     // Group by top-level number, then compress consecutive numbers.
     let ranges = |nums: &[u32]| {
         let mut parts = Vec::new();

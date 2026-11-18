@@ -97,6 +97,10 @@ pub fn color(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             a.take();
             return bfactor(s, a);
         }
+        Some("byattribute" | "byattr") => {
+            a.take();
+            return by_attribute(s, a);
+        }
         Some("byhydrophobicity" | "byhydro") => {
             a.take();
             return by_hydrophobicity(s, a);
@@ -163,28 +167,66 @@ pub fn color(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     Ok(())
 }
 
-/// `color bfactor [spec] [palette p] [range lo,hi|full] [atoms|cartoons]`.
-/// Cartoons use each residue's average B-factor. The default palette is
-/// blue-white-red over the full range of the specified atoms; palettes with
-/// their own values (e.g. `alphafold`) ignore the range.
+/// `color bfactor [spec] [palette p] [range lo,hi|full] [atoms|cartoons]
+/// [key true]`: `color byattribute bfactor`. Cartoons use each residue's
+/// average B-factor. The default palette is blue-white-red over the full
+/// range of the specified atoms; palettes with their own values (e.g.
+/// `alphafold`) ignore the range.
 fn bfactor(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    color_by_values(s, a, "bfactor")
+}
+
+/// `color byattribute name [spec] [palette p] [range lo,hi|full]
+/// [noValueColor c] [atoms|cartoons] [key true]` (ChimeraX): color by a
+/// residue attribute (loaded with `defattr` or built in: `bfactor`,
+/// `occupancy`, `number`, `kdHydrophobicity`, …) or a model attribute
+/// (scores such as `iptm`, or `plddt`, `rmsd`). `r:` / `m:` before the
+/// name picks the level.
+fn by_attribute(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let name = a
+        .take()
+        .ok_or_else(|| CmdError::Usage("no attribute name given".into()))?;
+    color_by_values(s, a, &name)
+}
+
+/// Where values for `color byattribute` come from.
+#[derive(Clone, Copy, PartialEq)]
+enum Level {
+    /// Per atom (`bfactor`, `occupancy`); cartoons use residue means.
+    Atom,
+    Residue,
+    Model,
+}
+
+fn color_by_values(s: &mut Session, a: &mut Args, attr: &str) -> Result<(), CmdError> {
+    use flexview_core::attributes::{has_residue_attr, model_value, residue_value};
+    let (forced, name) = match attr.split_once(':') {
+        Some(("r", n)) => (Some(Level::Residue), n),
+        Some(("m", n)) => (Some(Level::Model), n),
+        Some(("a", n)) => (Some(Level::Atom), n),
+        _ => (None, attr),
+    };
     let spec = a.spec()?;
     let mut palette = Palette::builtin("bluered").expect("builtin");
+    let mut palette_name = "bluered".to_string();
     let mut range: Option<(f32, f32)> = None;
+    let mut no_value: Option<Rgba> = None;
+    let mut key: Option<bool> = None;
     let mut rest = Vec::new();
     while let Some(tok) = a.take() {
+        let mut value = |what: &str| {
+            a.take()
+                .ok_or_else(|| CmdError::Usage(format!("missing {what}")))
+        };
         match tok.to_ascii_lowercase().as_str() {
             "palette" => {
-                let v = a
-                    .take()
-                    .ok_or_else(|| CmdError::Usage("missing palette".into()))?;
+                let v = value("palette")?;
                 palette = Palette::parse(&v)
                     .ok_or_else(|| CmdError::Usage(format!("unknown palette \"{v}\"")))?;
+                palette_name = v;
             }
             "range" => {
-                let v = a
-                    .take()
-                    .ok_or_else(|| CmdError::Usage("missing range".into()))?;
+                let v = value("range")?;
                 if !v.eq_ignore_ascii_case("full") {
                     let (lo, hi) = v
                         .split_once(',')
@@ -193,6 +235,14 @@ fn bfactor(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                     range = Some((lo, hi));
                 }
             }
+            "novaluecolor" => {
+                let v = value("color")?;
+                no_value = Some(
+                    parse_color(&v)
+                        .ok_or_else(|| CmdError::Usage(format!("unknown color \"{v}\"")))?,
+                );
+            }
+            "key" => key = Some(crate::args::parse_bool(&value("true or false")?)?),
             _ => rest.push(tok),
         }
     }
@@ -200,39 +250,168 @@ fn bfactor(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let sel = resolve(s, spec.as_ref());
     require_models(&sel)?;
 
-    let (mut lo, mut hi, mut n_atoms, mut n_res) = (f32::INFINITY, f32::NEG_INFINITY, 0, 0);
+    // The level: atom for B-factor/occupancy, else residue if any
+    // specified structure has the attribute, else model.
+    let lower = name.to_ascii_lowercase();
+    let level = forced.unwrap_or_else(|| {
+        if matches!(lower.as_str(), "bfactor" | "occupancy")
+            && sel.iter().all(|(id, _)| {
+                s.scene
+                    .get(id)
+                    .is_none_or(|m| !m.structure.residue_attrs.contains_key(name))
+            })
+        {
+            Level::Atom
+        } else if sel.iter().any(|(id, _)| {
+            s.scene
+                .get(id)
+                .is_some_and(|m| has_residue_attr(&m.structure, name))
+        }) {
+            Level::Residue
+        } else {
+            Level::Model
+        }
+    });
+    let atom_value = |st: &Structure, at: usize| -> f32 {
+        match lower.as_str() {
+            "occupancy" => st.atoms.occupancy[at],
+            _ => st.atoms.bfactor[at],
+        }
+    };
+
+    // Values per specified residue (and atom), and the range.
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut n_atoms, mut n_res, mut n_models, mut missing) = (0, 0, 0, 0);
+    let mut values: Vec<(flexview_core::ModelId, Vec<Option<f32>>)> = Vec::new();
     for (id, mask) in sel.iter() {
-        let st = &s.scene.get(id).expect("resolved model exists").structure;
-        for (i, &b) in st.atoms.bfactor.iter().enumerate() {
-            if mask[i] {
-                lo = lo.min(b);
-                hi = hi.max(b);
-                n_atoms += 1;
+        let Some(m) = s.scene.get(id) else { continue };
+        let st = &m.structure;
+        let model = (level == Level::Model)
+            .then(|| model_value(m, name))
+            .flatten();
+        let mut res_values = vec![None; st.residues.len()];
+        let mut any = false;
+        for (r, slot) in res_values.iter_mut().enumerate() {
+            if !st.residues.atoms(r).any(|i| mask[i]) {
+                continue;
+            }
+            n_res += 1;
+            let v = match level {
+                Level::Atom => residue_value(st, &lower, r),
+                Level::Residue => residue_value(st, name, r),
+                Level::Model => model,
+            };
+            match v {
+                Some(v) => {
+                    *slot = Some(v);
+                    any = true;
+                    if level != Level::Atom {
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                }
+                None => missing += 1,
             }
         }
-        n_res += (0..st.residues.len())
-            .filter(|&r| st.residues.atoms(r).any(|i| mask[i]))
-            .count();
+        for (i, &on) in mask.iter().enumerate() {
+            if on {
+                n_atoms += 1;
+                if level == Level::Atom {
+                    let v = atom_value(st, i);
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+        }
+        if any {
+            n_models += 1;
+        }
+        values.push((id, res_values));
+    }
+    if !lo.is_finite() {
+        let mut known: Vec<String> = flexview_core::attributes::RESIDUE_BUILTINS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        for (id, _) in sel.iter() {
+            if let Some(m) = s.scene.get(id) {
+                known.extend(m.structure.residue_attrs.keys().cloned());
+                known.extend(m.scores.keys().cloned());
+            }
+        }
+        known.sort();
+        known.dedup();
+        return Err(CmdError::Failed(format!(
+            "no specified residue or model has attribute \"{name}\" (known: {})",
+            known.join(", ")
+        )));
     }
     let stops = palette.stops(range.unwrap_or((lo, hi)));
-    let res_avg = |st: &Structure, r: usize| {
-        let atoms = st.residues.atoms(r);
-        let n = atoms.len().max(1) as f32;
-        st.atoms.bfactor[atoms].iter().sum::<f32>() / n
+    let lookup = |id: flexview_core::ModelId, r: usize| -> Option<f32> {
+        values
+            .iter()
+            .find(|(m, _)| *m == id)
+            .and_then(|(_, v)| v.get(r).copied().flatten())
     };
-    paint(
-        s,
-        &sel,
-        t,
-        &|st, at| Some(Palette::map(&stops, st.atoms.bfactor[at])),
-        &|st, r| Some(Palette::map(&stops, res_avg(st, r))),
-    );
-    s.log.info(format!(
-        "{}, {}, atom bfactor range {lo:.3} to {hi:.3}",
+    // `paint` passes the structure, not the model: color model by model.
+    for (id, mask) in sel.iter() {
+        let mut one = Selection::new();
+        one.set_mask(id, mask.to_vec());
+        paint(
+            s,
+            &one,
+            t,
+            &|st, at| match level {
+                Level::Atom => Some(Palette::map(&stops, atom_value(st, at))),
+                _ => lookup(id, st.atoms.residue[at] as usize)
+                    .map(|v| Palette::map(&stops, v))
+                    .or(no_value),
+            },
+            &|_, r| lookup(id, r).map(|v| Palette::map(&stops, v)).or(no_value),
+        );
+    }
+    let what = match level {
+        Level::Atom => format!("atom {name}"),
+        Level::Residue => format!("residue {name}"),
+        Level::Model => format!("model {name}"),
+    };
+    let mut line = format!(
+        "{}, {}, {what} range {} to {}",
         plural(n_atoms, "atom"),
-        plural(n_res, "residue")
-    ));
+        plural(n_res, "residue"),
+        g3(lo),
+        g3(hi)
+    );
+    if level == Level::Model {
+        line.push_str(&format!(" ({} with a value)", plural(n_models, "model")));
+    } else if level == Level::Residue && missing > 0 {
+        line.push_str(&format!(", {missing} without a value"));
+    }
+    s.log.info(line);
+    let title = if lower == "bfactor" && palette_name.eq_ignore_ascii_case("alphafold") {
+        "pLDDT".to_string()
+    } else {
+        name.to_string()
+    };
+    set_key(s, title, stops, key);
     Ok(())
+}
+
+/// Remember the palette of a coloring as the color key; `show` changes
+/// whether it is drawn (`None` keeps the current state).
+pub(crate) fn set_key(s: &mut Session, title: String, stops: Vec<(f32, Rgba)>, show: Option<bool>) {
+    let previous = s.scene.color_key.as_ref();
+    s.scene.color_key = Some(flexview_core::attributes::ColorKey {
+        title,
+        stops,
+        shown: show.unwrap_or(previous.is_some_and(|k| k.shown)),
+        position: previous.map(|k| k.position).unwrap_or_default(),
+    });
+}
+
+/// Three decimals for small ranges, as ChimeraX logs B-factor ranges.
+fn g3(v: f32) -> String {
+    format!("{v:.3}")
 }
 
 /// Color each polymer chain along its sequence (default palette `rainbow`,
@@ -322,5 +501,6 @@ fn by_hydrophobicity(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         &|st, at| of_residue(st, st.atoms.residue[at] as usize),
         &of_residue,
     );
+    set_key(s, "kdHydrophobicity".into(), stops, None);
     Ok(())
 }

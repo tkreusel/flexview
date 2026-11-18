@@ -25,7 +25,7 @@ use flexview_core::Scene;
 use flexview_core::atomspec::SpecError;
 use thiserror::Error;
 
-pub use commands::{COMMANDS, CommandDef};
+pub use commands::{COMMANDS, CommandDef, id_list};
 pub use log::{Level, Log};
 
 pub struct Session {

@@ -11,6 +11,7 @@ pub mod mrc;
 pub mod npz;
 pub mod pae;
 pub mod pdb;
+pub mod tables;
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +31,8 @@ pub enum IoError {
     Parse { line: usize, msg: String },
     #[error("no atoms found")]
     NoAtoms,
+    #[error("{0}")]
+    Format(String),
     #[error("fetch failed: {0}")]
     Fetch(String),
 }

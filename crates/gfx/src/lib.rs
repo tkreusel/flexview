@@ -18,6 +18,7 @@
 
 mod gpu;
 pub mod instances;
+mod key;
 pub mod labels;
 mod renderer;
 pub mod ribbon;

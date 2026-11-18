@@ -319,6 +319,10 @@ pub struct Structure {
     /// Biological assemblies from the file.
     pub assemblies: Vec<crate::symmetry::Assembly>,
     pub crystal: Option<crate::symmetry::Crystal>,
+    /// Per-residue numeric attributes by name (`defattr`, CSV/NPZ files,
+    /// `contacts ... frequency true`); NaN where a residue has no value.
+    /// Every vector has length `residues.len()`.
+    pub residue_attrs: std::collections::BTreeMap<String, Vec<f32>>,
 }
 
 impl Structure {
@@ -402,6 +406,15 @@ impl Structure {
             } else {
                 new_index[p as usize]
             });
+        }
+        for (name, values) in &self.residue_attrs {
+            let mut v = vec![f32::NAN; s.residues.len()];
+            for (r, &nr) in new_residue.iter().enumerate() {
+                if nr != NONE {
+                    v[nr as usize] = values[r];
+                }
+            }
+            s.residue_attrs.insert(name.clone(), v);
         }
         s.residues.atom_start.push(s.atoms.len() as u32);
         s.chains.residue_start.push(s.residues.len() as u32);
