@@ -890,6 +890,13 @@ fn alphafold_pae_finds_file_and_colors_domains() {
             .text()
             .contains(&format!("Opened PAE design.json for #1 ({n}×{n})"))
     );
+    // Interface scores from PAE, as model scores.
+    let sc = &s.scene.get(ModelId::new(1)).unwrap().scores;
+    assert_eq!(sc["ipae"], 22.0);
+    assert_eq!(sc["ipae_min"], 22.0);
+    assert!(sc["ipsae"] == 0.0, "no inter-chain PAE below 10");
+    assert!(sc.contains_key("iplddt"));
+    assert!(s.log.text().contains("Interface scores from PAE"));
     assert!(matches!(s.effects.as_slice(), [Effect::PaePlot(id)] if *id == ModelId::new(1)));
 
     s.effects.clear();
@@ -1647,6 +1654,16 @@ fn gui_command_forms() {
         "mseries off",
         "contacts sel restrict cross interModel false frequency true",
         "contacts frequency true",
+        // Score plot, clustering, morph.
+        "plot iptm plddt",
+        "plot cluster cluster_rmsd",
+        "ui tool show plot",
+        "cluster cutoff 1.5 color true",
+        "cluster /A alignOn /A",
+        "hide models; show ##cluster_center=1 models; view",
+        "show models",
+        "morph #1,2 frames 20",
+        "mseries off",
         "ui tool show inspector",
         "ui tool hide commands",
     ] {
@@ -1938,4 +1955,100 @@ fn contact_frequency_series_and_orient() {
     // view orient undoes rotating the view.
     run(&mut s, "turn y 40; roll; wait 3; stop; view orient").unwrap();
     assert_eq!(s.scene.camera.rotation, Quat::IDENTITY);
+}
+
+/// cluster, morph, fitmap, undo/redo.
+#[test]
+fn cluster_morph_fitmap_undo() {
+    let mut s = session();
+    // Chain A and B of 1a0m are the same peptide in slightly different
+    // conformations: #1/A and #3/A are identical, #2/B differs.
+    run(&mut s, "open 1a0m.pdb 1a0m.pdb 1a0m.pdb").unwrap();
+    run(&mut s, "turn y 50 models #3; move x 20 models #3").unwrap();
+    run(&mut s, "cluster #1/A | #2/B | #3/A cutoff 0.01 color true").unwrap();
+    let log = s.log.text();
+    assert!(
+        log.contains("2 clusters of 3 models at 0.01 Å RMSD (index pairing"),
+        "{log}"
+    );
+    let score = |s: &Session, id: u32, k: &str| s.scene.get(ModelId::new(id)).unwrap().scores[k];
+    assert_eq!(score(&s, 1, "cluster"), score(&s, 3, "cluster"));
+    assert_ne!(score(&s, 1, "cluster"), score(&s, 2, "cluster"));
+    assert!(score(&s, 3, "cluster_rmsd") < 1e-3);
+    run(&mut s, "select ##cluster_center=1").unwrap();
+    assert_eq!(s.scene.selection.models().len(), 2);
+    // alignOn: superpose on chain A, measure chain B; sequence pairing.
+    run(&mut s, "cluster #1-3/B alignOn #1-3/A pairing sequence").unwrap();
+    assert!(s.log.text().contains("1 cluster of 3 models"));
+    assert!(run(&mut s, "cluster #1/A").is_err());
+
+    // Morph between two placements: frames interpolate scene coordinates.
+    run(&mut s, "morph #1,3 frames 4 play false").unwrap();
+    assert!(s.log.text().contains("Morph #1,3 in 5 frames as #4.1-5"));
+    let a = s.scene.get(ModelId::new(1)).unwrap().scene_coord(0);
+    let b = s.scene.get(ModelId::new(3)).unwrap().scene_coord(0);
+    let mid = s.scene.get(ModelId::sub(4, 3)).unwrap().scene_coord(0);
+    assert!(mid.distance((a + b) / 2.0) < 1e-3);
+    assert!(!s.scene.get(ModelId::new(1)).unwrap().shown);
+    run(&mut s, "close #4; morph #1,2 frames 3").unwrap();
+    assert!(s.scene.series.is_some(), "plays as a series");
+    run(&mut s, "mseries off; close #4").unwrap();
+
+    // fitmap: a map simulated from #1, #1 moved off it and fitted back.
+    run(&mut s, "show #1,2 models; molmap #1 4").unwrap();
+    let map = *s.scene.ids().last().unwrap();
+    let start = s.scene.get(ModelId::new(1)).unwrap().scene_coord(10);
+    run(&mut s, "move x 1.5 models #1; turn z 6 models #1").unwrap();
+    run(&mut s, &format!("fitmap #1 inMap {map}")).unwrap();
+    let log = s.log.text();
+    assert!(log.contains("Fit molecule 1a0m.pdb (#1) to map"), "{log}");
+    let end = s.scene.get(ModelId::new(1)).unwrap().scene_coord(10);
+    assert!(
+        end.distance(start) < 0.3,
+        "fitted back: {}",
+        end.distance(start)
+    );
+    run(&mut s, &format!("fitmap #1 inMap {map} search 8")).unwrap();
+    assert!(s.log.text().contains("Search from 8 random placements"));
+    assert!(run(&mut s, "fitmap #1 inMap #1").is_err());
+
+    // undo / redo from logged commands.
+    run(&mut s, "select clear").unwrap();
+    let color = |s: &Session| {
+        s.scene
+            .get(ModelId::new(2))
+            .unwrap()
+            .structure
+            .display
+            .ribbon_color[0]
+    };
+    let before = color(&s);
+    assert!(flexview_cmd::run_logged(&mut s, "color #2 red"));
+    assert_eq!(color(&s), [255, 0, 0, 255]);
+    assert!(flexview_cmd::run_logged(
+        &mut s,
+        "hide #2 models; select #2:5"
+    ));
+    // A GUI preview before a command is undone with it.
+    s.scene.graphics.silhouette_width = 4.0;
+    assert!(flexview_cmd::run_logged(
+        &mut s,
+        "graphics silhouettes width 4"
+    ));
+    assert!(flexview_cmd::run_logged(&mut s, "undo"));
+    assert_eq!(s.scene.graphics.silhouette_width, 1.0);
+    assert!(flexview_cmd::run_logged(&mut s, "undo"));
+    assert!(s.scene.get(ModelId::new(2)).unwrap().shown);
+    assert!(s.scene.selection.is_empty());
+    assert!(flexview_cmd::run_logged(&mut s, "undo"));
+    assert_eq!(color(&s), before);
+    assert!(s.log.text().contains("Undo color #2 red"));
+    assert!(flexview_cmd::run_logged(&mut s, "redo"));
+    assert_eq!(color(&s), [255, 0, 0, 255]);
+    // Commands that change nothing make no step; closing clears the steps.
+    assert!(flexview_cmd::run_logged(&mut s, "info models"));
+    assert!(flexview_cmd::run_logged(&mut s, "undo"));
+    assert_eq!(color(&s), before);
+    assert!(flexview_cmd::run_logged(&mut s, "close #3"));
+    assert!(!flexview_cmd::run_logged(&mut s, "undo"));
 }

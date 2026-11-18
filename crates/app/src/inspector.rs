@@ -169,6 +169,13 @@ pub struct Inspector {
     buried_b: String,
     molmap_resolution: f32,
     frequency: bool,
+    fit_map: Option<ModelId>,
+    fit_search: usize,
+    cluster_spec: String,
+    cluster_align: String,
+    cluster_cutoff: f32,
+    cluster_color: bool,
+    morph_frames: usize,
     // Color by attribute
     attribute: String,
     attr_palette: usize,
@@ -221,6 +228,13 @@ impl Default for Inspector {
             buried_b: "/B".into(),
             molmap_resolution: 6.0,
             frequency: false,
+            fit_map: None,
+            fit_search: 0,
+            cluster_spec: String::new(),
+            cluster_align: String::new(),
+            cluster_cutoff: 2.0,
+            cluster_color: true,
+            morph_frames: 20,
             attribute: String::new(),
             attr_palette: 2,
             attr_range: String::new(),
@@ -1504,6 +1518,47 @@ impl Inspector {
             });
         });
 
+        section(ui, "Morph", false, |ui| {
+            prop_row(ui, "Frames", |ui| {
+                ui.add(egui::DragValue::new(&mut self.morph_frames).range(2..=200));
+            });
+            let shown: Vec<ModelId> = scene
+                .models()
+                .iter()
+                .filter(|m| m.shown && m.volume.is_none())
+                .map(|m| m.id)
+                .collect();
+            let selected: Vec<ModelId> = scene
+                .selection
+                .models()
+                .into_iter()
+                .filter(|id| scene.get(*id).is_some_and(|m| m.volume.is_none()))
+                .collect();
+            ui.horizontal(|ui| {
+                for (label, ids) in [("Morph shown", &shown), ("Morph selected", &selected)] {
+                    let c = format!(
+                        "morph {} frames {}",
+                        flexview_cmd::id_list(ids),
+                        self.morph_frames
+                    );
+                    let r = ui
+                        .add_enabled_ui(ids.len() >= 2, |ui| grid_button(ui, label, 2))
+                        .inner;
+                    if r.on_hover_text(&c)
+                        .on_disabled_hover_text("Needs at least 2 structures")
+                        .clicked()
+                    {
+                        out.push(c);
+                    }
+                }
+            });
+            hint(
+                ui,
+                "Frames between conformations, in model order, played as a model series \
+                 (Esc leaves it). Superpose the models first.",
+            );
+        });
+
         section(ui, "Assemblies and symmetry", false, |ui| {
             if self.sym_model.is_none_or(|r| scene.get(r).is_none()) {
                 self.sym_model = Some(structures[0].0);
@@ -1778,6 +1833,16 @@ impl Inspector {
         });
 
         section(ui, "Predicted aligned error", false, |ui| {
+            hint(
+                ui,
+                "Loading PAE also scores multi-chain models: ipae (mean inter-chain PAE), \n                 ipae_min, ipsae, iplddt (interface pLDDT).",
+            );
+            if widgets::small_button(ui, "Plot ipsae against iplddt")
+                .on_hover_text("plot ipsae iplddt")
+                .clicked()
+            {
+                out.push("plot ipsae iplddt".into());
+            }
             let spec = if s.is_empty() { "all" } else { s };
             ui.horizontal(|ui| {
                 for (label, c) in [
@@ -1828,6 +1893,157 @@ impl Inspector {
                 {
                     out.push("ui tool show volume".into());
                 }
+            });
+        });
+
+        section(ui, "Fit into map", false, |ui| {
+            let maps: Vec<(ModelId, String)> = scene
+                .models()
+                .iter()
+                .filter(|m| m.volume.is_some())
+                .map(|m| (m.id, m.structure.name.clone()))
+                .collect();
+            if maps.is_empty() {
+                hint(ui, "Open a map (.mrc, EMDB) or simulate one (Maps above).");
+                return;
+            }
+            if self
+                .fit_map
+                .is_none_or(|id| !maps.iter().any(|m| m.0 == id))
+            {
+                self.fit_map = Some(maps[0].0);
+            }
+            let map = self.fit_map.expect("set");
+            prop_row(ui, "Map", |ui| {
+                let name = maps
+                    .iter()
+                    .find(|m| m.0 == map)
+                    .map_or("", |m| m.1.as_str());
+                egui::ComboBox::from_id_salt("fit_map")
+                    .width(ui.available_width())
+                    .selected_text(format!("{map} {name}"))
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &maps {
+                            ui.selectable_value(
+                                &mut self.fit_map,
+                                Some(*id),
+                                format!("{id} {name}"),
+                            );
+                        }
+                    });
+            });
+            prop_row(ui, "Search", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.fit_search)
+                        .range(0..=500)
+                        .custom_formatter(|v, _| {
+                            if v == 0.0 {
+                                "local only".into()
+                            } else {
+                                format!("{v} placements")
+                            }
+                        }),
+                );
+            });
+            // The selection, else the shown structures.
+            let spec = if t.is_selection() {
+                "sel".to_string()
+            } else {
+                let ids: Vec<ModelId> = scene
+                    .models()
+                    .iter()
+                    .filter(|m| m.shown && m.volume.is_none())
+                    .map(|m| m.id)
+                    .collect();
+                flexview_cmd::id_list(&ids)
+            };
+            let mut c = format!("fitmap {spec} inMap {map}");
+            if self.fit_search > 0 {
+                c.push_str(&format!(" search {}", self.fit_search));
+            }
+            if ui
+                .add_enabled(
+                    !spec.is_empty(),
+                    egui::Button::new(if t.is_selection() {
+                        "Fit selection"
+                    } else {
+                        "Fit shown structures"
+                    })
+                    .min_size(Vec2::new(ui.available_width(), 22.0)),
+                )
+                .on_hover_text(&c)
+                .clicked()
+            {
+                out.push(c);
+            }
+            hint(
+                ui,
+                "Rigid fit maximizing the map value at the atoms. A search tries random \
+                 placements over the contoured map.",
+            );
+        });
+
+        section(ui, "Cluster by structure", false, |ui| {
+            prop_row(ui, "Atoms", |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cluster_spec)
+                        .hint_text("all structures, or e.g. /B")
+                        .desired_width(ui.available_width()),
+                );
+            });
+            prop_row(ui, "Superpose on", |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cluster_align)
+                        .hint_text("same atoms, or e.g. /A")
+                        .desired_width(ui.available_width()),
+                );
+            });
+            prop_row(ui, "RMSD cutoff", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.cluster_cutoff)
+                        .range(0.1..=20.0)
+                        .speed(0.05)
+                        .suffix(" Å"),
+                );
+                ui.checkbox(&mut self.cluster_color, "Color");
+            });
+            hint(
+                ui,
+                "Binder poses: atoms /B, superpose on /A (the target). Residues are \
+                 paired by position, or by sequence alignment when lengths differ.",
+            );
+            let mut c = cmd(&["cluster", self.cluster_spec.trim()]);
+            if (self.cluster_cutoff - 2.0).abs() > 1e-3 {
+                c.push_str(&format!(" cutoff {}", num(self.cluster_cutoff)));
+            }
+            if !self.cluster_align.trim().is_empty() {
+                c.push_str(&format!(" alignOn {}", self.cluster_align.trim()));
+            }
+            if self.cluster_color {
+                c.push_str(" color true");
+            }
+            ui.horizontal(|ui| {
+                if grid_button(ui, "Cluster", 3).on_hover_text(&c).clicked() {
+                    out.push(c.clone());
+                }
+                let clustered = scene
+                    .models()
+                    .iter()
+                    .any(|m| m.scores.contains_key("cluster"));
+                ui.add_enabled_ui(clustered, |ui| {
+                    if grid_button(ui, "Centers only", 3)
+                        .on_hover_text("Show one model per cluster")
+                        .clicked()
+                    {
+                        out.push("hide models; show ##cluster_center=1 models; view".into());
+                    }
+                    if grid_button(ui, "Plot", 3)
+                        .on_hover_text("plot cluster cluster_rmsd")
+                        .clicked()
+                    {
+                        out.push("plot cluster cluster_rmsd".into());
+                    }
+                });
             });
         });
     }

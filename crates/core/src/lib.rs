@@ -12,6 +12,7 @@ pub mod contacts;
 pub mod coulombic;
 pub mod dssp;
 pub mod element;
+pub mod fit;
 pub mod gaussian;
 mod grid;
 pub mod isosurface;
@@ -37,7 +38,7 @@ pub use name::Name;
 pub use residue::{ResidueKind, SecStruct};
 pub use scene::{
     Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, ModelSource,
-    PseudobondGroup, Quality, Scene,
+    PseudobondGroup, Quality, Scene, Tiling,
 };
 pub use selection::Selection;
 pub use structure::{

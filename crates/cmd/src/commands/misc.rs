@@ -60,7 +60,7 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         let name = a.rest().join(" ");
         let tool = Tool::parse(&name).ok_or_else(|| {
             CmdError::Usage(format!(
-                "unknown tool \"{name}\" (models, log, sequence, pae, volume, inspector, commands)"
+                "unknown tool \"{name}\" (models, log, sequence, pae, volume, inspector, commands, plot)"
             ))
         })?;
         s.effects.push(Effect::Tool { tool, show });
@@ -79,4 +79,15 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         return Ok(());
     }
     Err(CmdError::Usage("expected tool or models".into()))
+}
+
+/// `plot [x] [y]` (**Δ** flexview): show the score plot, one point per
+/// structure, with these model attributes on the axes (scores such as
+/// `iptm`, `ipae`, `cluster`, or `plddt`, `rmsd`, `residues`).
+pub fn plot(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let x = a.take();
+    let y = a.take();
+    a.finish()?;
+    s.effects.push(crate::Effect::ScorePlot { x, y });
+    Ok(())
 }

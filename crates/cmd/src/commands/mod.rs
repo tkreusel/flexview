@@ -3,15 +3,18 @@
 mod align;
 mod alphafold;
 mod attrs;
+mod cluster;
 mod color;
 mod display;
 mod files;
+mod fitmap;
 mod graphics;
 mod label;
 mod loops;
 mod matchmaker;
 mod measure;
 mod misc;
+mod morph;
 mod select;
 mod series;
 mod user;
@@ -308,6 +311,13 @@ pub static COMMANDS: &[CommandDef] = &[
         label::unlabel,
     ),
     def(
+        "morph",
+        &[],
+        "morph spec [frames 20] [play true] [pauseFrames 2]",
+        "frames between conformations (as submodels, played as a model series)",
+        morph::morph,
+    ),
+    def(
         "mseries",
         &[],
         "mseries spec [step i] [pauseFrames M] [loop N] | mseries next|previous [spec] | mseries goto spec | mseries off",
@@ -413,6 +423,13 @@ pub static COMMANDS: &[CommandDef] = &[
         volume::volume,
     ),
     def(
+        "fitmap",
+        &[],
+        "fitmap spec inMap #map [search n] [seed s] [maxSteps 2000]",
+        "fit atoms into a density map (rigid, maximizing the map value at the atoms)",
+        fitmap::fitmap,
+    ),
+    def(
         "molmap",
         &[],
         "molmap spec resolution [gridSpacing s] [edgePadding p] [sigmaFactor f] [cutoffRange c]",
@@ -456,6 +473,13 @@ pub static COMMANDS: &[CommandDef] = &[
     ),
     def("~key", &[], "~key", "hide the color key", attrs::unkey),
     def(
+        "cluster",
+        &[],
+        "cluster spec [cutoff 2] [alignOn spec] [pairing auto|index|sequence] [color true]",
+        "group models by pairwise RMSD (scores cluster, cluster_center, …)",
+        cluster::cluster,
+    ),
+    def(
         "watch",
         &[],
         "watch folder [pattern glob] [alignTo spec] [existing true|false] [interval 1] | watch stop [folder]",
@@ -484,9 +508,16 @@ pub static COMMANDS: &[CommandDef] = &[
         user::preset,
     ),
     def(
+        "plot",
+        &[],
+        "plot [x] [y]",
+        "score plot of two model attributes (iptm, ipae, plddt, cluster, …)",
+        misc::plot,
+    ),
+    def(
         "ui",
         &[],
-        "ui tool show|hide models|log|sequence|pae|volume|inspector|commands | ui models table|cards",
+        "ui tool show|hide models|log|sequence|pae|volume|inspector|commands|plot | ui models table|cards",
         "show or hide panels",
         misc::ui,
     ),
@@ -525,6 +556,20 @@ pub static COMMANDS: &[CommandDef] = &[
         "unitcell [spec] [cells nx,ny,nz]",
         "copies filling the crystal unit cell",
         sym::unitcell,
+    ),
+    def(
+        "undo",
+        &[],
+        "undo",
+        "undo the last command's changes to colors, display, positions, selection, graphics",
+        crate::undo::undo,
+    ),
+    def(
+        "redo",
+        &[],
+        "redo",
+        "redo what undo undid",
+        crate::undo::redo,
     ),
     def(
         "help",

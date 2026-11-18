@@ -45,6 +45,8 @@ pub struct FlexviewApp {
     pub(crate) viewport: Viewport,
     sequence: crate::sequence::SequenceView,
     pae_plot: crate::pae_plot::PaePlot,
+    pub(crate) score_plot: crate::plot::ScorePlot,
+    pub(crate) show_plot: bool,
     volume_panel: crate::volume_panel::VolumePanel,
     pub(crate) models: ModelPanel,
     pub(crate) inspector: Inspector,
@@ -121,6 +123,8 @@ impl FlexviewApp {
             viewport,
             sequence: Default::default(),
             pae_plot: Default::default(),
+            score_plot: Default::default(),
+            show_plot: false,
             volume_panel: Default::default(),
             models,
             inspector,
@@ -160,6 +164,15 @@ impl FlexviewApp {
                     self.pae_plot.model = Some(id);
                     self.show_pae = true;
                 }
+                Effect::ScorePlot { x, y } => {
+                    if let Some(x) = x {
+                        self.score_plot.x = x;
+                    }
+                    if let Some(y) = y {
+                        self.score_plot.y = y;
+                    }
+                    self.show_plot = true;
+                }
                 Effect::ModelTable(table) => {
                     self.models.table_view = table;
                     self.show_models = true;
@@ -172,6 +185,7 @@ impl FlexviewApp {
                     Tool::Volume => self.show_volume = show,
                     Tool::Inspector => self.show_inspector = show,
                     Tool::Commands => self.reference.open = show,
+                    Tool::Plot => self.show_plot = show,
                 },
             }
         }
@@ -357,6 +371,7 @@ impl FlexviewApp {
         // the right side. Rules between groups count 11 px each.
         let menus_w: f32 = [
             "File",
+            "Edit",
             "Select",
             "Actions",
             "Structure",
@@ -1048,6 +1063,23 @@ impl eframe::App for FlexviewApp {
         if ctx.input_mut(|i| i.consume_shortcut(&INSPECTOR_SHORTCUT)) {
             self.show_inspector = !self.show_inspector;
         }
+        // Undo / redo, unless a text field has the keys (an empty command
+        // line passes them on).
+        let focus = ctx.memory(|m| m.focused());
+        if focus.is_none() || (focus == Some(egui::Id::unique(CMD_ID)) && self.input.is_empty()) {
+            let (undo, redo) = ctx.input_mut(|i| {
+                let z = i.consume_key(Modifiers::COMMAND, Key::Z);
+                let shift_z = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+                let y = i.consume_key(Modifiers::COMMAND, Key::Y);
+                (z, shift_z || y)
+            });
+            if undo {
+                out.push("undo".into());
+            }
+            if redo {
+                out.push("redo".into());
+            }
+        }
         // Esc leaves a model series (unless a text field or menu has it).
         if self.session.scene.series.is_some()
             && ctx.memory(|m| m.focused().is_none())
@@ -1178,6 +1210,19 @@ impl eframe::App for FlexviewApp {
         } else {
             self.pae_plot.hovered = None;
             self.pae_plot.preview = None;
+        }
+        if self.show_plot {
+            let mut open = true;
+            let mut commands = Vec::new();
+            egui::Window::new("Score plot")
+                .open(&mut open)
+                .default_size([460.0, 400.0])
+                .resizable(true)
+                .show(&ctx, |ui| {
+                    commands = self.score_plot.show(ui, &self.session.scene);
+                });
+            self.show_plot = open;
+            out.extend(commands);
         }
         if self.show_volume {
             let mut open = true;

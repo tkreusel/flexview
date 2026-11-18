@@ -16,6 +16,7 @@ mod layout;
 mod menus;
 mod models;
 mod pae_plot;
+mod plot;
 mod saver;
 mod sequence;
 mod theme;

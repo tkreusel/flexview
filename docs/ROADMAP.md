@@ -221,7 +221,7 @@ what is visible, not with triangle count). See DECISIONS.md.
       draggable histogram level
 - [x] `volume #n level x color c style surface|mesh` (+ rmsLevel, sdLevel,
       step, transparency), `measure mapstats`, `molmap`
-- [ ] `fitmap` (later)
+- [x] `fitmap` (atom mode, local and `search n`; 2026-11-19)
 - [x] Molecular surfaces: grid SES per chain (distance transform, as
       ChimeraX) and Gaussian surfaces with `resolution`; `transparency`
 
@@ -293,3 +293,18 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
       attributes (`::conservation>0.5`, `::^x`)
 - [ ] Later: string-valued attributes, per-atom loaded attributes, a key
       for categorical colorings (by chain, PAE domains)
+
+## M9: design analysis and editing comforts (2026-11-19)
+
+- [x] Interface scores from PAE when it loads: `ipae`, `ipae_min`, `ipsae`
+      (Dunbrack 2025), `iplddt`
+- [x] Score plot (`plot x y`): any two model attributes, linked to the 3D
+      view and selection (hover, click to view, box select, flip through)
+- [x] `cluster`: pairwise RMSD (index or sequence pairing, `alignOn` for
+      binder poses), Taylor–Butina clusters as scores, colors, centers
+- [x] `morph`: interpolated frames as submodels, played as a model series
+- [x] `fitmap`: rigid atom-mode fit, random-placement search
+- [x] `undo` / `redo` (Edit menu, Ctrl+Z / Ctrl+Y)
+- [ ] Later: `fitmap resolution` (correlation with a simulated map), screw
+      interpolation in `morph`, an RMSD-matrix heatmap for `cluster`,
+      residue-level points in the plot, undo of attribute changes

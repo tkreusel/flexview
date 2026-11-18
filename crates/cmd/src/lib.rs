@@ -17,6 +17,7 @@ pub mod log;
 pub mod python;
 mod session_file;
 pub mod settings;
+pub mod undo;
 pub mod watch;
 
 use std::path::{Path, PathBuf};
@@ -54,6 +55,8 @@ pub struct Session {
     /// Commands added by plugins (`~/.flexview/plugins/*.py`).
     pub plugin_commands: std::collections::BTreeMap<String, python::PluginCommand>,
     plugins_loaded: bool,
+    /// `undo` / `redo` steps of logged commands.
+    pub undo: undo::UndoStack,
 }
 
 /// An image to render, as given to `save`. Missing width/height are filled
@@ -121,6 +124,7 @@ impl Session {
             python_path: None,
             plugin_commands: Default::default(),
             plugins_loaded: false,
+            undo: Default::default(),
         }
     }
 
@@ -153,6 +157,11 @@ pub enum Effect {
     ModelTable(bool),
     /// Show the PAE plot of a model (`alphafold pae`).
     PaePlot(flexview_core::ModelId),
+    /// Show the score plot with these axes (`plot x y`).
+    ScorePlot {
+        x: Option<String>,
+        y: Option<String>,
+    },
 }
 
 /// Panels the app can show (`ui tool`).
@@ -167,6 +176,8 @@ pub enum Tool {
     Inspector,
     /// The searchable command reference window.
     Commands,
+    /// The score plot (model attributes against each other).
+    Plot,
 }
 
 impl Tool {
@@ -179,6 +190,7 @@ impl Tool {
             "volume" | "volume viewer" | "maps" => Tool::Volume,
             "inspector" | "properties" => Tool::Inspector,
             "commands" | "command reference" | "reference" => Tool::Commands,
+            "plot" | "score plot" | "scores" => Tool::Plot,
             _ => return None,
         })
     }
@@ -251,7 +263,14 @@ fn first_word_is(text: &str, word: &str) -> bool {
 /// interactive front ends call.
 pub fn run_logged(session: &mut Session, text: &str) -> bool {
     session.log.command(text);
-    match run(session, text) {
+    let first = text.split_whitespace().next().unwrap_or("");
+    let is_undo = first.eq_ignore_ascii_case("undo") || first.eq_ignore_ascii_case("redo");
+    let before = (!is_undo).then(|| session.undo.before(&session.scene));
+    let result = run(session, text);
+    if let Some(b) = before {
+        session.undo.after(b, text, &session.scene);
+    }
+    match result {
         Ok(()) => true,
         Err(e) => {
             session.log.error(e.to_string());

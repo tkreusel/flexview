@@ -56,6 +56,10 @@ camera or model positions directly; everything else is a command.
    palette coloring, drawn by the window and by PNG/SVG export from the
    same `ColorKey::layout`. `Scene::series` is the active model series
    (`mseries`); `Scene::remove` drops closed models from it.
+9. Undo (`cmd/src/undo.rs`) snapshots state around every `run_logged`
+   command. Anything a command changes on the scene that should be
+   undoable must either bump `Model::revision` (display, surfaces) or be
+   one of the fields `SceneState` copies; add new scene-wide state there.
 
 ## App UI (`crates/app`)
 
@@ -74,6 +78,7 @@ viewer and dialogs are windows.
 | `viewport.rs` | 3D view, navigation, hover, ctrl-click select, right-click menu |
 | `widgets.rs` | `Target`, command-joining, compact buttons, eye icon, `cmd_slider`, swatches |
 | `layout.rs` | panel layout kept in `~/.flexview/ui.json` |
+| `plot.rs` | score plot (`plot x y`): model attributes against each other, linked to the selection |
 | `theme.rs` | palette, platform fonts (Segoe UI/Consolas on Windows), metrics |
 | `sequence.rs`, `pae_plot.rs`, `volume_panel.rs` | tool panels |
 

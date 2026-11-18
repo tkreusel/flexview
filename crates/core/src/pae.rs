@@ -83,6 +83,104 @@ impl Pae {
     }
 }
 
+/// PAE cutoff of ipSAE (Å).
+const IPSAE_CUTOFF: f32 = 10.0;
+/// Distance between principal atoms (CA, C4') for interface residues (Å).
+const INTERFACE_DISTANCE: f32 = 8.0;
+
+/// TM-score d0 for `n` residues as ipSAE uses it (at least 27 residues,
+/// at least 1 Å).
+fn ipsae_d0(n: usize) -> f32 {
+    let l = n.max(27) as f32;
+    (1.24 * (l - 15.0).cbrt() - 1.8).max(1.0)
+}
+
+/// Interface confidence of a complex from its PAE, for models with at
+/// least two chains: `ipae` (mean PAE between rows of different chains,
+/// both directions; RFdiffusion's `pae_interaction`), `ipae_min`, `ipsae`
+/// (Dunbrack 2025: for each aligned row, a pTM-like mean over the other
+/// chain's rows with PAE < 10 Å, d0 from their count; the best row of the
+/// best chain pair) and `iplddt` (mean B-factor/pLDDT of the principal
+/// atoms of polymer residues within 8 Å of another chain).
+pub fn interface_scores(pae: &Pae, st: &Structure) -> Vec<(&'static str, f32)> {
+    let n = pae.n;
+    let chain: Vec<u32> = (0..n)
+        .map(|i| st.residues.chain[pae.residue(st, i)])
+        .collect();
+    let mut chains: Vec<u32> = chain.clone();
+    chains.sort_unstable();
+    chains.dedup();
+    if chains.len() < 2 {
+        return Vec::new();
+    }
+    let (mut sum, mut count, mut min) = (0.0f64, 0usize, f32::INFINITY);
+    for i in 0..n {
+        for j in 0..n {
+            if chain[i] != chain[j] {
+                let v = pae.get(i, j);
+                sum += v as f64;
+                count += 1;
+                min = min.min(v);
+            }
+        }
+    }
+    let mut out = vec![
+        ("ipae", (sum / count.max(1) as f64) as f32),
+        ("ipae_min", min),
+    ];
+    // ipSAE: best aligned row i of chain A against chain B, any pair.
+    let mut ipsae = 0.0f32;
+    for &b in &chains {
+        for i in 0..n {
+            if chain[i] == b {
+                continue;
+            }
+            let row = &pae.values[i * n..(i + 1) * n];
+            let valid: Vec<f32> = (0..n)
+                .filter(|&j| chain[j] == b && row[j] < IPSAE_CUTOFF)
+                .map(|j| row[j])
+                .collect();
+            if valid.is_empty() {
+                continue;
+            }
+            let d0 = ipsae_d0(valid.len());
+            let score = valid
+                .iter()
+                .map(|&p| 1.0 / (1.0 + (p / d0) * (p / d0)))
+                .sum::<f32>()
+                / valid.len() as f32;
+            ipsae = ipsae.max(score);
+        }
+    }
+    out.push(("ipsae", ipsae));
+    // Interface pLDDT from polymer residues near another chain.
+    let principal: Vec<(u32, glam::Vec3, f32)> = (0..st.residues.len())
+        .filter(|&r| st.residues.kind[r].is_polymer())
+        .filter_map(|r| {
+            let p = st.residues.principal[r];
+            (p != crate::structure::NONE).then(|| {
+                let a = p as usize;
+                (st.residues.chain[r], st.atoms.coord[a], st.atoms.bfactor[a])
+            })
+        })
+        .collect();
+    let d2 = INTERFACE_DISTANCE * INTERFACE_DISTANCE;
+    let (mut plddt, mut residues) = (0.0f64, 0usize);
+    for (c, p, b) in &principal {
+        if principal
+            .iter()
+            .any(|(c2, q, _)| c2 != c && p.distance_squared(*q) < d2)
+        {
+            plddt += *b as f64;
+            residues += 1;
+        }
+    }
+    if residues > 0 {
+        out.push(("iplddt", (plddt / residues as f64) as f32));
+    }
+    out
+}
+
 /// Max-heap entry: the modularity gain of merging communities `a` and `b`,
 /// valid while both are alive with the stamps recorded here.
 #[derive(PartialEq)]
@@ -221,6 +319,55 @@ mod tests {
             rows: (0..n as u32).map(PaeRow::Residue).collect(),
             file: None,
         }
+    }
+
+    #[test]
+    fn interface_scores_of_a_dimer() {
+        use crate::structure::{AtomRecord, StructureBuilder};
+        let mut b = StructureBuilder::new("dimer");
+        for (chain, y) in [("A", 0.0), ("B", 5.0)] {
+            for i in 0..30 {
+                b.add_atom(AtomRecord {
+                    chain_id: chain,
+                    residue_name: "ALA",
+                    residue_number: i + 1,
+                    insertion: b' ',
+                    atom_name: "CA",
+                    element: crate::Element::C,
+                    coord: glam::Vec3::new(i as f32 * 3.8, y, 0.0),
+                    bfactor: if chain == "A" { 80.0 } else { 60.0 },
+                    occupancy: 1.0,
+                    hetero: false,
+                });
+            }
+        }
+        let st = b.finish();
+        let pae = Pae::new(
+            60,
+            (0..3600)
+                .map(|k| {
+                    if (k / 60 < 30) == (k % 60 < 30) {
+                        2.0
+                    } else {
+                        4.0
+                    }
+                })
+                .collect(),
+            &st,
+            None,
+        )
+        .unwrap();
+        let s: std::collections::HashMap<_, _> = interface_scores(&pae, &st).into_iter().collect();
+        assert_eq!(s["ipae"], 4.0);
+        assert_eq!(s["ipae_min"], 4.0);
+        let d0 = ipsae_d0(30);
+        assert!((s["ipsae"] - 1.0 / (1.0 + (4.0 / d0) * (4.0 / d0))).abs() < 1e-5);
+        assert_eq!(s["iplddt"], 70.0);
+        // One chain: nothing.
+        let mono = pae_of(30, |_, _| 1.0);
+        let one = st.subset(&(0..60).map(|a| a < 30).collect::<Vec<_>>());
+        assert!(interface_scores(&mono, &one).is_empty());
+        assert!((ipsae_d0(10) - ipsae_d0(27)).abs() < 1e-6 && ipsae_d0(1000) > 10.0);
     }
 
     #[test]

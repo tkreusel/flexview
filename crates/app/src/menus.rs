@@ -27,6 +27,7 @@ impl FlexviewApp {
 
     pub(crate) fn menus(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
         ui.menu_button("File", |ui| self.file_menu(ui, out));
+        ui.menu_button("Edit", |ui| self.edit_menu(ui, out));
         ui.menu_button("Select", |ui| self.select_menu(ui, out));
         ui.menu_button("Actions", |ui| self.actions_menu(ui, out));
         ui.menu_button("Structure", |ui| self.structure_menu(ui, out));
@@ -146,6 +147,50 @@ impl FlexviewApp {
         menu_cmd(ui, "Close all models", "close".into(), out);
         ui.separator();
         menu_cmd(ui, "Quit", "exit".into(), out);
+    }
+
+    fn edit_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let undo = self.session.undo.can_undo().map(str::to_string);
+        let redo = self.session.undo.can_redo().map(str::to_string);
+        let short = |s: &str| {
+            let s: String = s.chars().take(40).collect();
+            if s.len() < 40 { s } else { format!("{s}…") }
+        };
+        ui.add_enabled_ui(undo.is_some(), |ui| {
+            let label = undo
+                .as_deref()
+                .map_or("Undo".to_string(), |u| format!("Undo {}", short(u)));
+            if ui
+                .add(egui::Button::new(label).shortcut_text("Ctrl+Z"))
+                .clicked()
+            {
+                ui.close();
+                out.push("undo".into());
+            }
+        });
+        ui.add_enabled_ui(redo.is_some(), |ui| {
+            let label = redo
+                .as_deref()
+                .map_or("Redo".to_string(), |r| format!("Redo {}", short(r)));
+            if ui
+                .add(egui::Button::new(label).shortcut_text("Ctrl+Y"))
+                .clicked()
+            {
+                ui.close();
+                out.push("redo".into());
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Undoes colors, display, positions, selection, graphics;
+not opening or closing models, or the camera",
+            )
+            .size(11.0)
+            .color(TEXT_FAINT),
+        );
+        ui.separator();
+        menu_cmd(ui, "Select all", "select all".into(), out);
+        menu_cmd(ui, "Clear selection", "select clear".into(), out);
     }
 
     fn select_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
@@ -314,6 +359,14 @@ impl FlexviewApp {
         } else {
             menu_cmd(ui, "Tile", "tile".into(), out);
         }
+        if ui
+            .button("Morph between models…")
+            .on_hover_text("morph (Arrange tab)")
+            .clicked()
+        {
+            ui.close();
+            self.open_inspector(Tab::Arrange);
+        }
         ui.menu_button("Model series", |ui| {
             menu_cmd(ui, "Previous model", "mseries previous".into(), out);
             menu_cmd(ui, "Next model", "mseries next".into(), out);
@@ -395,6 +448,20 @@ impl FlexviewApp {
             self.open_inspector(Tab::Analyze);
         }
         ui.separator();
+        ui.label(theme::section_label("Designs"));
+        if ui
+            .button("Score plot")
+            .on_hover_text("Model scores against each other (plot)")
+            .clicked()
+        {
+            ui.close();
+            self.show_plot = true;
+        }
+        if ui.button("Cluster by structure…").clicked() {
+            ui.close();
+            self.open_inspector(Tab::Analyze);
+        }
+        ui.separator();
         ui.label(theme::section_label("Predicted structures"));
         menu_cmd(ui, "PAE plot", "alphafold pae all".into(), out);
         menu_cmd(
@@ -411,6 +478,14 @@ impl FlexviewApp {
             format!("molmap {} 6", if s.is_empty() { "protein" } else { s }),
             out,
         );
+        if ui
+            .button("Fit into map…")
+            .on_hover_text("fitmap (Analyze tab)")
+            .clicked()
+        {
+            ui.close();
+            self.open_inspector(Tab::Analyze);
+        }
         menu_cmd(ui, "Map statistics", "measure mapstats".into(), out);
         menu_cmd(ui, "Volume viewer", "ui tool show volume".into(), out);
     }
@@ -427,6 +502,7 @@ impl FlexviewApp {
         ui.checkbox(&mut self.show_log, "Log");
         ui.checkbox(&mut self.show_pae, "PAE plot");
         ui.checkbox(&mut self.show_volume, "Volume viewer");
+        ui.checkbox(&mut self.show_plot, "Score plot");
         ui.separator();
         menu_cmd(ui, "Fit all", "view".into(), out);
         menu_cmd(ui, "Reset orientation", "stop; view orient".into(), out);

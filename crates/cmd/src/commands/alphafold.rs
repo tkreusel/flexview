@@ -147,6 +147,7 @@ fn load(s: &mut Session, ids: &[ModelId], file: Option<&Path>) -> Result<(), Cmd
     if !detail && loaded > 0 {
         s.log.info(format!("Opened PAE for {loaded} models"));
     }
+    interface_scores(s, ids, detail);
     Ok(())
 }
 
@@ -251,6 +252,45 @@ fn color_domains(s: &mut Session, ids: &[ModelId], max_pae: f32, cluster: f32, m
                 if domains.len() == 1 { "" } else { "s" }
             ));
         }
+    }
+}
+
+/// Interface scores from PAE (`ipae`, `ipae_min`, `ipsae`, `iplddt`) as
+/// model scores of the multi-chain models among `ids`, in parallel.
+fn interface_scores(s: &mut Session, ids: &[ModelId], detail: bool) {
+    let work: Vec<(ModelId, Vec<(&'static str, f32)>)> = ids
+        .par_iter()
+        .filter_map(|&id| {
+            let m = s.scene.get(id)?;
+            let pae = m.pae.as_ref()?;
+            let scores = flexview_core::pae::interface_scores(pae, &m.structure);
+            (!scores.is_empty()).then_some((id, scores))
+        })
+        .collect();
+    if work.is_empty() {
+        return;
+    }
+    let mut lines = Vec::new();
+    for (id, scores) in &work {
+        if let Some(m) = s.scene.get_mut(*id) {
+            for (k, v) in scores {
+                m.scores.insert(k.to_string(), *v);
+            }
+        }
+        let text: Vec<String> = scores
+            .iter()
+            .map(|(k, v)| format!("{k} {}", flexview_core::attributes::fmt_value(*v)))
+            .collect();
+        lines.push(format!("{id}: {}", text.join(", ")));
+    }
+    if detail {
+        s.log
+            .info(format!("Interface scores from PAE\n{}", lines.join("\n")));
+    } else {
+        s.log.info(format!(
+            "Interface scores from PAE (ipae, ipae_min, ipsae, iplddt) for {} models",
+            work.len()
+        ));
     }
 }
 

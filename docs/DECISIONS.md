@@ -312,3 +312,29 @@ before), because "flipping" left the user with one model shown and no
 obvious way back. The window shows a bar while a series is active;
 `mseries off`/Esc restore the earlier visibility rather than showing
 everything.
+
+## 2026-11-19: Undo by shared snapshots; analysis results as model scores
+
+Undo stores, per logged command, the scene state before it: displays
+behind `Arc`s that are re-cloned only when a model's revision changed, plus
+the small scene-wide state (selection, graphics, pseudobonds, key,
+tiling, series). This is simpler and more robust than per-command inverse
+operations (dozens of commands, Python scripts, aliases) and costs about
+the models a command touched. The "before" state is the state after the
+previous logged command, so direct GUI previews (Look sliders, series
+scrubbing) undo with the command that commits them. The camera is not
+undone (ChimeraX doesn't either); commands that add or remove models make
+no step, and closing models clears the stack because ids get reused.
+
+Interface scores, clusters and anything else computed per model are
+stored as model scores, so the score plot, the model table, `##` specs,
+`color byattribute` and sessions get them without extra code. ipSAE is
+computed as published (d0 from the count of rows under the PAE cutoff per
+aligned row); ipTM is not recomputed from PAE (it needs the predicted
+error distributions).
+
+`fitmap` implements ChimeraX's atom mode (mean map value at atoms) with
+analytic-free gradients (central differences of the trilinear map) and
+adaptive steps; correlation fitting against a simulated map is left out
+for now. `morph` makes frames real submodels and reuses the model-series
+machinery for playback instead of adding coordinate sets to `Structure`.
