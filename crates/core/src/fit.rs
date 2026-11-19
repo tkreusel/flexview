@@ -50,7 +50,7 @@ impl MapFrame<'_> {
 pub struct Fit {
     /// Scene transform to apply to the atoms (and their models).
     pub transform: Affine3A,
-    /// Mean map value at the fitted atoms.
+    /// The metric at the fit: mean map value at the atoms, or correlation.
     pub mean: f32,
     pub steps: usize,
 }
@@ -69,11 +69,87 @@ pub fn centroid(points: &[Vec3]) -> Vec3 {
     points.iter().copied().sum::<Vec3>() / points.len().max(1) as f32
 }
 
-/// Local optimization from `start` (applied to `points`, scene
-/// coordinates).
+/// What a fit maximizes.
+#[derive(Clone, Copy, Debug)]
+pub enum Metric<'a> {
+    /// Mean map value at the points (atom mode).
+    Mean,
+    /// Correlation about zero (cosine) between these weights (a map
+    /// simulated from the atoms, sampled at `points`) and the map there.
+    Correlation(&'a [f32]),
+}
+
+impl Metric<'_> {
+    fn weight(&self, i: usize) -> f32 {
+        match self {
+            Metric::Mean => 1.0,
+            Metric::Correlation(w) => w[i],
+        }
+    }
+
+    fn score(&self, map: &MapFrame, points: &[Vec3], t: &Affine3A) -> f32 {
+        match self {
+            Metric::Mean => map.mean(points, t),
+            Metric::Correlation(w) => correlation(map, points, w, t).0,
+        }
+    }
+}
+
+/// Correlation about zero, correlation about the mean and overlap (sum of
+/// products) between `weights` at `points` and the map there.
+pub fn correlation(
+    map: &MapFrame,
+    points: &[Vec3],
+    weights: &[f32],
+    t: &Affine3A,
+) -> (f32, f32, f32) {
+    let v: Vec<f32> = points
+        .iter()
+        .map(|&p| map.value(t.transform_point3(p)))
+        .collect();
+    let n = v.len().max(1) as f64;
+    let (mut wv, mut ww, mut vv, mut sw, mut sv) = (0f64, 0f64, 0f64, 0f64, 0f64);
+    for (&a, &b) in weights.iter().zip(&v) {
+        let (a, b) = (a as f64, b as f64);
+        wv += a * b;
+        ww += a * a;
+        vv += b * b;
+        sw += a;
+        sv += b;
+    }
+    let cos = if ww > 0.0 && vv > 0.0 {
+        wv / (ww * vv).sqrt()
+    } else {
+        0.0
+    };
+    let (mw, mv) = (sw / n, sv / n);
+    let cov = wv - n * mw * mv;
+    let (dw, dv) = (ww - n * mw * mw, vv - n * mv * mv);
+    let about_mean = if dw > 0.0 && dv > 0.0 {
+        cov / (dw * dv).sqrt()
+    } else {
+        0.0
+    };
+    (cos as f32, about_mean as f32, wv as f32)
+}
+
+/// Local optimization of the mean map value from `start` (applied to
+/// `points`, scene coordinates).
 pub fn local_fit(map: &MapFrame, points: &[Vec3], start: Affine3A, max_steps: usize) -> Fit {
+    local_fit_metric(map, points, Metric::Mean, start, max_steps)
+}
+
+/// Local optimization of `metric`: steps along the (weighted) map
+/// gradient force and torque, accepted when the metric improves.
+pub fn local_fit_metric(
+    map: &MapFrame,
+    points: &[Vec3],
+    metric: Metric,
+    start: Affine3A,
+    max_steps: usize,
+) -> Fit {
     let mut t = start;
-    let mut best = map.mean(points, &t);
+    let mut best = metric.score(map, points, &t);
     let min_step = map.grid.step.min_element() * 0.01;
     let mut shift = map.grid.step.min_element() * 0.5;
     let mut angle = 2.0f32.to_radians();
@@ -83,15 +159,15 @@ pub fn local_fit(map: &MapFrame, points: &[Vec3], start: Affine3A, max_steps: us
         let moved: Vec<Vec3> = points.iter().map(|&p| t.transform_point3(p)).collect();
         let c = centroid(&moved);
         let (mut force, mut torque) = (Vec3::ZERO, Vec3::ZERO);
-        for &p in &moved {
-            let g = map.gradient(p);
+        for (i, &p) in moved.iter().enumerate() {
+            let g = map.gradient(p) * metric.weight(i);
             force += g;
             torque += (p - c).cross(g);
         }
         let mut improved = false;
         if let Some(dir) = force.try_normalize() {
             let trial = Affine3A::from_translation(dir * shift) * t;
-            let v = map.mean(points, &trial);
+            let v = metric.score(map, points, &trial);
             if v > best {
                 (t, best, improved) = (trial, v, true);
             }
@@ -101,7 +177,7 @@ pub fn local_fit(map: &MapFrame, points: &[Vec3], start: Affine3A, max_steps: us
                 * Affine3A::from_quat(Quat::from_axis_angle(axis, angle))
                 * Affine3A::from_translation(-c);
             let trial = r * t;
-            let v = map.mean(points, &trial);
+            let v = metric.score(map, points, &trial);
             if v > best {
                 (t, best, improved) = (trial, v, true);
             }
@@ -252,6 +328,50 @@ mod tests {
             .max_by(|a, b| a.mean.total_cmp(&b.mean))
             .unwrap();
         assert!(best.mean > 0.9 * fit.mean, "{} vs {}", best.mean, fit.mean);
+    }
+
+    #[test]
+    fn correlation_fit_recovers_a_displacement() {
+        let truth = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(3.8, 0.0, 0.0),
+            Vec3::new(3.8, 3.8, 0.0),
+            Vec3::new(-2.0, 1.0, 3.0),
+        ];
+        let grid = blob_map(&truth);
+        let map = MapFrame {
+            grid: &grid,
+            scene_to_grid: Affine3A::IDENTITY,
+            grid_to_scene: Affine3A::IDENTITY,
+        };
+        // The "simulated" map is the same blobs, sampled where dense.
+        let [n, _, _] = grid.size;
+        let (mut pts, mut w) = (Vec::new(), Vec::new());
+        for (k, &v) in grid.data.iter().enumerate() {
+            if v > 0.3 {
+                let ijk = Vec3::new((k % n) as f32, ((k / n) % n) as f32, (k / (n * n)) as f32);
+                pts.push(grid.point(ijk));
+                w.push(v);
+            }
+        }
+        let off = Affine3A::from_translation(Vec3::new(0.7, 0.4, -0.5))
+            * Affine3A::from_quat(Quat::from_rotation_x(6f32.to_radians()));
+        let moved: Vec<Vec3> = pts.iter().map(|&p| off.transform_point3(p)).collect();
+        let before = correlation(&map, &moved, &w, &Affine3A::IDENTITY).0;
+        let fit = local_fit_metric(
+            &map,
+            &moved,
+            Metric::Correlation(&w),
+            Affine3A::IDENTITY,
+            2000,
+        );
+        let (cos, about_mean, _) = correlation(&map, &moved, &w, &fit.transform);
+        assert!(cos > 0.999 && cos > before, "{before} -> {cos}");
+        assert!(about_mean > 0.99, "{about_mean}");
+        let err = (fit.transform * off)
+            .transform_point3(truth[3])
+            .distance(truth[3]);
+        assert!(err < 0.15, "{err}");
     }
 
     #[test]

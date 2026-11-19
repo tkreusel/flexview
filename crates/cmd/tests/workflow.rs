@@ -1657,6 +1657,7 @@ fn gui_command_forms() {
         // Score plot, clustering, morph.
         "plot iptm plddt",
         "plot cluster cluster_rmsd",
+        "plot residues number bfactor",
         "ui tool show plot",
         "cluster cutoff 1.5 color true",
         "cluster /A alignOn /A",
@@ -1975,6 +1976,16 @@ fn cluster_morph_fitmap_undo() {
     assert_eq!(score(&s, 1, "cluster"), score(&s, 3, "cluster"));
     assert_ne!(score(&s, 1, "cluster"), score(&s, 2, "cluster"));
     assert!(score(&s, 3, "cluster_rmsd") < 1e-3);
+    // The matrix for the heatmap, in cluster order (center first).
+    let cm = s.cluster_matrix.clone().unwrap();
+    assert_eq!(cm.ids.len(), 3);
+    assert_eq!(cm.starts, [0, 2]);
+    assert_eq!(cm.rmsd[0], 0.0);
+    assert!(cm.rmsd[2] > 0.01, "other cluster is farther");
+    assert!(s.effects.contains(&Effect::Tool {
+        tool: flexview_cmd::Tool::Clusters,
+        show: true
+    }));
     run(&mut s, "select ##cluster_center=1").unwrap();
     assert_eq!(s.scene.selection.models().len(), 2);
     // alignOn: superpose on chain A, measure chain B; sequence pairing.
@@ -1983,12 +1994,16 @@ fn cluster_morph_fitmap_undo() {
     assert!(run(&mut s, "cluster #1/A").is_err());
 
     // Morph between two placements: frames interpolate scene coordinates.
-    run(&mut s, "morph #1,3 frames 4 play false").unwrap();
+    run(&mut s, "morph #1,3 frames 4 method linear play false").unwrap();
     assert!(s.log.text().contains("Morph #1,3 in 5 frames as #4.1-5"));
-    let a = s.scene.get(ModelId::new(1)).unwrap().scene_coord(0);
-    let b = s.scene.get(ModelId::new(3)).unwrap().scene_coord(0);
-    let mid = s.scene.get(ModelId::sub(4, 3)).unwrap().scene_coord(0);
-    assert!(mid.distance((a + b) / 2.0) < 1e-3);
+    let at = |s: &Session, id: ModelId, k: usize| s.scene.get(id).unwrap().scene_coord(k);
+    let (a, b) = (at(&s, ModelId::new(1), 0), at(&s, ModelId::new(3), 0));
+    assert!(at(&s, ModelId::sub(4, 3), 0).distance((a + b) / 2.0) < 1e-3);
+    // Corkscrew (default): a rigidly turned copy stays rigid mid-way.
+    run(&mut s, "close #4; morph #1,3 frames 4 play false").unwrap();
+    let d = |s: &Session, id: ModelId| at(s, id, 0).distance(at(s, id, 100));
+    assert!((d(&s, ModelId::sub(4, 3)) - d(&s, ModelId::new(1))).abs() < 1e-3);
+    assert!(at(&s, ModelId::sub(4, 5), 0).distance(b) < 1e-3);
     assert!(!s.scene.get(ModelId::new(1)).unwrap().shown);
     run(&mut s, "close #4; morph #1,2 frames 3").unwrap();
     assert!(s.scene.series.is_some(), "plays as a series");
@@ -2008,6 +2023,23 @@ fn cluster_morph_fitmap_undo() {
         "fitted back: {}",
         end.distance(start)
     );
+    // Correlation with a simulated map.
+    run(&mut s, "move y 1 models #1").unwrap();
+    run(&mut s, &format!("fitmap #1 inMap {map} resolution 4")).unwrap();
+    let log = s.log.text();
+    assert!(log.contains("Fit map 1a0m.pdb map 4 (#1) in map"), "{log}");
+    assert!(
+        log.contains("correlation = 0.99") || log.contains("correlation = 1.0"),
+        "{log}"
+    );
+    let end = s.scene.get(ModelId::new(1)).unwrap().scene_coord(10);
+    assert!(
+        end.distance(start) < 0.3,
+        "correlation fit: {}",
+        end.distance(start)
+    );
+    // (1a0m is a dimer of identical chains: a search may find the swapped
+    // pose, so it runs last.)
     run(&mut s, &format!("fitmap #1 inMap {map} search 8")).unwrap();
     assert!(s.log.text().contains("Search from 8 random placements"));
     assert!(run(&mut s, "fitmap #1 inMap #1").is_err());
@@ -2045,6 +2077,33 @@ fn cluster_morph_fitmap_undo() {
     assert!(s.log.text().contains("Undo color #2 red"));
     assert!(flexview_cmd::run_logged(&mut s, "redo"));
     assert_eq!(color(&s), [255, 0, 0, 255]);
+    // Scores and residue attributes undo too.
+    let scores_before = s.scene.get(ModelId::new(2)).unwrap().scores.clone();
+    assert!(flexview_cmd::run_logged(
+        &mut s,
+        "contacts /A restrict /B frequency true; cluster #1/A | #2/B cutoff 5"
+    ));
+    assert!(
+        s.scene
+            .get(ModelId::new(2))
+            .unwrap()
+            .scores
+            .contains_key("cluster")
+    );
+    assert!(flexview_cmd::run_logged(&mut s, "undo"));
+    let m2 = s.scene.get(ModelId::new(2)).unwrap();
+    assert_eq!(m2.scores, scores_before);
+    assert!(!m2.structure.residue_attrs.contains_key("contact_frequency"));
+    assert!(flexview_cmd::run_logged(&mut s, "redo"));
+    assert!(
+        s.scene
+            .get(ModelId::new(2))
+            .unwrap()
+            .structure
+            .residue_attrs
+            .contains_key("contact_frequency")
+    );
+    assert!(flexview_cmd::run_logged(&mut s, "undo"));
     // Commands that change nothing make no step; closing clears the steps.
     assert!(flexview_cmd::run_logged(&mut s, "info models"));
     assert!(flexview_cmd::run_logged(&mut s, "undo"));

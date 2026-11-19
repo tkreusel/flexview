@@ -9,6 +9,7 @@
 //! terminal or script without a display.
 
 mod app;
+mod cluster_plot;
 mod dialogs;
 mod history;
 mod inspector;

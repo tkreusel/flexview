@@ -4,14 +4,14 @@
 //!
 //! A step stores the scene state before the command: per model the display
 //! (colors, shown atoms, styles, cartoons, labels, cartoon style), shown
-//! flag, position, model color and molecular surface; and the selection,
+//! flag, position, model color, molecular surface, residue attributes and
+//! scores; and the selection,
 //! graphics settings, pseudobonds, color key, tiling and model series.
 //! Displays are shared (`Arc`) and only copied when a model's revision
 //! changed, so a step costs about the models the command touched.
 //!
 //! Not undone: the camera (as ChimeraX), opening and closing models
-//! (commands that add or remove models make no step), attributes and
-//! scores, maps' levels. The state before a command is the state after
+//! (commands that add or remove models make no step), maps' levels. The state before a command is the state after
 //! the previous one, so GUI previews (dragged sliders, scrubbing a series)
 //! undo together with the command they end in.
 
@@ -25,6 +25,9 @@ use flexview_core::motion::SeriesState;
 use flexview_core::structure::Display;
 use flexview_core::{Graphics, ModelId, PseudobondGroup, Rgba, Scene, Selection, Tiling};
 
+/// Residue attributes of a structure.
+type Attrs = std::collections::BTreeMap<String, Vec<f32>>;
+
 /// Steps kept.
 const MAX_STEPS: usize = 50;
 
@@ -34,6 +37,8 @@ struct ModelState {
     atoms: usize,
     revision: u64,
     display: Arc<Display>,
+    residue_attrs: Arc<Attrs>,
+    scores: std::collections::BTreeMap<String, f32>,
     surface: Option<MolSurface>,
     shown: bool,
     position: Affine3A,
@@ -67,6 +72,7 @@ impl SceneState {
                     || m.shown != s.shown
                     || m.position != s.position
                     || m.color != s.color
+                    || m.scores != s.scores
             })
             || scene.selection.revision() != self.selection.revision()
             || scene.graphics != self.graphics
@@ -90,19 +96,20 @@ pub struct UndoStack {
     /// The state after the last logged command.
     last: Option<SceneState>,
     /// Display per model at a revision, shared between steps.
-    cache: HashMap<ModelId, (u64, Arc<Display>)>,
+    cache: HashMap<ModelId, (u64, Arc<Display>, Arc<Attrs>)>,
 }
 
 impl UndoStack {
     fn capture(&mut self, scene: &Scene) -> SceneState {
         let mut models = Vec::with_capacity(scene.models().len());
         for m in scene.models() {
-            let display = match self.cache.get(&m.id) {
-                Some((rev, d)) if *rev == m.revision => d.clone(),
+            let (display, residue_attrs) = match self.cache.get(&m.id) {
+                Some((rev, d, at)) if *rev == m.revision => (d.clone(), at.clone()),
                 _ => {
                     let d = Arc::new(m.structure.display.clone());
-                    self.cache.insert(m.id, (m.revision, d.clone()));
-                    d
+                    let at = Arc::new(m.structure.residue_attrs.clone());
+                    self.cache.insert(m.id, (m.revision, d.clone(), at.clone()));
+                    (d, at)
                 }
             };
             models.push(ModelState {
@@ -110,6 +117,8 @@ impl UndoStack {
                 atoms: m.structure.atoms.len(),
                 revision: m.revision,
                 display,
+                residue_attrs,
+                scores: m.scores.clone(),
                 surface: m.surface.clone(),
                 shown: m.shown,
                 position: m.position,
@@ -180,16 +189,22 @@ impl UndoStack {
             }
             let display_changed = m.revision != ms.revision;
             let other_changed = m.color != ms.color
+                || m.scores != ms.scores
                 || m.surface.as_ref().map(|x| (x.transparency, x.shown))
                     != ms.surface.as_ref().map(|x| (x.transparency, x.shown))
                 || m.surface.is_some() != ms.surface.is_some();
             if display_changed || other_changed {
                 let m = scene.get_mut(ms.id).expect("present");
                 m.structure.display = (*ms.display).clone();
+                m.structure.residue_attrs = (*ms.residue_attrs).clone();
+                m.scores = ms.scores.clone();
                 m.surface = ms.surface.clone();
                 m.color = ms.color;
-                // The restored display is the one cached: share it.
-                self.cache.insert(ms.id, (m.revision, ms.display.clone()));
+                // The restored state is the one cached: share it.
+                self.cache.insert(
+                    ms.id,
+                    (m.revision, ms.display.clone(), ms.residue_attrs.clone()),
+                );
             }
             scene.set_shown(ms.id, ms.shown);
             scene.set_position(ms.id, ms.position);

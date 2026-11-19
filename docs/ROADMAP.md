@@ -305,6 +305,10 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
 - [x] `morph`: interpolated frames as submodels, played as a model series
 - [x] `fitmap`: rigid atom-mode fit, random-placement search
 - [x] `undo` / `redo` (Edit menu, Ctrl+Z / Ctrl+Y)
-- [ ] Later: `fitmap resolution` (correlation with a simulated map), screw
-      interpolation in `morph`, an RMSD-matrix heatmap for `cluster`,
-      residue-level points in the plot, undo of attribute changes
+- [x] `fitmap resolution` (correlation with a simulated map)
+- [x] `morph method corkscrew` (default): screw motion per chain
+- [x] Cluster RMSD heatmap window
+- [x] Residue points in the score plot (`plot residues x y`)
+- [x] Undo of residue attributes and scores
+- [ ] Later: rigid segments within chains for morph, `fitmap` metric
+      choice and symmetric fits

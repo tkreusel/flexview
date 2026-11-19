@@ -313,7 +313,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "morph",
         &[],
-        "morph spec [frames 20] [play true] [pauseFrames 2]",
+        "morph spec [frames 20] [method corkscrew|linear] [play true] [pauseFrames 2]",
         "frames between conformations (as submodels, played as a model series)",
         morph::morph,
     ),
@@ -425,7 +425,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "fitmap",
         &[],
-        "fitmap spec inMap #map [search n] [seed s] [maxSteps 2000]",
+        "fitmap spec inMap #map [resolution r] [search n] [seed s] [maxSteps 2000]",
         "fit atoms into a density map (rigid, maximizing the map value at the atoms)",
         fitmap::fitmap,
     ),
@@ -510,14 +510,14 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "plot",
         &[],
-        "plot [x] [y]",
+        "plot [models|residues] [x] [y]",
         "score plot of two model attributes (iptm, ipae, plddt, cluster, …)",
         misc::plot,
     ),
     def(
         "ui",
         &[],
-        "ui tool show|hide models|log|sequence|pae|volume|inspector|commands|plot | ui models table|cards",
+        "ui tool show|hide models|log|sequence|pae|volume|inspector|commands|plot|clusters | ui models table|cards",
         "show or hide panels",
         misc::ui,
     ),

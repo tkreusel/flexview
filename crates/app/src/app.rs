@@ -47,6 +47,8 @@ pub struct FlexviewApp {
     pae_plot: crate::pae_plot::PaePlot,
     pub(crate) score_plot: crate::plot::ScorePlot,
     pub(crate) show_plot: bool,
+    cluster_plot: crate::cluster_plot::ClusterPlot,
+    pub(crate) show_clusters: bool,
     volume_panel: crate::volume_panel::VolumePanel,
     pub(crate) models: ModelPanel,
     pub(crate) inspector: Inspector,
@@ -125,6 +127,8 @@ impl FlexviewApp {
             pae_plot: Default::default(),
             score_plot: Default::default(),
             show_plot: false,
+            cluster_plot: Default::default(),
+            show_clusters: false,
             volume_panel: Default::default(),
             models,
             inspector,
@@ -164,13 +168,8 @@ impl FlexviewApp {
                     self.pae_plot.model = Some(id);
                     self.show_pae = true;
                 }
-                Effect::ScorePlot { x, y } => {
-                    if let Some(x) = x {
-                        self.score_plot.x = x;
-                    }
-                    if let Some(y) = y {
-                        self.score_plot.y = y;
-                    }
+                Effect::ScorePlot { residues, x, y } => {
+                    self.score_plot.set_axes(residues, x, y);
                     self.show_plot = true;
                 }
                 Effect::ModelTable(table) => {
@@ -186,6 +185,7 @@ impl FlexviewApp {
                     Tool::Inspector => self.show_inspector = show,
                     Tool::Commands => self.reference.open = show,
                     Tool::Plot => self.show_plot = show,
+                    Tool::Clusters => self.show_clusters = show,
                 },
             }
         }
@@ -1211,6 +1211,23 @@ impl eframe::App for FlexviewApp {
             self.pae_plot.hovered = None;
             self.pae_plot.preview = None;
         }
+        if self.show_clusters {
+            let mut open = true;
+            let mut commands = Vec::new();
+            egui::Window::new("Cluster RMSD")
+                .open(&mut open)
+                .default_size([420.0, 460.0])
+                .resizable(true)
+                .show(&ctx, |ui| {
+                    commands = self.cluster_plot.show(
+                        ui,
+                        &self.session.scene,
+                        self.session.cluster_matrix.as_ref(),
+                    );
+                });
+            self.show_clusters = open;
+            out.extend(commands);
+        }
         if self.show_plot {
             let mut open = true;
             let mut commands = Vec::new();
@@ -1284,7 +1301,11 @@ impl eframe::App for FlexviewApp {
             ctx.request_repaint();
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            let marked = self.pae_plot.hovered.or(self.sequence.hovered);
+            let marked = self
+                .pae_plot
+                .hovered
+                .or(self.sequence.hovered)
+                .or(self.score_plot.hovered.filter(|_| self.show_plot));
             out.extend(
                 self.viewport
                     .show(ui, frame, &mut self.session.scene, marked),

@@ -503,6 +503,7 @@ not opening or closing models, or the camera",
         ui.checkbox(&mut self.show_pae, "PAE plot");
         ui.checkbox(&mut self.show_volume, "Volume viewer");
         ui.checkbox(&mut self.show_plot, "Score plot");
+        ui.checkbox(&mut self.show_clusters, "Cluster RMSD map");
         ui.separator();
         menu_cmd(ui, "Fit all", "view".into(), out);
         menu_cmd(ui, "Reset orientation", "stop; view orient".into(), out);

@@ -182,15 +182,19 @@ numbers (names for `name`/`element`); no `//` chain attributes.
   `distance` Å per frame along a screen axis (`move x 10` moves the scene
   right).
 - `stop`: end turn/move/roll motions.
-- `morph spec [frames 20] [play true] [pauseFrames 2]` (ChimeraX): frames
+- `morph spec [frames 20] [method corkscrew|linear] [play true]
+  [pauseFrames 2]` (ChimeraX): frames
   between the specified structures in order, over the atoms they all have
   (same chain, residue number, insertion code and atom name), as
   submodels `#n.1`, `#n.2`, … with the first model's display; the inputs
   are hidden and the frames play as a model series (the series bar
-  scrubs them, Esc leaves). Coordinates are interpolated in the scene, so
-  superpose the models first. **Δ** straight-line interpolation of atom
-  positions (ChimeraX moves rigid segments along screw paths and has
-  `method`, `cores` and other options); frames are separate models.
+  scrubs them, Esc leaves). `corkscrew` (default, ChimeraX): each chain's
+  core (atoms within 2 Å after superposition) moves rigidly along a screw
+  path, rotation about its center plus a shift, and the remaining changes
+  are interpolated in the chain's moving frame, so rotating parts keep
+  their shape; `linear`: straight lines between positions. **Δ** chains
+  are the rigid units (ChimeraX finds rigid segments within chains); no
+  `cores` or other options; frames are separate models.
 - `wait [frames]`: advance running motions by `frames` right away (no
   number: until all motions with a frame count are done), so scripts and
   `--nogui` can `turn y 1 90; wait; save a.png`. **Δ** ChimeraX `wait`
@@ -422,16 +426,26 @@ columns, and are kept in sessions.
   largest), `cluster_size`, `cluster_center` (1 for the representative)
   and `cluster_rmsd` (to it); `color true` colors each cluster. Logs
   `3 clusters of 50 models at 2 Å RMSD …: sizes 30, 15, 5` and the
-  centers. `show ##cluster_center=1 models` shows one per cluster.
-- `plot [x] [y]` **Δ**: the score plot window, one point per structure
-  with two model attributes (scores, `plddt`, `rmsd`, `residues`,
+  centers. `show ##cluster_center=1 models` shows one per cluster. The
+  **Cluster RMSD** window (opens with `cluster`; View ▸ Cluster RMSD map,
+  `ui tool show clusters`) shows the RMSD matrix in cluster order, dark
+  (similar) to white (twice the cutoff), with lines between clusters;
+  hover gives the pair and RMSD, a click shows the two models superposed
+  (`matchmaker`; undoable), on the diagonal one model.
+- `plot [models|residues] [x] [y]` **Δ**: the score plot window. Models:
+  one point per structure with two model attributes (scores, `plddt`, `rmsd`, `residues`,
   `cluster`, …). Points are in the model color, hollow when the model is
   hidden, ringed when selected. Hover shows the model and values; click
   views it, double-click shows only it (in a model series: goes to it),
   Ctrl-click adds it to the selection, dragging a box selects the models
   in it (Shift adds). Buttons: Show only selected, Flip through selected,
-  Show all, Color by the y attribute. Also View ▸ Score plot, `ui tool show
-  plot`.
+  Show all, Color by the y attribute. Residues: one point per polymer
+  residue of the shown structures (at most 60,000) with two residue
+  attributes (`bfactor`, `kdHydrophobicity`, `number`, loaded ones such as
+  `contact_frequency`), in the cartoon color; hover rings the residue in
+  3D, click selects it, double-click views it, a box selects residues;
+  View selected, Show side chains, Label. Also View ▸ Score plot, `ui tool
+  show plot`.
 - `info models [spec]`: one line per model: polymer length, mean pLDDT
   (B-factor of CA atoms) and the pruned RMSD of the last `matchmaker` or
   `align` that moved it, the scores, and the names of loaded residue
@@ -627,7 +641,7 @@ front.
   options it logs the map's info line. **Δ** one contour level per map;
   no image style, regions or planes.
 - `measure mapstats [spec]` (ChimeraX): minimum, maximum, mean, SD, RMS.
-- `fitmap spec inMap #map [search n] [seed 1] [maxSteps 2000]`
+- `fitmap spec inMap #map [resolution r] [search n] [seed 1] [maxSteps 2000]`
   (ChimeraX): move the models of the specified atoms rigidly to maximize
   the mean map value at the atoms (hydrogens excluded): steepest ascent
   in shift and rotation about the atoms' center, steps growing on
@@ -636,8 +650,13 @@ front.
   degrees`, atoms outside the contour). `search n` starts from n random
   placements (center on a map point above the contour level, random
   orientation; `seed` makes it repeatable), fits each in parallel and
-  keeps the best, logging the five best values. **Δ** atom mode only (no
-  `resolution` correlation fitting), whole models move, no `symmetric`,
+  keeps the best, logging the five best values. `resolution r`: fit a
+  map simulated from the atoms at that resolution (as `molmap`, sampled
+  inside its contour enclosing 95% of the mass, at most 60,000 points)
+  by maximizing its correlation about zero with the target map; logs
+  `Fit map … using N points`, `correlation = …, correlation about mean =
+  …, overlap = …`. **Δ** whole models move; no `metric` choice (atom mode
+  maximizes the mean value, map mode the correlation), `symmetric`,
   `listFits` or `shift`/`rotate` false.
 - `molmap spec resolution [gridSpacing r/3] [edgePadding 3r] [sigmaFactor
   0.225] [cutoffRange 5]` (ChimeraX): a map simulated from the atoms
@@ -753,9 +772,10 @@ a helper process (the conda env `flexview` by default), not inside.
   step back over logged commands (command line, GUI, `--cmd`): colors,
   atom and cartoon display, labels, cartoon styles, model visibility,
   positions (superposition, tile, fitmap), surfaces, selection, graphics
-  and lighting, distance/contact lines, the color key, the model series.
-  Not undone: the camera (as ChimeraX), commands that open or close
-  models (no step; closing models clears the steps), attributes and
-  scores, map levels. GUI previews (dragged sliders) undo with the command
+  and lighting, distance/contact lines, the color key, the model series,
+  residue attributes and model scores (`defattr`, `scores`, `cluster`,
+  contact frequencies). Not undone: the camera (as ChimeraX), commands
+  that open or close models (no step; closing models clears the steps),
+  map levels. GUI previews (dragged sliders) undo with the command
   they end in. 50 steps; a new command clears redo.
 - `log clear`, `help [command]`, `exit`

@@ -78,7 +78,8 @@ viewer and dialogs are windows.
 | `viewport.rs` | 3D view, navigation, hover, ctrl-click select, right-click menu |
 | `widgets.rs` | `Target`, command-joining, compact buttons, eye icon, `cmd_slider`, swatches |
 | `layout.rs` | panel layout kept in `~/.flexview/ui.json` |
-| `plot.rs` | score plot (`plot x y`): model attributes against each other, linked to the selection |
+| `plot.rs` | score plot (`plot`): model or residue attributes against each other, linked to the selection and 3D hover |
+| `cluster_plot.rs` | RMSD heatmap of the last `cluster` (`Session::cluster_matrix`) |
 | `theme.rs` | palette, platform fonts (Segoe UI/Consolas on Windows), metrics |
 | `sequence.rs`, `pae_plot.rs`, `volume_panel.rs` | tool panels |
 

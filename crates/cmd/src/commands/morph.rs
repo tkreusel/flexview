@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use flexview_core::glam::Vec3;
+use flexview_core::glam::{Quat, Vec3};
 use flexview_core::{ModelId, Structure};
 
 use super::{id_list, plural, resolve};
@@ -31,16 +31,28 @@ fn keys(st: &Structure) -> Vec<AtomKey> {
         .collect()
 }
 
-/// `morph spec [frames 20] [play true] [pauseFrames 2]` (ChimeraX): frames
-/// interpolated between the specified models in order (scene coordinates,
-/// so superpose them first), over the atoms all of them have (matched by
+/// `morph spec [frames 20] [method corkscrew|linear] [play true]
+/// [pauseFrames 2]` (ChimeraX): frames
+/// interpolated between the specified models in order, over the atoms all of them have (matched by
 /// chain, residue number and atom name). Adds the frames as submodels
 /// `#n.1`, `#n.2`, … with the first model's display, hides the inputs and
-/// plays the frames as a model series. **Δ** linear interpolation of
-/// atom positions (ChimeraX moves rigid segments along screw paths).
+/// plays the frames as a model series. `corkscrew` (default): each chain's
+/// core moves rigidly along a screw path (rotation about its center plus a
+/// shift), the rest linearly in the chain's frame; `linear`: straight
+/// lines. **Δ** chains are the rigid units (ChimeraX finds rigid segments
+/// within chains).
 pub fn morph(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let spec = a.spec()?;
-    let kw = a.keywords(&["frames", "play", "pauseFrames"])?;
+    let kw = a.keywords(&["frames", "play", "pauseFrames", "method"])?;
+    let corkscrew = match kw.str("method").map(str::to_ascii_lowercase).as_deref() {
+        None | Some("corkscrew") => true,
+        Some("linear") => false,
+        Some(m) => {
+            return Err(CmdError::Usage(format!(
+                "method is corkscrew or linear, not \"{m}\""
+            )));
+        }
+    };
     let frames: usize = kw.parse("frames")?.unwrap_or(20);
     let pause: u32 = kw.parse("pauseFrames")?.unwrap_or(2);
     let play = kw.str("play").map(parse_bool).transpose()?.unwrap_or(true);
@@ -108,14 +120,42 @@ pub fn morph(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     let mut template = first.subset(&mask);
     template.name = format!("morph {}", id_list(&ids));
     let display = template.display.clone();
+    // Corkscrew: per chain, the rigid motion of its core between frames
+    // (rotation about its center, translation), and the rest linearly in
+    // the chain's moving frame.
+    let chain_of: Vec<usize> = (0..template.atoms.len())
+        .map(|a| template.chain_of_atom(a))
+        .collect();
+    let screws: Option<Vec<(Vec<Screw>, Vec<Vec3>)>> = corkscrew.then(|| {
+        (0..ids.len() - 1)
+            .map(|seg| {
+                segment_screws(
+                    &coords[seg],
+                    &coords[seg + 1],
+                    &chain_of,
+                    template.chains.len(),
+                )
+            })
+            .collect()
+    });
     let mut structures = Vec::new();
     for seg in 0..ids.len() - 1 {
         let last = seg == ids.len() - 2;
         for f in 0..frames + usize::from(last) {
             let t = f as f32 / frames as f32;
             let mut st = template.clone();
-            for (k, c) in st.atoms.coord.iter_mut().enumerate() {
-                *c = coords[seg][k].lerp(coords[seg + 1][k], t);
+            match &screws {
+                Some(screws) => {
+                    for (k, c) in st.atoms.coord.iter_mut().enumerate() {
+                        let (screw, local) = &screws[seg];
+                        *c = screw[chain_of[k]].at(t, coords[seg][k] + local[k] * t);
+                    }
+                }
+                None => {
+                    for (k, c) in st.atoms.coord.iter_mut().enumerate() {
+                        *c = coords[seg][k].lerp(coords[seg + 1][k], t);
+                    }
+                }
             }
             structures.push(st);
         }
@@ -150,4 +190,105 @@ pub fn morph(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         )?;
     }
     Ok(())
+}
+
+/// Rigid motion of one chain over a morph segment: rotation `q` about
+/// `center` (the chain's position at the start), then a shift.
+#[derive(Clone, Copy)]
+struct Screw {
+    center: Vec3,
+    q: Quat,
+    shift: Vec3,
+}
+
+impl Screw {
+    const IDENTITY: Screw = Screw {
+        center: Vec3::ZERO,
+        q: Quat::IDENTITY,
+        shift: Vec3::ZERO,
+    };
+
+    /// The motion at fraction `t` applied to `p`.
+    fn at(&self, t: f32, p: Vec3) -> Vec3 {
+        let r = Quat::IDENTITY.slerp(self.q, t);
+        self.center + self.shift * t + r * (p - self.center)
+    }
+
+    /// The whole motion's inverse applied to `p`.
+    fn inverse(&self, p: Vec3) -> Vec3 {
+        self.center + self.q.inverse() * (p - self.center - self.shift)
+    }
+}
+
+/// Per chain, the core superposition from `a` to `b` as a screw, and per
+/// atom the remaining displacement in the chain's frame (so frame t is
+/// `screw.at(t, a + t * local)`, exactly `b` at t = 1).
+fn segment_screws(
+    a: &[Vec3],
+    b: &[Vec3],
+    chain_of: &[usize],
+    chains: usize,
+) -> (Vec<Screw>, Vec<Vec3>) {
+    let mut screws = vec![Screw::IDENTITY; chains];
+    for (c, screw) in screws.iter_mut().enumerate() {
+        let idx: Vec<usize> = (0..a.len()).filter(|&k| chain_of[k] == c).collect();
+        if idx.len() < 3 {
+            continue;
+        }
+        let pa: Vec<Vec3> = idx.iter().map(|&k| a[k]).collect();
+        let pb: Vec<Vec3> = idx.iter().map(|&k| b[k]).collect();
+        // The core (pairs within 2 Å after fitting) moves rigidly.
+        let t = flexview_align::superpose::superpose_pruned(&pa, &pb, 2.0)
+            .map(|p| p.transform)
+            .or_else(|| flexview_align::superpose::superpose(&pa, &pb).map(|x| x.0));
+        let Some(t) = t else { continue };
+        let center = pa.iter().copied().sum::<Vec3>() / pa.len() as f32;
+        let q = Quat::from_mat3a(&t.matrix3).normalize();
+        *screw = Screw {
+            center,
+            q,
+            shift: t.transform_point3(center) - center,
+        };
+    }
+    let local = (0..a.len())
+        .map(|k| screws[chain_of[k]].inverse(b[k]) - a[k])
+        .collect();
+    (screws, local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corkscrew_keeps_a_rotating_chain_rigid() {
+        // A rod turned 90° about z: linear interpolation shrinks it at
+        // the midpoint, the screw keeps its length.
+        let a: Vec<Vec3> = (0..10)
+            .map(|i| Vec3::new(i as f32 * 1.5, 0.0, 0.0))
+            .collect();
+        let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let b: Vec<Vec3> = a
+            .iter()
+            .map(|&p| rot * p + Vec3::new(5.0, 2.0, 0.0))
+            .collect();
+        let chain = vec![0; a.len()];
+        let (screws, local) = segment_screws(&a, &b, &chain, 1);
+        let frame = |t: f32| -> Vec<Vec3> {
+            a.iter()
+                .zip(&local)
+                .map(|(&p, &d)| screws[0].at(t, p + d * t))
+                .collect()
+        };
+        let len = |v: &[Vec3]| v[0].distance(v[9]);
+        assert!((len(&frame(0.5)) - len(&a)).abs() < 1e-3);
+        for (p, q) in frame(1.0).iter().zip(&b) {
+            assert!(p.distance(*q) < 1e-3);
+        }
+        for (p, q) in frame(0.0).iter().zip(&a) {
+            assert!(p.distance(*q) < 1e-4);
+        }
+        let linear_mid: Vec<Vec3> = a.iter().zip(&b).map(|(p, q)| p.lerp(*q, 0.5)).collect();
+        assert!(len(&linear_mid) < len(&a) * 0.8);
+    }
 }

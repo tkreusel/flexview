@@ -60,7 +60,7 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         let name = a.rest().join(" ");
         let tool = Tool::parse(&name).ok_or_else(|| {
             CmdError::Usage(format!(
-                "unknown tool \"{name}\" (models, log, sequence, pae, volume, inspector, commands, plot)"
+                "unknown tool \"{name}\" (models, log, sequence, pae, volume, inspector, commands, plot, clusters)"
             ))
         })?;
         s.effects.push(Effect::Tool { tool, show });
@@ -81,13 +81,16 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     Err(CmdError::Usage("expected tool or models".into()))
 }
 
-/// `plot [x] [y]` (**Δ** flexview): show the score plot, one point per
-/// structure, with these model attributes on the axes (scores such as
+/// `plot [models|residues] [x] [y]` (**Δ** flexview): show the score plot,
+/// one point per structure (or per residue of the shown structures, with
+/// residue attributes), with these attributes on the axes (scores such as
 /// `iptm`, `ipae`, `cluster`, or `plddt`, `rmsd`, `residues`).
 pub fn plot(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    let residues = a.eat("residues");
+    let _ = residues || a.eat("models");
     let x = a.take();
     let y = a.take();
     a.finish()?;
-    s.effects.push(crate::Effect::ScorePlot { x, y });
+    s.effects.push(crate::Effect::ScorePlot { residues, x, y });
     Ok(())
 }

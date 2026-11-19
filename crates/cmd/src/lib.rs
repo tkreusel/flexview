@@ -57,6 +57,20 @@ pub struct Session {
     plugins_loaded: bool,
     /// `undo` / `redo` steps of logged commands.
     pub undo: undo::UndoStack,
+    /// Pairwise RMSDs of the last `cluster`, for the heatmap window.
+    pub cluster_matrix: Option<std::sync::Arc<ClusterMatrix>>,
+}
+
+/// Result of `cluster`: models in cluster order and their RMSDs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClusterMatrix {
+    /// Models, grouped by cluster (largest first), center first in each.
+    pub ids: Vec<flexview_core::ModelId>,
+    /// RMSD (Å) between `ids[i]` and `ids[j]` at `i * n + j`.
+    pub rmsd: Vec<f32>,
+    /// Index in `ids` where each cluster starts.
+    pub starts: Vec<usize>,
+    pub cutoff: f32,
 }
 
 /// An image to render, as given to `save`. Missing width/height are filled
@@ -125,6 +139,7 @@ impl Session {
             plugin_commands: Default::default(),
             plugins_loaded: false,
             undo: Default::default(),
+            cluster_matrix: None,
         }
     }
 
@@ -159,6 +174,7 @@ pub enum Effect {
     PaePlot(flexview_core::ModelId),
     /// Show the score plot with these axes (`plot x y`).
     ScorePlot {
+        residues: bool,
         x: Option<String>,
         y: Option<String>,
     },
@@ -178,6 +194,8 @@ pub enum Tool {
     Commands,
     /// The score plot (model attributes against each other).
     Plot,
+    /// The RMSD heatmap of the last `cluster`.
+    Clusters,
 }
 
 impl Tool {
@@ -191,6 +209,7 @@ impl Tool {
             "inspector" | "properties" => Tool::Inspector,
             "commands" | "command reference" | "reference" => Tool::Commands,
             "plot" | "score plot" | "scores" => Tool::Plot,
+            "clusters" | "cluster" | "rmsd matrix" => Tool::Clusters,
             _ => return None,
         })
     }

@@ -215,6 +215,33 @@ pub fn cluster(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             }
         }
     }
+    // The matrix in cluster order (center first), for the heatmap.
+    let order: Vec<usize> = clusters
+        .iter()
+        .flat_map(|(center, members)| {
+            std::iter::once(*center).chain(members.iter().copied().filter(move |m| m != center))
+        })
+        .collect();
+    let mut starts = Vec::new();
+    let mut at = 0;
+    for (_, members) in &clusters {
+        starts.push(at);
+        at += members.len();
+    }
+    s.cluster_matrix = Some(std::sync::Arc::new(crate::ClusterMatrix {
+        ids: order.iter().map(|&i| ids[i]).collect(),
+        rmsd: order
+            .iter()
+            .flat_map(|&i| order.iter().map(move |&j| (i, j)))
+            .map(|(i, j)| matrix[i * n + j])
+            .collect(),
+        starts,
+        cutoff,
+    }));
+    s.effects.push(crate::Effect::Tool {
+        tool: crate::Tool::Clusters,
+        show: true,
+    });
     let sizes: Vec<String> = clusters
         .iter()
         .take(12)
