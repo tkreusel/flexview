@@ -637,6 +637,9 @@ impl Explorer {
             TEXT_WEAK,
         );
         // Actions fill in from the right, only when the title leaves room.
+        if rect.width() < 200.0 {
+            return;
+        }
         let mut bar = ui.new_child(
             UiBuilder::new()
                 .max_rect(Rect::from_min_max(

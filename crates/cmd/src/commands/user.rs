@@ -187,7 +187,15 @@ pub fn preset(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             "no preset matching \"{query}\" (preset list shows them)"
         ))),
         [(_, cmds), ..] if matches.len() == 1 || matches[0].0.eq_ignore_ascii_case(&query) => {
-            crate::run(s, cmds)
+            // Step by step: a step that matches nothing (ligands in a design
+            // with none) is not an error of the preset.
+            for step in cmds.split(';') {
+                match crate::run(s, step) {
+                    Err(CmdError::Failed(m)) if m.starts_with("no atoms specified") => {}
+                    other => other?,
+                }
+            }
+            Ok(())
         }
         many => Err(CmdError::Failed(format!(
             "\"{query}\" matches several presets: {}",

@@ -64,9 +64,9 @@ pub(crate) const TERMINAL_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::Backtick);
 const CMD_ID: &str = "command_line";
 
-const SIDEBAR_MIN: f32 = 220.0;
-const INSPECTOR_MIN: f32 = 260.0;
-const PANEL_MIN: f32 = 90.0;
+const SIDEBAR_MIN: f32 = 130.0;
+const INSPECTOR_MIN: f32 = 190.0;
+const PANEL_MIN: f32 = 60.0;
 /// Room left for the 3D view when a region is dragged wide.
 const VIEW_MIN_W: f32 = 240.0;
 const VIEW_MIN_H: f32 = 140.0;
@@ -112,6 +112,34 @@ struct Act {
     label: String,
     tip: String,
     kind: ActKind,
+}
+
+/// Short button text of an action shown with words.
+fn short_label(a: &Act) -> &str {
+    match &a.kind {
+        ActKind::Cmd {
+            icon: Some(Icon::Fit),
+            ..
+        } => "Fit",
+        ActKind::Cmd {
+            icon: Some(Icon::Target),
+            ..
+        } => "Reset",
+        ActKind::Cmd {
+            icon: Some(Icon::Superpose),
+            ..
+        } => "Superpose",
+        ActKind::Cmd {
+            icon: Some(Icon::ChevronLeft),
+            ..
+        } => "Prev",
+        ActKind::Cmd {
+            icon: Some(Icon::ChevronRight),
+            ..
+        } => "Next",
+        ActKind::Export => "Export",
+        _ => &a.label,
+    }
 }
 
 enum ActKind {
@@ -939,19 +967,29 @@ impl FlexviewApp {
         let text_w = |ui: &egui::Ui, s: &str| {
             ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), TEXT).size().x)
         };
-        let widths: Vec<f32> = acts
-            .iter()
-            .map(|a| match &a.kind {
-                ActKind::Cmd { icon: Some(_), .. } | ActKind::Export => 28.0,
-                ActKind::Cmd { icon: None, .. } => text_w(ui, &a.label) + 18.0,
-                ActKind::ColorMenu | ActKind::DisplayMenu => text_w(ui, &a.label) + 30.0,
-                ActKind::Gap => 14.0,
-            })
-            .collect();
         let area = egui::Rect::from_min_max(
             egui::pos2(tab.right() + 8.0, rect.top()),
             egui::pos2(rect.right() - 8.0, rect.bottom()),
         );
+        // Words on the buttons when they all fit, else icons.
+        let widths_for = |ui: &egui::Ui, words: bool| -> Vec<f32> {
+            acts.iter()
+                .map(|a| match &a.kind {
+                    ActKind::Cmd { icon: Some(_), .. } | ActKind::Export => {
+                        if words {
+                            text_w(ui, short_label(a)) + 18.0
+                        } else {
+                            28.0
+                        }
+                    }
+                    ActKind::Cmd { icon: None, .. } => text_w(ui, &a.label) + 18.0,
+                    ActKind::ColorMenu | ActKind::DisplayMenu => text_w(ui, &a.label) + 30.0,
+                    ActKind::Gap => 14.0,
+                })
+                .collect()
+        };
+        let words = widths_for(ui, true).iter().sum::<f32>() <= area.width();
+        let widths = widths_for(ui, words);
         let more_w = 30.0;
         let total = |n: usize| widths[..n].iter().sum::<f32>();
         let mut n = acts.len();
@@ -1015,7 +1053,14 @@ impl FlexviewApp {
                     );
                 }
                 ActKind::Export => {
-                    if icons::icon_button(&mut bar, Icon::Export, &a.tip, false).clicked() {
+                    let clicked = if words {
+                        tool_button(&mut bar, short_label(a))
+                            .on_hover_text(&a.tip)
+                            .clicked()
+                    } else {
+                        icons::icon_button(&mut bar, Icon::Export, &a.tip, false).clicked()
+                    };
+                    if clicked {
                         self.export.open = true;
                     }
                 }
@@ -1029,13 +1074,13 @@ impl FlexviewApp {
                                 icon: Some(icon),
                                 cmd,
                             } => {
-                                let r = icons::icon_button(
-                                    ui,
-                                    *icon,
-                                    &format!("{}\n{cmd}", a.tip),
-                                    false,
-                                );
-                                if r.clicked() {
+                                let tip = format!("{}\n{cmd}", a.tip);
+                                let clicked = if words {
+                                    tool_button(ui, short_label(a)).on_hover_text(tip).clicked()
+                                } else {
+                                    icons::icon_button(ui, *icon, &tip, false).clicked()
+                                };
+                                if clicked {
                                     out.push(cmd.clone());
                                 }
                             }
@@ -2102,6 +2147,14 @@ impl eframe::App for FlexviewApp {
             }
         }
         self.dialogs(&ctx, &mut out);
+        // Enter with the cursor nowhere goes to the command line.
+        if ctx.memory(|m| m.focused().is_none())
+            && !self.palette.open
+            && !egui::Popup::is_any_open(&ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        {
+            self.focus_terminal();
+        }
         let preview = self
             .sequence
             .preview

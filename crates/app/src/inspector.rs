@@ -251,6 +251,8 @@ impl Inspector {
         self.tab_bar(ui);
         let mut graphics = session.scene.graphics;
         egui::ScrollArea::vertical()
+            // One scroll position per tab, so switching does not carry one over.
+            .id_salt(("inspector_scroll", self.tab.label()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(4.0);
@@ -1642,6 +1644,30 @@ impl Inspector {
 
     // ---------------------------------------------------------------- Analyze
 
+    /// Residues with a selected atom, counted up to `limit` + 1 (0 when many atoms
+    /// are selected: nothing to measure then).
+    fn selected_residues(scene: &Scene, limit: usize) -> usize {
+        if scene.selection.atom_count() > 2000 {
+            return 0;
+        }
+        let mut n = 0;
+        for (id, mask) in scene.selection.iter() {
+            let Some(m) = scene.get(id) else { continue };
+            let res = &m.structure.atoms.residue;
+            let mut last = u32::MAX;
+            for (i, &on) in mask.iter().enumerate() {
+                if on && res[i] != last {
+                    last = res[i];
+                    n += 1;
+                    if n > limit {
+                        return n;
+                    }
+                }
+            }
+        }
+        n
+    }
+
     fn analyze(&mut self, ui: &mut egui::Ui, scene: &Scene, out: &mut Vec<String>) {
         let t = Target::of(scene);
         Self::target_line(ui, &t, out);
@@ -1650,9 +1676,11 @@ impl Inspector {
         section(ui, "Measure", true, |ui| {
             hint(
                 ui,
-                "Ctrl-click atoms in the 3D view (Ctrl-Shift-click adds), then measure \
-                 the selected atoms.",
+                "Ctrl-click atoms (show them first) or residues on the cartoon in the 3D \
+                 view (Ctrl-Shift-click adds), then measure; residues are measured \
+                 between their CA atoms.",
             );
+            let residues = Self::selected_residues(scene, 12);
             ui.horizontal(|ui| {
                 for (label, n, word) in [
                     ("Distance", 2, "distance"),
@@ -1661,16 +1689,29 @@ impl Inspector {
                 ] {
                     let gap = ui.spacing().item_spacing.x;
                     let w = (ui.available_width() - 2.0 * gap) / 3.0;
-                    let ok = t.atoms == n;
+                    // N atoms, or N residues (picked on the cartoon), which are
+                    // measured between their CA atoms.
+                    let by_atoms = t.atoms == n;
+                    let by_residues = !by_atoms && residues == n;
                     let r = ui
                         .add_enabled(
-                            ok,
+                            by_atoms || by_residues,
                             egui::Button::new(label).min_size(Vec2::new(w.max(40.0), 22.0)),
                         )
-                        .on_hover_text(format!("{word} sel"))
-                        .on_disabled_hover_text(format!("Select exactly {n} atoms"));
+                        .on_hover_text(if by_residues {
+                            format!("select sel & @CA; {word} sel")
+                        } else {
+                            format!("{word} sel")
+                        })
+                        .on_disabled_hover_text(format!(
+                            "Select exactly {n} atoms, or {n} residues on the cartoon"
+                        ));
                     if r.clicked() {
-                        out.push(format!("{word} sel"));
+                        if by_residues {
+                            out.push(format!("select sel & @CA; {word} sel"));
+                        } else {
+                            out.push(format!("{word} sel"));
+                        }
                     }
                 }
             });

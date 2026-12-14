@@ -2151,3 +2151,20 @@ fn explorer_command_forms() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Presets are not an error where a step matches nothing, e.g. the
+/// ligands of a model without any (the Look tab's buttons run them).
+#[test]
+fn presets_skip_empty_steps() {
+    let mut s = session();
+    run(&mut s, "open 1l2y.pdb.gz").unwrap();
+    for p in [
+        "cartoon",
+        "sticks",
+        "space-filling",
+        "plddt",
+        "publication 1",
+    ] {
+        run(&mut s, &format!("preset {p}")).unwrap_or_else(|e| panic!("preset {p}: {e}"));
+    }
+}
