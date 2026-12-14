@@ -86,6 +86,14 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             Some("reopen") => ViewerOp::Reopen,
             Some("next") => ViewerOp::Next,
             Some("previous") => ViewerOp::Previous,
+            Some("split") => ViewerOp::Split,
+            Some("unsplit") => ViewerOp::Unsplit,
+            Some("side") => ViewerOp::Side,
+            Some("link") => ViewerOp::Link(match a.take().as_deref() {
+                None | Some("on") | Some("true") => true,
+                Some("off") | Some("false") => false,
+                _ => return Err(CmdError::Usage("link on|off".into())),
+            }),
             Some("goto") => ViewerOp::Goto(
                 a.take()
                     .and_then(|n| n.parse().ok())
@@ -96,7 +104,7 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             ),
             _ => {
                 return Err(CmdError::Usage(
-                    "expected new, close, reopen, next, previous or goto N".into(),
+                    "expected new, close, reopen, next, previous, split, unsplit, side, link or goto N".into(),
                 ));
             }
         };

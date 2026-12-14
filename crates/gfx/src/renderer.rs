@@ -111,6 +111,9 @@ struct Built {
     surface_draw: SurfaceDraw,
 }
 
+/// Interactive views the renderer keeps a target for (side-by-side viewers).
+pub const VIEWS: usize = 2;
+
 const PICK_IDLE: u8 = 0;
 const PICK_PENDING: u8 = 1;
 const PICK_READY: u8 = 2;
@@ -120,6 +123,8 @@ struct PickReadback {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
     pos: [u32; 2],
+    /// The view (see [`VIEWS`]) the pick was requested in.
+    view: usize,
     /// Model per pick slot (slot - 1) when the pick was requested.
     models: Vec<ModelId>,
 }
@@ -140,8 +145,8 @@ pub struct Renderer {
     shadow_frame_buffer: wgpu::Buffer,
     shadow_frame_bind_group: wgpu::BindGroup,
     models: HashMap<ModelId, GpuModel>,
-    view: Option<Target>,
-    view_generation: u64,
+    views: [Option<Target>; VIEWS],
+    view_generations: [u64; VIEWS],
     pick: PickReadback,
     /// Models drawn this frame, by pick slot (slot - 1).
     slots: Vec<ModelId>,
@@ -379,6 +384,7 @@ impl Renderer {
             }),
             state: Arc::new(AtomicU8::new(PICK_IDLE)),
             pos: [0, 0],
+            view: 0,
             models: Vec::new(),
         };
         Renderer {
@@ -396,8 +402,8 @@ impl Renderer {
             shadow_frame_buffer,
             shadow_frame_bind_group,
             models: HashMap::new(),
-            view: None,
-            view_generation: 0,
+            views: [None, None],
+            view_generations: [0; VIEWS],
             pick,
             slots: Vec::new(),
             stats: FrameStats::default(),
@@ -449,12 +455,22 @@ impl Renderer {
     /// Changes whenever the view texture is recreated (window resize), so
     /// the app knows to re-register it with egui.
     pub fn view_generation(&self) -> u64 {
-        self.view_generation
+        self.view_generations[0]
+    }
+
+    /// [`Self::view_generation`] of view `view`.
+    pub fn view_generation_in(&self, view: usize) -> u64 {
+        self.view_generations[view]
     }
 
     /// The texture written by the last [`Self::render`].
     pub fn view_texture(&self) -> Option<&wgpu::TextureView> {
-        self.view.as_ref().map(|t| &t.out_color_view)
+        self.view_texture_in(0)
+    }
+
+    /// The texture written by the last render into view `view`.
+    pub fn view_texture_in(&self, view: usize) -> Option<&wgpu::TextureView> {
+        self.views[view].as_ref().map(|t| &t.out_color_view)
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -510,6 +526,19 @@ impl Renderer {
         scale: f32,
         pick: Option<[u32; 2]>,
     ) -> &wgpu::TextureView {
+        self.render_in(0, scene, size, scale, pick)
+    }
+
+    /// [`Self::render`] into view `view`: each of the [`VIEWS`] has its own
+    /// texture, so two viewers can be drawn in one frame.
+    pub fn render_in(
+        &mut self,
+        view: usize,
+        scene: &Scene,
+        size: [u32; 2],
+        scale: f32,
+        pick: Option<[u32; 2]>,
+    ) -> &wgpu::TextureView {
         self.activate(scene);
         self.blocking_surfaces = false;
         let size = [size[0].max(1), size[1].max(1)];
@@ -518,17 +547,16 @@ impl Renderer {
         } else {
             1
         };
-        if self
-            .view
+        if self.views[view]
             .as_ref()
             .is_none_or(|t| t.size != size || t.samples != samples)
         {
             self.pipelines(samples);
             let target = Target::new(&self.device, &self.pipelines[&samples], size);
-            self.view = Some(target);
-            self.view_generation += 1;
+            self.views[view] = Some(target);
+            self.view_generations[view] += 1;
         }
-        let target = self.view.take().expect("view target");
+        let target = self.views[view].take().expect("view target");
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -567,6 +595,7 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         if let Some(p) = pick {
             self.pick.pos = p;
+            self.pick.view = view;
             self.pick.models.clone_from(&self.slots);
             self.pick.state.store(PICK_PENDING, Ordering::Release);
             let state = self.pick.state.clone();
@@ -580,14 +609,26 @@ impl Renderer {
                     );
                 });
         }
-        self.view = Some(target);
-        &self.view.as_ref().expect("view target").out_color_view
+        self.views[view] = Some(target);
+        &self.views[view]
+            .as_ref()
+            .expect("view target")
+            .out_color_view
     }
 
     /// The result of the last pick request, once the GPU has delivered it:
     /// `Some((pixel, hit))`, where `hit` is None over the background.
     pub fn poll_pick(&mut self) -> Option<([u32; 2], Option<Hit>)> {
+        self.poll_pick_in(0)
+    }
+
+    /// [`Self::poll_pick`] for a pick requested in view `view`; a result that
+    /// belongs to another view stays for that view to collect.
+    pub fn poll_pick_in(&mut self, view: usize) -> Option<([u32; 2], Option<Hit>)> {
         let _ = self.device.poll(wgpu::PollType::Poll);
+        if self.pick.view != view && self.pick.state.load(Ordering::Acquire) == PICK_READY {
+            return None;
+        }
         match self.pick.state.load(Ordering::Acquire) {
             PICK_READY => {
                 let raw: Option<[u16; 4]> = {

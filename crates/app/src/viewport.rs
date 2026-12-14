@@ -26,6 +26,9 @@ const ROTATE_SPEED: f32 = 0.008;
 
 pub struct Viewport {
     renderer: Option<Rc<RefCell<Renderer>>>,
+    /// Which of the renderer's view targets this viewport draws into (one per
+    /// side-by-side viewer).
+    slot: usize,
     /// Pixel size of the view, shared with the `save` image saver.
     pub view_size: Rc<Cell<[u32; 2]>>,
     texture: Option<(egui::TextureId, u64)>,
@@ -45,9 +48,10 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    pub fn new(renderer: Option<Rc<RefCell<Renderer>>>) -> Self {
+    pub fn new(renderer: Option<Rc<RefCell<Renderer>>>, slot: usize) -> Self {
         Viewport {
             renderer,
+            slot,
             view_size: Rc::new(Cell::new([1200, 900])),
             texture: None,
             hover: None,
@@ -66,6 +70,12 @@ impl Viewport {
         self.hit_now = None;
         self.last_pick_key = 0;
         self.context_hit = None;
+    }
+
+    /// Use `other`'s size cell, so `save` sees the size of whichever of the
+    /// two is focused.
+    pub fn share_view_size(&mut self, other: &Viewport) {
+        self.view_size = other.view_size.clone();
     }
 
     pub fn renderer(&self) -> Option<&Rc<RefCell<Renderer>>> {
@@ -91,6 +101,7 @@ impl Viewport {
         frame: &eframe::Frame,
         scene: &mut Scene,
         marked: Option<(ModelId, u32)>,
+        focused: bool,
     ) -> Vec<String> {
         let mut commands = Vec::new();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -102,7 +113,9 @@ impl Viewport {
             ((rect.width() * ppp).round() as u32).max(1),
             ((rect.height() * ppp).round() as u32).max(1),
         ];
-        self.view_size.set(size_px);
+        if focused {
+            self.view_size.set(size_px);
+        }
         scene.camera.aspect = rect.width() / rect.height().max(1.0);
         let painter = ui.painter_at(rect);
 
@@ -121,7 +134,7 @@ impl Viewport {
         };
         let mut r = renderer.borrow_mut();
 
-        if let Some(result) = r.poll_pick() {
+        if let Some(result) = r.poll_pick_in(self.slot) {
             self.hover = Some(result);
         }
         let pointer_px = response.hover_pos().map(|p| {
@@ -147,9 +160,9 @@ impl Viewport {
             }
         }
 
-        r.render(scene, size_px, ppp, pick);
-        if let (Some(rs), Some(view)) = (frame.wgpu_render_state(), r.view_texture()) {
-            let generation = r.view_generation();
+        r.render_in(self.slot, scene, size_px, ppp, pick);
+        if let (Some(rs), Some(view)) = (frame.wgpu_render_state(), r.view_texture_in(self.slot)) {
+            let generation = r.view_generation_in(self.slot);
             let mut egui_renderer = rs.renderer.write();
             match self.texture {
                 Some((id, g)) if g == generation => {

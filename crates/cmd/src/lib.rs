@@ -191,6 +191,15 @@ pub enum ViewerOp {
     Reopen,
     Next,
     Previous,
+    /// Split the editor: an empty viewer on the right (or a new one in the
+    /// other group when already split).
+    Split,
+    /// Join the two groups into one.
+    Unsplit,
+    /// Move the active viewer to the other group.
+    Side,
+    /// Link the cameras of the two viewers.
+    Link(bool),
     /// Show viewer number n (1 is the first tab).
     Goto(usize),
 }

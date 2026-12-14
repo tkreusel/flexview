@@ -67,6 +67,8 @@ pub(crate) const CLOSE_VIEWER_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
 pub(crate) const REOPEN_VIEWER_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
+pub(crate) const SPLIT_VIEWER_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Backslash);
 pub(crate) const NEXT_VIEWER_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);
 pub(crate) const PREV_VIEWER_SHORTCUT: KeyboardShortcut =
@@ -79,6 +81,8 @@ const PANEL_MIN: f32 = 60.0;
 /// Room left for the 3D view when a region is dragged wide.
 const VIEW_MIN_W: f32 = 240.0;
 const VIEW_MIN_H: f32 = 140.0;
+/// Least width of a side-by-side viewer.
+const GROUP_MIN_W: f32 = 260.0;
 const TITLE_H: f32 = 35.0;
 const STATUS_H: f32 = 24.0;
 const TAB_H: f32 = 35.0;
@@ -163,7 +167,16 @@ enum ActKind {
 
 pub struct FlexviewApp {
     pub(crate) session: Session,
-    pub(crate) viewport: Viewport,
+    /// One per side-by-side group (index = group).
+    viewports: [Viewport; 2],
+    /// Cameras of the two viewers follow each other.
+    pub(crate) link_views: bool,
+    /// Focused group and camera at the last sync, to see what changed.
+    last_camera: Option<(usize, flexview_core::camera::Camera)>,
+    /// Where each group was drawn last frame (a press there focuses it) and
+    /// where its tab strip was (tabs are dragged between strips).
+    group_rects: [egui::Rect; 2],
+    strip_rects: [egui::Rect; 2],
     sequence: crate::sequence::SequenceView,
     pae_plot: crate::pae_plot::PaePlot,
     pub(crate) score_plot: crate::plot::ScorePlot,
@@ -239,7 +252,9 @@ impl FlexviewApp {
                 format!("{} ({:?})", info.name, info.backend),
             )))
         });
-        let viewport = Viewport::new(renderer.clone());
+        let viewport = Viewport::new(renderer.clone(), 0);
+        let mut second = Viewport::new(renderer.clone(), 1);
+        second.share_view_size(&viewport);
         match renderer {
             Some(r) => {
                 session.image_saver = Some(Box::new(WindowSaver {
@@ -289,7 +304,11 @@ impl FlexviewApp {
 
         FlexviewApp {
             session,
-            viewport,
+            viewports: [viewport, second],
+            link_views: false,
+            last_camera: None,
+            group_rects: [egui::Rect::NOTHING; 2],
+            strip_rects: [egui::Rect::NOTHING; 2],
             sequence: Default::default(),
             pae_plot: Default::default(),
             score_plot: Default::default(),
@@ -453,10 +472,16 @@ impl FlexviewApp {
             AppAction::ResetLayout => self.reset_layout(),
             AppAction::CommandReference => self.reference.open = true,
             AppAction::NewViewer => self.new_viewer(),
-            AppAction::CloseViewer => self.close_viewer(self.tabs.active),
+            AppAction::CloseViewer => self.close_active_viewer(),
             AppAction::ReopenViewer => self.reopen_viewer(),
             AppAction::NextViewer => self.cycle_viewer(1),
             AppAction::PreviousViewer => self.cycle_viewer(-1),
+            AppAction::SplitViewer => self.split_viewer(),
+            AppAction::UnsplitViewers => self.unsplit_viewers(),
+            AppAction::MoveViewerToSide => self.move_viewer_to_side(),
+            AppAction::LinkViews => self.set_link_views(!self.link_views),
+            AppAction::FocusLeftViewer => self.focus_group(0),
+            AppAction::FocusRightViewer => self.focus_group(1),
             AppAction::QuickOpen => self.palette.show_mode(false, self.explorer.root()),
         }
     }
@@ -477,11 +502,15 @@ impl FlexviewApp {
                     use flexview_cmd::ViewerOp;
                     match op {
                         ViewerOp::New => self.new_viewer(),
-                        ViewerOp::Close => self.close_viewer(self.tabs.active),
+                        ViewerOp::Close => self.close_active_viewer(),
                         ViewerOp::Reopen => self.reopen_viewer(),
                         ViewerOp::Next => self.cycle_viewer(1),
                         ViewerOp::Previous => self.cycle_viewer(-1),
-                        ViewerOp::Goto(n) => self.switch_viewer(n - 1),
+                        ViewerOp::Split => self.split_viewer(),
+                        ViewerOp::Unsplit => self.unsplit_viewers(),
+                        ViewerOp::Side => self.move_viewer_to_side(),
+                        ViewerOp::Link(on) => self.set_link_views(on),
+                        ViewerOp::Goto(n) => self.focus_viewer(self.tabs.focused, n - 1),
                     }
                 }
                 Effect::ModelTable(table) => {
@@ -629,10 +658,17 @@ impl FlexviewApp {
 
     // ------------------------------------------------------------ Viewers
 
+    /// The viewport of the focused group.
+    pub(crate) fn viewport(&self) -> &Viewport {
+        &self.viewports[self.tabs.focused]
+    }
+
     /// Drop what refers to the viewer that was showing: hover, drag
     /// previews, the PAE window's model.
     fn viewer_changed(&mut self) {
-        self.viewport.reset_hover();
+        for v in &mut self.viewports {
+            v.reset_hover();
+        }
         self.sequence.hovered = None;
         self.sequence.preview = None;
         self.pae_plot.hovered = None;
@@ -642,7 +678,7 @@ impl FlexviewApp {
     }
 
     fn forget_in_renderer(&mut self, gone: Option<flexview_core::SceneUid>) {
-        if let (Some(uid), Some(r)) = (gone, self.viewport.renderer()) {
+        if let (Some(uid), Some(r)) = (gone, self.viewport().renderer()) {
             r.borrow_mut().forget_scene(uid);
         }
     }
@@ -652,10 +688,36 @@ impl FlexviewApp {
         self.viewer_changed();
     }
 
-    pub(crate) fn close_viewer(&mut self, i: usize) {
-        let gone = self.tabs.close(i, &mut self.session);
+    /// A new empty viewer in the other group: the second group is made
+    /// first when the editor is not split yet.
+    pub(crate) fn new_viewer_to_side(&mut self) {
+        self.tabs.split(&mut self.session);
+        self.viewer_changed();
+    }
+
+    pub(crate) fn split_viewer(&mut self) {
+        self.new_viewer_to_side();
+    }
+
+    pub(crate) fn unsplit_viewers(&mut self) {
+        self.tabs.unsplit(&mut self.session);
+        self.viewer_changed();
+    }
+
+    pub(crate) fn move_viewer_to_side(&mut self) {
+        let (g, i) = (self.tabs.focused, self.tabs.active());
+        self.tabs.move_to_side(g, i, &mut self.session);
+        self.viewer_changed();
+    }
+
+    pub(crate) fn close_viewer(&mut self, g: usize, i: usize) {
+        let gone = self.tabs.close(g, i, &mut self.session);
         self.forget_in_renderer(gone);
         self.viewer_changed();
+    }
+
+    pub(crate) fn close_active_viewer(&mut self) {
+        self.close_viewer(self.tabs.focused, self.tabs.active());
     }
 
     pub(crate) fn reopen_viewer(&mut self) {
@@ -670,35 +732,89 @@ impl FlexviewApp {
         }
     }
 
-    fn switch_viewer(&mut self, i: usize) {
-        if self.tabs.switch(i, &mut self.session) {
+    /// Show tab `i` of group `g` and focus the group.
+    fn focus_viewer(&mut self, g: usize, i: usize) {
+        if self.tabs.focus_tab(g, i, &mut self.session) {
             self.viewer_changed();
         }
+    }
+
+    /// Focus a group (Ctrl+1, Ctrl+2, or a click in it).
+    pub(crate) fn focus_group(&mut self, g: usize) {
+        if self.tabs.focus_group(g, &mut self.session) {
+            self.viewer_changed();
+        }
+    }
+
+    /// Cameras of the two viewers follow each other (or not).
+    pub(crate) fn set_link_views(&mut self, on: bool) {
+        self.link_views = on;
+        // Start from the focused camera the next time.
+        self.last_camera = None;
+    }
+
+    /// While linked, a camera change in the focused viewer is copied to the
+    /// other one (keeping its own aspect ratio). Switching the focus
+    /// changes nothing.
+    fn sync_linked_cameras(&mut self) {
+        if !self.link_views || self.tabs.groups() < 2 {
+            self.last_camera = None;
+            return;
+        }
+        let focused = self.tabs.focused;
+        let cam = self.session.scene.camera;
+        match self.last_camera {
+            Some((g, c)) if g == focused && c == cam => return,
+            Some((g, _)) if g != focused => {
+                self.last_camera = Some((focused, cam));
+                return;
+            }
+            _ => {}
+        }
+        if let Some(other) = self.tabs.other(focused) {
+            if let Some(scene) = self.tabs.parked_scene_mut(other) {
+                let aspect = scene.camera.aspect;
+                scene.camera = cam;
+                scene.camera.aspect = aspect;
+            }
+        }
+        self.last_camera = Some((focused, cam));
     }
 
     fn apply_tab_events(&mut self, events: Vec<TabEvent>) {
         for e in events {
             match e {
-                TabEvent::Switch(i) => self.switch_viewer(i),
-                TabEvent::Close(i) => self.close_viewer(i),
-                TabEvent::CloseOthers(keep) => {
-                    // Keep the tab; closing others from the right keeps indices valid.
-                    self.switch_viewer(keep);
-                    for i in (0..self.tabs.len()).rev() {
-                        if i != self.tabs.active {
-                            self.close_viewer(i);
+                TabEvent::Switch { g, i } => self.focus_viewer(g, i),
+                TabEvent::Close { g, i } => self.close_viewer(g, i),
+                TabEvent::CloseOthers { g, i } => {
+                    // Keep the tab; closing the others from the right keeps indices valid.
+                    self.focus_viewer(g, i);
+                    for j in (0..self.tabs.len_in(g)).rev() {
+                        if j != self.tabs.active() {
+                            self.close_viewer(g, j);
                         }
                     }
                 }
-                TabEvent::CloseRight(i) => {
-                    for j in ((i + 1)..self.tabs.len()).rev() {
-                        self.close_viewer(j);
+                TabEvent::CloseRight { g, i } => {
+                    for j in ((i + 1)..self.tabs.len_in(g)).rev() {
+                        self.close_viewer(g, j);
                     }
                 }
-                TabEvent::New => self.new_viewer(),
+                TabEvent::New { g } => {
+                    self.tabs.new_tab_in(g, &mut self.session);
+                    self.viewer_changed();
+                }
                 TabEvent::Reopen => self.reopen_viewer(),
-                TabEvent::Rename(i, name) => self.tabs.rename(i, name),
-                TabEvent::Reorder { from, to } => self.tabs.reorder(from, to),
+                TabEvent::Rename { g, i, name } => self.tabs.rename(g, i, name),
+                TabEvent::Reorder { g, from, to } => self.tabs.reorder(g, from, to),
+                TabEvent::MoveTo { g, i, to } => {
+                    self.tabs.move_tab(g, i, to, &mut self.session);
+                    self.viewer_changed();
+                }
+                TabEvent::ToSide { g, i } => {
+                    self.tabs.move_to_side(g, i, &mut self.session);
+                    self.viewer_changed();
+                }
             }
         }
     }
@@ -1069,6 +1185,10 @@ impl FlexviewApp {
                             s.push_str(&text);
                             self.set_input(s);
                         }
+                        explorer::Event::RunToSide(c) => {
+                            self.new_viewer_to_side();
+                            out.push(c);
+                        }
                         explorer::Event::RunInNewViewer(c) => {
                             self.new_viewer();
                             out.push(c);
@@ -1198,17 +1318,114 @@ impl FlexviewApp {
         ]
     }
 
-    fn editor_tabs(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+    /// One side-by-side group: its tab bar and its 3D view. The focused
+    /// group draws the scene in the session; the other draws its parked one.
+    fn group_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        g: usize,
+        frame: &mut eframe::Frame,
+        out: &mut Vec<String>,
+    ) {
+        self.group_rects[g] = ui.available_rect_before_wrap();
+        egui::Panel::top(("editor_tabs", g))
+            .frame(Frame::new().fill(PANEL))
+            .resizable(false)
+            .exact_size(TAB_H)
+            .show(ui, |ui| self.group_bar(ui, g, out));
+        let focused = g == self.tabs.focused;
+        let marked = self
+            .pae_plot
+            .hovered
+            .or(self.sequence.hovered)
+            .or(self.score_plot.hovered.filter(|_| self.plot_visible()));
+        let commands = if focused {
+            self.viewports[g].show(ui, frame, &mut self.session.scene, marked, true)
+        } else if let Some(scene) = self.tabs.parked_scene_mut(g) {
+            self.viewports[g].show(ui, frame, scene, None, false)
+        } else {
+            Vec::new()
+        };
+        out.extend(commands);
+        if focused && self.tabs.groups() > 1 {
+            // Which viewer the inspector and commands act on.
+            ui.painter().rect_stroke(
+                self.viewports[g].rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, ACCENT.gamma_multiply(0.7)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    /// The tab bar of group `g`: its viewer tabs, split / link / merge
+    /// controls at the right end, and (in the focused group only) the
+    /// actions of the 3D view.
+    fn group_bar(&mut self, ui: &mut egui::Ui, g: usize, out: &mut Vec<String>) {
         let rect = ui.max_rect();
-        // The viewer tabs take what they want, up to 60% of the bar; the
-        // actions get the rest.
-        let views = self.tabs.views(&self.session);
+        let focused = g == self.tabs.focused;
+        let groups = self.tabs.groups();
+        self.strip_rects[g] = rect;
+        // Controls at the right end.
+        let ctrl_w = if groups == 1 { 34.0 } else { 62.0 };
+        let mut controls = ui.new_child(
+            UiBuilder::new()
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(rect.right() - ctrl_w, rect.top()),
+                    rect.max,
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        controls.spacing_mut().item_spacing.x = 0.0;
+        controls.add_space(4.0);
+        if groups == 1 {
+            if icons::icon_button(
+                &mut controls,
+                Icon::SplitView,
+                "Split the view: a second viewer on the right (Ctrl+\\)",
+                false,
+            )
+            .clicked()
+            {
+                self.split_viewer();
+            }
+        } else {
+            if icons::icon_button(
+                &mut controls,
+                Icon::MergeView,
+                "Join the two groups into one (tabs side by side again)",
+                false,
+            )
+            .clicked()
+            {
+                self.unsplit_viewers();
+            }
+            let tip = if self.link_views {
+                "Cameras are linked: rotating or zooming one viewer moves the other. Click to unlink"
+            } else {
+                "Link the cameras of both viewers (compare superposed models)"
+            };
+            if icons::icon_button(&mut controls, Icon::Link, tip, self.link_views).clicked() {
+                self.set_link_views(!self.link_views);
+            }
+        }
+        let inner =
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - ctrl_w, rect.bottom()));
+        // The viewer tabs take what they want, up to 60% of the bar in the
+        // focused group (the actions get the rest).
+        let views = self.tabs.views(&self.session, g);
         let wanted = self.tabs.wanted_width(ui, &views);
-        let tabs_w = wanted.min(rect.width() * 0.6);
-        let tabs_area = egui::Rect::from_min_size(rect.min, Vec2::new(tabs_w, rect.height()));
-        let events = self.tabs.show(ui, tabs_area, &views);
+        let tabs_w = wanted.min(inner.width() * if focused { 0.6 } else { 1.0 });
+        let tabs_area = egui::Rect::from_min_size(inner.min, Vec2::new(tabs_w, inner.height()));
+        let events = self
+            .tabs
+            .show(ui, g, tabs_area, &views, focused, &self.strip_rects);
         self.apply_tab_events(events);
-        let tab = egui::Rect::from_min_size(rect.min, Vec2::new(tabs_w, rect.height()));
+        if !focused || g != self.tabs.focused {
+            return;
+        }
+        let rect = inner;
+        let tab = tabs_area;
 
         // Actions on the right, those that do not fit in the overflow menu.
         let acts = self.editor_actions();
@@ -1446,7 +1663,7 @@ impl FlexviewApp {
                 } else {
                     format!("{shown} of {total} models shown")
                 };
-                let st = &self.viewport.stats;
+                let st = &self.viewport().stats;
                 let r = cell(ui, None, &models, TEXT_WEAK, true).on_hover_text(format!(
                     "Drawn: {} atoms, {} bonds, {} triangles\nClick to show the models",
                     widgets::thousands(st.atoms),
@@ -1503,7 +1720,7 @@ impl FlexviewApp {
                     out.push("stop".into());
                 }
             }
-            if self.viewport.busy {
+            if self.viewport().busy {
                 cell(ui, None, "Computing surfaces…", theme::WARN, false);
             }
             if !self.session.watches.is_empty() {
@@ -1529,7 +1746,7 @@ impl FlexviewApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                if let Some(r) = self.viewport.renderer() {
+                if let Some(r) = self.viewport().renderer() {
                     cell(ui, None, r.borrow().adapter_info(), TEXT_FAINT, false);
                 }
             });
@@ -1667,7 +1884,7 @@ impl FlexviewApp {
                 self.terminal(ui);
             }
             PanelTab::Sequence => {
-                let hovered_3d = self.viewport.hovered_residue(&self.session.scene);
+                let hovered_3d = self.viewport().hovered_residue(&self.session.scene);
                 let mut result = (Vec::new(), None);
                 Frame::new()
                     .inner_margin(Margin::symmetric(10, 4))
@@ -1949,7 +2166,7 @@ impl FlexviewApp {
         let Some(series) = self.session.scene.series.clone() else {
             return;
         };
-        let rect = self.viewport.rect;
+        let rect = self.viewport().rect;
         if !rect.is_positive() {
             return;
         }
@@ -2058,7 +2275,7 @@ impl FlexviewApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, out: &mut Vec<String>) {
-        let view_px = self.viewport.view_size.get();
+        let view_px = self.viewport().view_size.get();
         let actions = [
             self.fetch.show(ctx),
             self.export.show(ctx, &self.session, view_px),
@@ -2094,11 +2311,20 @@ impl FlexviewApp {
         if hit(&NEXT_VIEWER_SHORTCUT) {
             self.cycle_viewer(1);
         }
+        if hit(&SPLIT_VIEWER_SHORTCUT) {
+            self.split_viewer();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num1)) {
+            self.focus_group(0);
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num2)) {
+            self.focus_group(1);
+        }
         if hit(&NEW_VIEWER_SHORTCUT) {
             self.new_viewer();
         }
         if hit(&CLOSE_VIEWER_SHORTCUT) {
-            self.close_viewer(self.tabs.active);
+            self.close_active_viewer();
         }
         // Alt+1 … Alt+9 jump to a viewer.
         for (n, key) in [
@@ -2116,7 +2342,7 @@ impl FlexviewApp {
         .enumerate()
         {
             if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, key)) {
-                self.switch_viewer(n);
+                self.focus_viewer(self.tabs.focused, n);
             }
         }
         if hit(&EXPORT_SHORTCUT) {
@@ -2201,6 +2427,17 @@ impl eframe::App for FlexviewApp {
             }
         }
         self.shortcuts(&ctx, &mut out);
+        // A press in the other side-by-side group focuses it, before anything is
+        // drawn, so what the press does acts on that viewer.
+        if self.tabs.groups() > 1 && ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                if let Some(g) = (0..2).find(|&g| self.group_rects[g].contains(p)) {
+                    if g != self.tabs.focused {
+                        self.focus_group(g);
+                    }
+                }
+            }
+        }
         // Undo / redo, unless a text field has the keys (an empty command
         // line passes them on).
         let focus = ctx.memory(|m| m.focused());
@@ -2311,13 +2548,24 @@ impl eframe::App for FlexviewApp {
                 ui.take_available_space();
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), TAB_H), Sense::hover());
-                ui.painter().text(
+                let title_rect = ui.painter().text(
                     egui::pos2(rect.left() + 20.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     "INSPECTOR",
                     FontId::new(11.0, theme::strong_family()),
                     TEXT_WEAK,
                 );
+                if self.tabs.groups() > 1 {
+                    // Two viewers are open: say which one the controls act on.
+                    let name = self.tabs.focused_title(&self.session);
+                    ui.painter().with_clip_rect(rect).text(
+                        egui::pos2(title_rect.right() + 8.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("· {name}"),
+                        FontId::proportional(12.0),
+                        TEXT_FAINT,
+                    );
+                }
                 Frame::new()
                     .inner_margin(Margin::symmetric(10, 0))
                     .show(ui, |ui| {
@@ -2471,25 +2719,33 @@ impl eframe::App for FlexviewApp {
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             theme::content_style(ui);
-            egui::Panel::top("editor_tabs")
-                .frame(Frame::new().fill(PANEL))
-                .resizable(false)
-                .exact_size(TAB_H)
-                .show(ui, |ui| self.editor_tabs(ui, &mut out));
-            let marked = self
-                .pae_plot
-                .hovered
-                .or(self.sequence.hovered)
-                .or(self.score_plot.hovered.filter(|_| self.plot_visible()));
-            out.extend(
-                self.viewport
-                    .show(ui, frame, &mut self.session.scene, marked),
-            );
+            if self.tabs.groups() < 2 {
+                self.group_ui(ui, 0, frame, &mut out);
+            } else {
+                // Two groups side by side with a draggable edge between them.
+                theme::sash_style(ui);
+                let avail = ui.available_width();
+                egui::Panel::left(("editor_group", epoch))
+                    .frame(Frame::new())
+                    .default_size(avail / 2.0)
+                    .size_range(Rangef::new(
+                        GROUP_MIN_W,
+                        (avail - GROUP_MIN_W).max(GROUP_MIN_W),
+                    ))
+                    .show(ui, |ui| {
+                        theme::content_style(ui);
+                        ui.take_available_space();
+                        self.group_ui(ui, 0, frame, &mut out);
+                    });
+                theme::content_style(ui);
+                self.group_ui(ui, 1, frame, &mut out);
+            }
         });
         self.series_bar(&ctx, &mut out);
         for c in out {
             self.execute(&c);
         }
+        self.sync_linked_cameras();
 
         if !self.startup.is_empty() {
             // The viewport has its real size now; `view` fits it.

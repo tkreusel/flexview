@@ -49,6 +49,12 @@ pub enum AppAction {
     ReopenViewer,
     NextViewer,
     PreviousViewer,
+    SplitViewer,
+    UnsplitViewers,
+    MoveViewerToSide,
+    LinkViews,
+    FocusLeftViewer,
+    FocusRightViewer,
 }
 
 /// The palette's list of app actions: label and shortcut.
@@ -68,6 +74,28 @@ pub const ACTIONS: &[(&str, &str, AppAction)] = &[
         "Viewer: Previous Viewer",
         "Ctrl+Shift+Tab",
         AppAction::PreviousViewer,
+    ),
+    (
+        "Viewer: Split Viewer Right",
+        "Ctrl+\\",
+        AppAction::SplitViewer,
+    ),
+    ("Viewer: Join Viewer Groups", "", AppAction::UnsplitViewers),
+    (
+        "Viewer: Move Viewer to Other Side",
+        "",
+        AppAction::MoveViewerToSide,
+    ),
+    ("Viewer: Link Cameras (on/off)", "", AppAction::LinkViews),
+    (
+        "Viewer: Focus Left Viewer",
+        "Ctrl+1",
+        AppAction::FocusLeftViewer,
+    ),
+    (
+        "Viewer: Focus Right Viewer",
+        "Ctrl+2",
+        AppAction::FocusRightViewer,
     ),
     ("File: Fetch by ID…", "Ctrl+F", AppAction::Fetch),
     ("File: Save Session…", "Ctrl+S", AppAction::SaveSession),

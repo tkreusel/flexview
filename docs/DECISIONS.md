@@ -384,3 +384,21 @@ model #1, so the old key (model id, revision) would have shown the wrong
 structure. Closing keeps the scene for Ctrl+Shift+T rather than asking
 "discard?". Tabs are not saved with the layout (a project is a folder,
 sessions hold one scene).
+
+## 2026-12-14: Side-by-side viewers keep one focused scene in the session
+
+A split shows two viewers at once, but commands, the inspector, the model list
+and the sequence viewer still work on `session.scene`, which is the scene of
+the **focused** group; the other group is drawn from its parked scene. Focus
+follows presses (checked before drawing, from last frame's group rectangles) so
+a click acts on the viewer it landed in. This costs a swap on focus change and
+keeps every command and panel unaware of groups. Two viewers need two render
+targets, so the renderer has `VIEWS` = 2 targets, and a pick belongs to the view
+it was requested in. At most two groups, side by side: the Inspector and
+the side bar already take most of the width, a third would be cramped; the
+other regions can be collapsed (Ctrl+B, Ctrl+I, Ctrl+J) when room is needed.
+Cameras are linked by copying the focused camera after each frame, not by
+sharing one, so each viewer keeps its own aspect ratio and unlinking leaves both
+where they are. Splitting makes an empty viewer rather than a copy, because a
+scene cannot be cloned cheaply and what one wants to compare is usually
+different files.

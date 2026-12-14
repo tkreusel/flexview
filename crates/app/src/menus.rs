@@ -9,7 +9,7 @@ use crate::app::{
     CLOSE_VIEWER_SHORTCUT, EXPLORER_SHORTCUT, EXPORT_SHORTCUT, FETCH_SHORTCUT, FlexviewApp,
     INSPECTOR_SHORTCUT, MODELS_SHORTCUT, NEW_VIEWER_SHORTCUT, OPEN_FOLDER_SHORTCUT, OPEN_SHORTCUT,
     PALETTE_SHORTCUT, PANEL_SHORTCUT, PanelTab, QUICK_OPEN_SHORTCUT, REOPEN_VIEWER_SHORTCUT,
-    SAVE_SHORTCUT, SIDEBAR_SHORTCUT, SidebarView, TERMINAL_SHORTCUT,
+    SAVE_SHORTCUT, SIDEBAR_SHORTCUT, SPLIT_VIEWER_SHORTCUT, SidebarView, TERMINAL_SHORTCUT,
 };
 use crate::inspector::{PRESETS, Tab};
 use crate::models::{color_menu, display_menu};
@@ -49,10 +49,10 @@ impl FlexviewApp {
             ui.close();
             self.new_viewer();
         }
-        ui.add_enabled_ui(self.tabs.len() > 1, |ui| {
+        ui.add_enabled_ui(self.tabs.total() > 1, |ui| {
             if shortcut_button(ui, "Close Viewer", &CLOSE_VIEWER_SHORTCUT) {
                 ui.close();
-                self.close_viewer(self.tabs.active);
+                self.close_active_viewer();
             }
         });
         ui.add_enabled_ui(self.tabs.can_reopen(), |ui| {
@@ -517,6 +517,43 @@ not opening or closing models, or the camera",
             self.palette.show_mode(true, root.as_deref());
         }
         ui.separator();
+        ui.label(theme::section_label("Viewers"));
+        let split = self.tabs.groups() > 1;
+        if ui
+            .add(
+                egui::Button::new(if split {
+                    "Join viewer groups"
+                } else {
+                    "Split viewer right"
+                })
+                .shortcut_text(ui.ctx().format_shortcut(&SPLIT_VIEWER_SHORTCUT)),
+            )
+            .clicked()
+        {
+            ui.close();
+            if split {
+                self.unsplit_viewers();
+            } else {
+                self.split_viewer();
+            }
+        }
+        ui.add_enabled_ui(self.tabs.total() > 1, |ui| {
+            if ui.button("Move viewer to the other side").clicked() {
+                ui.close();
+                self.move_viewer_to_side();
+            }
+        });
+        ui.add_enabled_ui(split, |ui| {
+            let mut link = self.link_views;
+            if ui
+                .checkbox(&mut link, "Link cameras of both viewers")
+                .on_hover_text("ui viewer link on|off")
+                .changed()
+            {
+                self.set_link_views(link);
+            }
+        });
+        ui.separator();
         ui.label(theme::section_label("Side bar"));
         let mut explorer = self.sidebar_open && self.sidebar_view == SidebarView::Explorer;
         if ui
@@ -812,7 +849,7 @@ not opening or closing models, or the camera",
         ] {
             ui.label(RichText::new(line).color(TEXT_WEAK));
         }
-        if let Some(r) = self.viewport.renderer() {
+        if let Some(r) = self.viewport().renderer() {
             ui.separator();
             ui.label(
                 RichText::new(format!("GPU: {}", r.borrow().adapter_info()))

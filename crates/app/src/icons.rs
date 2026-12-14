@@ -48,6 +48,11 @@ pub enum Icon {
     Trash,
     More,
     Terminal,
+    /// Two views side by side (split the editor), and joining them.
+    SplitView,
+    MergeView,
+    /// Two chain links (cameras of both viewers follow each other).
+    Link,
     Minimize,
     Maximize,
     Restore,
@@ -256,6 +261,19 @@ pub fn paint(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
             for x in [3.5, 8.0, 12.5] {
                 dot(x, 8.0, 1.1);
             }
+        }
+        Icon::SplitView => {
+            rect(1.5, 2.5, 14.5, 13.5, 1.5);
+            line(&[(8.0, 2.5), (8.0, 13.5)]);
+        }
+        Icon::MergeView => {
+            rect(1.5, 2.5, 14.5, 13.5, 1.5);
+            line(&[(4.5, 6.0), (6.8, 8.0), (4.5, 10.0)]);
+            line(&[(11.5, 6.0), (9.2, 8.0), (11.5, 10.0)]);
+        }
+        Icon::Link => {
+            rect(1.5, 5.5, 9.0, 10.5, 2.5);
+            rect(7.0, 5.5, 14.5, 10.5, 2.5);
         }
         Icon::Minimize => line(&[(3.0, 8.5), (13.0, 8.5)]),
         Icon::Maximize => rect(3.5, 3.5, 12.5, 12.5, 0.0),

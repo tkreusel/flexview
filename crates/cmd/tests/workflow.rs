@@ -2180,6 +2180,11 @@ fn ui_viewer_commands() {
         ("ui viewer reopen", ViewerOp::Reopen),
         ("ui viewer next", ViewerOp::Next),
         ("ui viewer previous", ViewerOp::Previous),
+        ("ui viewer split", ViewerOp::Split),
+        ("ui viewer unsplit", ViewerOp::Unsplit),
+        ("ui viewer side", ViewerOp::Side),
+        ("ui viewer link on", ViewerOp::Link(true)),
+        ("ui viewer link off", ViewerOp::Link(false)),
         ("ui viewer goto 2", ViewerOp::Goto(2)),
     ] {
         run(&mut s, c).unwrap();

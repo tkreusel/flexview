@@ -125,6 +125,15 @@ Regions and sizes:
   every selected file (parallel read); a folder's context menu opens all
   its structures with one glob per extension (`[` escaped as `[[]`). A dot
   marks files already open (matched by file name = model name).
+- Side by side: `Tabs` has up to two groups, the session holds the scene of the
+  *focused* group's active tab and the other group's scene is drawn from its
+  parked state (`Tabs::parked_scene_mut`). Every structural change is park ->
+  edit -> load, never a partial swap. Each group has its own `Viewport` that
+  draws into its own target of the renderer (`Renderer::render_in(view, …)`,
+  `VIEWS` = 2; picks are tagged with their view). A press inside the other
+  group focuses it before anything is drawn (`group_rects` of the last frame),
+  so what the press does acts on that viewer. Linked cameras copy the
+  focused camera after each frame (`sync_linked_cameras`).
 - Viewer tabs (`tabs.rs`): the session always holds the scene of the showing
   tab (so commands and panels need no idea of tabs); other tabs park their
   `Scene`, undo stack and cluster map in `Tabs` and are swapped in on switch.

@@ -274,6 +274,8 @@ pub enum Event {
     Insert(String),
     /// Run a command in a new viewer tab (`open …`).
     RunInNewViewer(String),
+    /// Run a command in a new viewer in the other side-by-side group.
+    RunToSide(String),
     OpenFolderDialog,
     FetchDialog,
 }
@@ -1017,6 +1019,14 @@ impl Explorer {
                 if ui.button(label).on_hover_text(&c).clicked() {
                     ui.close();
                     ev.push(Event::Run(c.clone()));
+                }
+                if ui
+                    .button("Open to the side")
+                    .on_hover_text("A new viewer next to the current one, to compare")
+                    .clicked()
+                {
+                    ui.close();
+                    ev.push(Event::RunToSide(c.clone()));
                 }
                 if ui
                     .button("Open in new viewer")

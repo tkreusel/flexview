@@ -456,7 +456,8 @@ columns, and are kept in sessions.
 - `info sequence [spec]`: one-letter sequence of the specified polymer
   residues (all chains without a spec): plain letters for one stretch,
   FASTA (`>name #1/A:5-20`) for several chains or stretches.
-- `ui viewer new|close|reopen|next|previous|goto N`: viewer tabs (below);
+- `ui viewer new|close|reopen|next|previous|split|unsplit|side|link on|off|goto N`:
+  viewer tabs and the side-by-side split (below);
   these take effect when the command line has finished, so open files into
   a new viewer with a second command (`ui viewer new` then `open …`).
 - `ui tool show|hide models|log|sequence|plot|pae|volume|clusters|inspector|commands`:
@@ -799,3 +800,20 @@ jump. Drag a tab to reorder, double-click to rename, middle-click or × to
 close. Files opened from the Explorer go into the showing viewer; its
 context menu has "Open in new viewer". `save x.fvs` saves the showing viewer
 only; `watch` opens new files into whichever viewer is showing.
+
+#### Side by side
+
+The split button at the right end of a tab bar (or Ctrl+\, `ui viewer
+split`, View ▸ Split viewer right) opens a second group on the right with an
+empty viewer: open files there from the Explorer (right-click ▸ "Open to the
+side") and compare. Each group has its own tabs; **the group you last clicked
+in is focused** (blue line on its active tab, a thin blue frame, the
+Inspector title names its viewer): the inspector, model list, command line,
+sequence viewer and status bar act on it, and so do commands. Ctrl+1 / Ctrl+2
+focus a group; drag a tab into the other group's tab bar, or right-click ▸
+"Move to the right/left group" (`ui viewer side`). The link button (`ui
+viewer link on`) makes rotating, zooming and panning one viewer do the same in
+the other, which suits two superposed sets; focusing the other viewer does not
+move anything. The button next to it (`ui viewer unsplit`) joins the groups
+again. The edge between the groups is dragged like the others. A group whose
+last tab is closed or moved goes away.
