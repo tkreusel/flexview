@@ -6,7 +6,9 @@ use eframe::egui::{self, RichText};
 use flexview_core::{Lighting, LightingPreset, Material, MaterialPreset};
 
 use crate::app::{
-    EXPORT_SHORTCUT, FETCH_SHORTCUT, FlexviewApp, INSPECTOR_SHORTCUT, OPEN_SHORTCUT, SAVE_SHORTCUT,
+    EXPLORER_SHORTCUT, EXPORT_SHORTCUT, FETCH_SHORTCUT, FlexviewApp, INSPECTOR_SHORTCUT,
+    MODELS_SHORTCUT, OPEN_FOLDER_SHORTCUT, OPEN_SHORTCUT, PALETTE_SHORTCUT, PANEL_SHORTCUT,
+    PanelTab, QUICK_OPEN_SHORTCUT, SAVE_SHORTCUT, SIDEBAR_SHORTCUT, SidebarView, TERMINAL_SHORTCUT,
 };
 use crate::inspector::{PRESETS, Tab};
 use crate::models::{color_menu, display_menu};
@@ -41,6 +43,14 @@ impl FlexviewApp {
         if shortcut_button(ui, "Open…", &OPEN_SHORTCUT) {
             ui.close();
             self.open_dialog(out);
+        }
+        if shortcut_button(ui, "Open Folder…", &OPEN_FOLDER_SHORTCUT) {
+            ui.close();
+            self.open_folder_dialog(out);
+        }
+        if shortcut_button(ui, "Go to File…", &QUICK_OPEN_SHORTCUT) {
+            ui.close();
+            self.palette.show_mode(false, self.explorer.root());
         }
         if shortcut_button(ui, "Fetch by ID…", &FETCH_SHORTCUT) {
             ui.close();
@@ -115,19 +125,6 @@ impl FlexviewApp {
             self.watch.open = true;
         }
         ui.separator();
-        if ui
-            .button("Working folder…")
-            .on_hover_text(format!("cd: now {}", self.session.cwd.display()))
-            .clicked()
-        {
-            ui.close();
-            if let Some(dir) = rfd::FileDialog::new()
-                .set_directory(&self.session.cwd)
-                .pick_folder()
-            {
-                out.push(format!("cd {}", quoted(&dir)));
-            }
-        }
         menu_cmd(ui, "List working folder", "ls".into(), out);
         if ui
             .button("Image folder…")
@@ -455,7 +452,7 @@ not opening or closing models, or the camera",
             .clicked()
         {
             ui.close();
-            self.show_plot = true;
+            self.show_tab(PanelTab::Plot);
         }
         if ui.button("Cluster by structure…").clicked() {
             ui.close();
@@ -491,19 +488,89 @@ not opening or closing models, or the camera",
     }
 
     fn view_menu(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
-        ui.label(theme::section_label("Panels"));
-        ui.checkbox(&mut self.show_models, "Models");
-        let text = ui.ctx().format_shortcut(&INSPECTOR_SHORTCUT);
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.show_inspector, "Inspector");
-            ui.label(RichText::new(text).color(TEXT_FAINT));
-        });
-        ui.checkbox(&mut self.show_sequence, "Sequence");
-        ui.checkbox(&mut self.show_log, "Log");
+        let shortcut_toggle =
+            |ui: &mut egui::Ui, on: &mut bool, label: &str, s: &egui::KeyboardShortcut| {
+                let text = ui.ctx().format_shortcut(s);
+                ui.add(egui::Checkbox::new(on, label)).on_hover_text(text);
+            };
+        if shortcut_button(ui, "Command Palette…", &PALETTE_SHORTCUT) {
+            ui.close();
+            let root = self.explorer.root().map(std::path::Path::to_path_buf);
+            self.palette.show_mode(true, root.as_deref());
+        }
+        ui.separator();
+        ui.label(theme::section_label("Side bar"));
+        let mut explorer = self.sidebar_open && self.sidebar_view == SidebarView::Explorer;
+        if ui
+            .add(egui::Checkbox::new(&mut explorer, "Explorer"))
+            .on_hover_text(ui.ctx().format_shortcut(&EXPLORER_SHORTCUT))
+            .changed()
+        {
+            self.activity_click_from_menu(SidebarView::Explorer, explorer);
+        }
+        let mut models = self.sidebar_open && self.sidebar_view == SidebarView::Models;
+        if ui
+            .add(egui::Checkbox::new(&mut models, "Models"))
+            .on_hover_text(ui.ctx().format_shortcut(&MODELS_SHORTCUT))
+            .changed()
+        {
+            self.activity_click_from_menu(SidebarView::Models, models);
+        }
+        shortcut_toggle(
+            ui,
+            &mut self.show_inspector,
+            "Inspector",
+            &INSPECTOR_SHORTCUT,
+        );
+        shortcut_toggle(
+            ui,
+            &mut self.sidebar_open,
+            "Show side bar",
+            &SIDEBAR_SHORTCUT,
+        );
+        ui.separator();
+        ui.label(theme::section_label("Panel"));
+        shortcut_toggle(ui, &mut self.panel_open, "Show panel", &PANEL_SHORTCUT);
+        if ui
+            .add(
+                egui::Button::new("Command line")
+                    .shortcut_text(ui.ctx().format_shortcut(&TERMINAL_SHORTCUT)),
+            )
+            .clicked()
+        {
+            ui.close();
+            self.focus_terminal();
+        }
+        let mut sequence = self.show_sequence;
+        if ui.checkbox(&mut sequence, "Sequence").changed() {
+            if sequence {
+                self.show_tab(PanelTab::Sequence);
+            } else {
+                self.close_tab(PanelTab::Sequence);
+            }
+        }
+        let mut plot = self.show_plot;
+        if ui.checkbox(&mut plot, "Score plot").changed() {
+            if plot {
+                self.show_tab(PanelTab::Plot);
+            } else {
+                self.close_tab(PanelTab::Plot);
+            }
+        }
+        ui.separator();
+        ui.label(theme::section_label("Windows"));
         ui.checkbox(&mut self.show_pae, "PAE plot");
         ui.checkbox(&mut self.show_volume, "Volume viewer");
-        ui.checkbox(&mut self.show_plot, "Score plot");
         ui.checkbox(&mut self.show_clusters, "Cluster RMSD map");
+        ui.separator();
+        if ui
+            .button("Reset layout")
+            .on_hover_text("Default region sizes: side bar, panel and inspector")
+            .clicked()
+        {
+            ui.close();
+            self.do_action(crate::palette::AppAction::ResetLayout, out);
+        }
         ui.separator();
         menu_cmd(ui, "Fit all", "view".into(), out);
         menu_cmd(ui, "Reset orientation", "stop; view orient".into(), out);
@@ -652,9 +719,7 @@ not opening or closing models, or the camera",
             for (name, def) in names {
                 if ui.button(&name).on_hover_text(&def).clicked() {
                     ui.close();
-                    self.input = format!("{name} ");
-                    self.focus_command_line = true;
-                    self.cursor_to_end = true;
+                    self.set_input(format!("{name} "));
                 }
             }
             ui.separator();
@@ -692,9 +757,7 @@ not opening or closing models, or the camera",
                 for (name, usage) in plugins {
                     if ui.button(&name).on_hover_text(&usage).clicked() {
                         ui.close();
-                        self.input = format!("{name} ");
-                        self.focus_command_line = true;
-                        self.cursor_to_end = true;
+                        self.set_input(format!("{name} "));
                     }
                 }
             }

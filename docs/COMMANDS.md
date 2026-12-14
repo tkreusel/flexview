@@ -456,15 +456,17 @@ columns, and are kept in sessions.
 - `info sequence [spec]`: one-letter sequence of the specified polymer
   residues (all chains without a spec): plain letters for one stretch,
   FASTA (`>name #1/A:5-20`) for several chains or stretches.
-- `ui tool show|hide models|log|sequence|pae|volume|inspector|commands`: show
-  or hide panels: `inspector` is the right-hand panel (Display, Look,
-  Arrange, Analyze), `commands` the searchable command reference window.
+- `ui tool show|hide models|log|sequence|plot|pae|volume|clusters|inspector|commands`:
+  show or hide panels: `models` is the side bar view of the model list
+  (the Explorer is the other view), `log` the bottom panel with the command
+  line, `sequence` and `plot` tabs of that panel, `inspector` the right-hand
+  panel (Display, Look, Arrange, Analyze), `commands` the searchable command
+  reference window. `cd` also changes the project folder shown in the Explorer.
 
 ### Sequence viewer
 
 **Δ** flexview's own design (not ChimeraX's viewer). `ui tool show
-sequence`, the toolbar's Sequence button or View ▸ Sequence opens a strip
-above the 3D view with
+sequence` or View ▸ Sequence opens a tab of the bottom panel with
 one row per polymer chain:
 
 - Residues are letters on their cartoon color (so pLDDT and other

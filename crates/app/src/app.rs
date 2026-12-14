@@ -1,6 +1,10 @@
-//! Window layout: one top bar (menus + toolbar), model panel (left),
-//! inspector (right), log + command line (bottom), status bar, 3D viewport
-//! (center), and tool windows (PAE, volume viewer, dialogs).
+//! Window layout, modeled on VS Code: a title bar (menus, search box,
+//! layout toggles), an activity bar with the side bar views (Explorer,
+//! Models), the editor area with the 3D view and its actions, a secondary
+//! side bar on the right (Inspector), a panel at the bottom (command line
+//! and log, sequence viewer, score plot) and a status bar. Region edges
+//! are dragged to resize; dragging past the minimum collapses a region,
+//! dragging its edge (or double-clicking it) brings it back.
 //!
 //! The GUI never mutates the scene directly for user-visible actions; it
 //! issues commands (`show #2 models`, `view #3`, `open "..."`) so that the
@@ -8,25 +12,34 @@
 //! slider previews (one command on release) are the exceptions.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText,
-    Sense, Stroke,
+    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout,
+    Margin, Modifiers, Rangef, RichText, Sense, Stroke, UiBuilder, Vec2,
 };
 use flexview_cmd::{COMMANDS, Effect, Level, Session, Tool, run_logged};
 use flexview_gfx::Renderer;
 
 use crate::dialogs::{CommandReference, DialogAction, ExportDialog, FetchDialog, WatchDialog};
+use crate::explorer::{self, Explorer};
+use crate::icons::{self, Icon};
 use crate::inspector::Inspector;
 use crate::models::ModelPanel;
+use crate::palette::{AppAction, Palette, Pick};
 use crate::saver::WindowSaver;
-use crate::theme::{self, ACCENT, BORDER, PANEL, TEXT, TEXT_FAINT, TEXT_WEAK};
+use crate::theme::{
+    self, ACCENT, ACCENT_TEXT, BG, PANEL, TEXT, TEXT_BRIGHT, TEXT_FAINT, TEXT_WEAK,
+};
 use crate::viewport::Viewport;
-use crate::widgets::{self, Target, cmd, tool_button, tool_toggle, vrule};
+use crate::widgets::{self, Target, cmd, menu_cmd, quoted, tool_button};
 
 pub(crate) const OPEN_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+pub(crate) const OPEN_FOLDER_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
 pub(crate) const SAVE_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 pub(crate) const EXPORT_SHORTCUT: KeyboardShortcut =
@@ -35,10 +48,79 @@ pub(crate) const FETCH_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 pub(crate) const INSPECTOR_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
+pub(crate) const QUICK_OPEN_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
+pub(crate) const PALETTE_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P);
+pub(crate) const SIDEBAR_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
+pub(crate) const EXPLORER_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E);
+pub(crate) const MODELS_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::M);
+pub(crate) const PANEL_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
+pub(crate) const TERMINAL_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Backtick);
 const CMD_ID: &str = "command_line";
 
-/// A named toolbar group: (label, tooltip, command) per button.
-type ToolGroup = (&'static str, Vec<(String, String, String)>);
+const SIDEBAR_MIN: f32 = 220.0;
+const INSPECTOR_MIN: f32 = 260.0;
+const PANEL_MIN: f32 = 90.0;
+/// Room left for the 3D view when a region is dragged wide.
+const VIEW_MIN_W: f32 = 240.0;
+const VIEW_MIN_H: f32 = 140.0;
+const TITLE_H: f32 = 34.0;
+const STATUS_H: f32 = 24.0;
+const TAB_H: f32 = 35.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SidebarView {
+    Explorer,
+    Models,
+}
+
+impl SidebarView {
+    fn key(self) -> &'static str {
+        match self {
+            SidebarView::Explorer => "explorer",
+            SidebarView::Models => "models",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelTab {
+    Terminal,
+    Sequence,
+    Plot,
+}
+
+impl PanelTab {
+    fn label(self) -> &'static str {
+        match self {
+            PanelTab::Terminal => "Command line",
+            PanelTab::Sequence => "Sequence",
+            PanelTab::Plot => "Score plot",
+        }
+    }
+}
+
+/// One action in the editor's tab bar.
+struct Act {
+    /// Button text, or menu entry when it overflows.
+    label: String,
+    tip: String,
+    kind: ActKind,
+}
+
+enum ActKind {
+    Cmd { icon: Option<Icon>, cmd: String },
+    Export,
+    ColorMenu,
+    DisplayMenu,
+    Gap,
+}
 
 pub struct FlexviewApp {
     pub(crate) session: Session,
@@ -46,22 +128,28 @@ pub struct FlexviewApp {
     sequence: crate::sequence::SequenceView,
     pae_plot: crate::pae_plot::PaePlot,
     pub(crate) score_plot: crate::plot::ScorePlot,
-    pub(crate) show_plot: bool,
     cluster_plot: crate::cluster_plot::ClusterPlot,
-    pub(crate) show_clusters: bool,
     volume_panel: crate::volume_panel::VolumePanel,
     pub(crate) models: ModelPanel,
     pub(crate) inspector: Inspector,
+    pub(crate) explorer: Explorer,
+    pub(crate) palette: Palette,
     pub(crate) fetch: FetchDialog,
     pub(crate) export: ExportDialog,
     pub(crate) watch: WatchDialog,
     pub(crate) reference: CommandReference,
-    pub(crate) show_volume: bool,
-    pub(crate) show_models: bool,
-    pub(crate) show_log: bool,
-    pub(crate) show_sequence: bool,
-    pub(crate) show_pae: bool,
+    pub(crate) sidebar_open: bool,
+    pub(crate) sidebar_view: SidebarView,
     pub(crate) show_inspector: bool,
+    pub(crate) panel_open: bool,
+    pub(crate) panel_tab: PanelTab,
+    panel_maximized: bool,
+    /// The panel has a Sequence / Score plot tab.
+    pub(crate) show_sequence: bool,
+    pub(crate) show_plot: bool,
+    pub(crate) show_pae: bool,
+    pub(crate) show_volume: bool,
+    pub(crate) show_clusters: bool,
     /// Selection from before a drag in the sequence viewer or PAE plot,
     /// restored when the drag ends (the release runs the real command),
     /// and the preview currently applied.
@@ -77,12 +165,22 @@ pub struct FlexviewApp {
     /// Command-line arguments, run after the first frame so `view` fits the
     /// real window size.
     startup: Vec<String>,
-    /// Panel layout, kept in ~/.flexview/ui.json; sizes are updated from
-    /// the panels each frame.
+    /// Region layout, kept in ~/.flexview/ui-dock.json; sizes are updated
+    /// from the regions each frame.
     layout: crate::layout::Layout,
-    /// What ui.json holds now, and when it was last compared.
+    /// What the file holds now, and when it was last compared.
     layout_saved: String,
     layout_checked: std::time::Instant,
+    /// Changing this gives the regions new ids, so they take their default
+    /// sizes again (Reset Layout).
+    layout_epoch: u32,
+    /// The working folder as last seen: when a command changes it, the
+    /// Explorer follows.
+    last_cwd: PathBuf,
+    /// Folder the window title was last set for.
+    title_for: Option<PathBuf>,
+    /// Where the terminal was drawn last frame (Ctrl+C there copies text).
+    terminal_rect: Option<egui::Rect>,
 }
 
 impl FlexviewApp {
@@ -90,6 +188,7 @@ impl FlexviewApp {
         cc: &eframe::CreationContext<'_>,
         mut session: Session,
         startup: Vec<String>,
+        restore_project: bool,
     ) -> Self {
         theme::apply(&cc.egui_ctx);
         let renderer = cc.wgpu_render_state.as_ref().map(|rs| {
@@ -120,28 +219,68 @@ impl FlexviewApp {
             (!layout.score_columns.is_empty()).then(|| layout.score_columns.clone());
         let mut inspector = Inspector::default();
         inspector.tab = crate::inspector::Tab::parse(&layout.inspector_tab).unwrap_or_default();
+
+        // The project folder: the one from last time when started without
+        // files (so a shortcut or a double-click comes back to the work),
+        // else the folder the program was started in, as VS Code's
+        // `code .`. Relative file arguments need the folder they were
+        // given in, so they keep it.
+        let mut explorer = Explorer::default();
+        explorer.recent = layout.recent.iter().map(PathBuf::from).collect();
+        explorer.show_all = layout.show_all_files;
+        let saved = layout
+            .project_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+        let root = if restore_project {
+            if let Some(p) = &saved {
+                session.cwd = p.clone();
+            }
+            saved
+        } else {
+            Some(session.cwd.clone())
+        };
+        if root.is_some() {
+            explorer.set_root(root);
+            explorer.restore_expanded(layout.expanded.iter().map(PathBuf::from).collect());
+        }
+        let last_cwd = session.cwd.clone();
+
         FlexviewApp {
             session,
             viewport,
             sequence: Default::default(),
             pae_plot: Default::default(),
             score_plot: Default::default(),
-            show_plot: false,
             cluster_plot: Default::default(),
-            show_clusters: false,
             volume_panel: Default::default(),
             models,
             inspector,
+            explorer,
+            palette: Default::default(),
             fetch: Default::default(),
             export: Default::default(),
             watch: Default::default(),
             reference: Default::default(),
-            show_volume: false,
-            show_models: layout.show_models,
-            show_log: layout.show_log,
-            show_sequence: layout.show_sequence,
-            show_pae: false,
+            sidebar_open: layout.sidebar_open,
+            sidebar_view: if layout.sidebar_view == "models" {
+                SidebarView::Models
+            } else {
+                SidebarView::Explorer
+            },
             show_inspector: layout.show_inspector,
+            panel_open: layout.panel_open,
+            panel_tab: match layout.panel_tab.as_str() {
+                "sequence" if layout.show_sequence => PanelTab::Sequence,
+                _ => PanelTab::Terminal,
+            },
+            panel_maximized: false,
+            show_sequence: layout.show_sequence,
+            show_plot: false,
+            show_pae: false,
+            show_volume: false,
+            show_clusters: false,
             drag_base: None,
             applied_preview: None,
             input: String::new(),
@@ -153,11 +292,127 @@ impl FlexviewApp {
             layout_saved: layout.to_json(),
             layout,
             layout_checked: std::time::Instant::now(),
+            layout_epoch: 0,
+            last_cwd,
+            title_for: None,
+            terminal_rect: None,
         }
     }
 
     pub(crate) fn execute(&mut self, text: &str) {
         run_logged(&mut self.session, text);
+    }
+
+    // ------------------------------------------------------ Region state
+
+    /// Show a side bar view (opening the side bar if needed).
+    pub(crate) fn show_view(&mut self, view: SidebarView) {
+        self.sidebar_view = view;
+        self.sidebar_open = true;
+    }
+
+    /// Activity bar click: switch view, or close the side bar when the
+    /// view is already showing.
+    fn activity_click(&mut self, view: SidebarView) {
+        if self.sidebar_open && self.sidebar_view == view {
+            self.sidebar_open = false;
+        } else {
+            self.show_view(view);
+        }
+    }
+
+    /// View menu checkbox: show the view, or close the side bar if it is showing it.
+    pub(crate) fn activity_click_from_menu(&mut self, view: SidebarView, on: bool) {
+        if on {
+            self.show_view(view);
+        } else if self.sidebar_view == view {
+            self.sidebar_open = false;
+        }
+    }
+
+    /// Show a tab of the bottom panel (opening the panel if needed).
+    pub(crate) fn show_tab(&mut self, tab: PanelTab) {
+        match tab {
+            PanelTab::Sequence => self.show_sequence = true,
+            PanelTab::Plot => self.show_plot = true,
+            PanelTab::Terminal => {}
+        }
+        self.panel_tab = tab;
+        self.panel_open = true;
+    }
+
+    pub(crate) fn close_tab(&mut self, tab: PanelTab) {
+        match tab {
+            PanelTab::Sequence => self.show_sequence = false,
+            PanelTab::Plot => self.show_plot = false,
+            PanelTab::Terminal => return,
+        }
+        if self.panel_tab == tab {
+            self.panel_tab = PanelTab::Terminal;
+        }
+    }
+
+    /// Open the panel on the command line and put the cursor in it.
+    pub(crate) fn focus_terminal(&mut self) {
+        self.show_tab(PanelTab::Terminal);
+        self.focus_command_line = true;
+        self.cursor_to_end = true;
+    }
+
+    /// Replace the command line's text.
+    pub(crate) fn set_input(&mut self, text: String) {
+        self.input = text;
+        self.focus_terminal();
+    }
+
+    fn reset_layout(&mut self) {
+        let d = crate::layout::Layout::default();
+        self.sidebar_open = d.sidebar_open;
+        self.sidebar_view = SidebarView::Explorer;
+        self.show_inspector = d.show_inspector;
+        self.panel_open = d.panel_open;
+        self.panel_tab = PanelTab::Terminal;
+        self.panel_maximized = false;
+        self.layout.sidebar_width = d.sidebar_width;
+        self.layout.inspector_width = d.inspector_width;
+        self.layout.panel_height = d.panel_height;
+        self.layout_epoch += 1;
+    }
+
+    fn plot_visible(&self) -> bool {
+        self.panel_open && self.panel_tab == PanelTab::Plot
+    }
+
+    fn sequence_visible(&self) -> bool {
+        self.panel_open && self.panel_tab == PanelTab::Sequence
+    }
+
+    pub(crate) fn do_action(&mut self, action: AppAction, out: &mut Vec<String>) {
+        match action {
+            AppAction::OpenFiles => self.open_dialog(out),
+            AppAction::OpenFolder => self.open_folder_dialog(out),
+            AppAction::Fetch => self.fetch.show_dialog(),
+            AppAction::SaveSession => self.save_session_dialog(out),
+            AppAction::ExportImage => self.export.open = true,
+            AppAction::ToggleSideBar => self.sidebar_open = !self.sidebar_open,
+            AppAction::ShowExplorer => self.show_view(SidebarView::Explorer),
+            AppAction::ShowModels => self.show_view(SidebarView::Models),
+            AppAction::ToggleInspector => self.show_inspector = !self.show_inspector,
+            AppAction::TogglePanel => self.panel_open = !self.panel_open,
+            AppAction::FocusCommandLine => self.focus_terminal(),
+            AppAction::ShowSequence => self.show_tab(PanelTab::Sequence),
+            AppAction::ShowScorePlot => self.show_tab(PanelTab::Plot),
+            AppAction::ShowPae => self.show_pae = true,
+            AppAction::ShowVolume => self.show_volume = true,
+            AppAction::ShowClusters => self.show_clusters = true,
+            AppAction::MaximizePanel => {
+                self.panel_open = true;
+                self.panel_maximized = !self.panel_maximized;
+            }
+            AppAction::ResetLayout => self.reset_layout(),
+            AppAction::CommandReference => self.reference.open = true,
+            AppAction::QuickOpen => self.palette.show_mode(false, self.explorer.root()),
+        }
     }
 
     fn handle_effects(&mut self, ctx: &egui::Context) {
@@ -170,21 +425,45 @@ impl FlexviewApp {
                 }
                 Effect::ScorePlot { residues, x, y } => {
                     self.score_plot.set_axes(residues, x, y);
-                    self.show_plot = true;
+                    self.show_tab(PanelTab::Plot);
                 }
                 Effect::ModelTable(table) => {
                     self.models.table_view = table;
-                    self.show_models = true;
+                    self.show_view(SidebarView::Models);
                 }
                 Effect::Tool { tool, show } => match tool {
-                    Tool::Models => self.show_models = show,
-                    Tool::Log => self.show_log = show,
-                    Tool::Sequence => self.show_sequence = show,
+                    Tool::Models => {
+                        if show {
+                            self.show_view(SidebarView::Models);
+                        } else if self.sidebar_view == SidebarView::Models {
+                            self.sidebar_open = false;
+                        }
+                    }
+                    Tool::Log => {
+                        if show {
+                            self.show_tab(PanelTab::Terminal);
+                        } else {
+                            self.panel_open = false;
+                        }
+                    }
+                    Tool::Sequence => {
+                        if show {
+                            self.show_tab(PanelTab::Sequence);
+                        } else {
+                            self.close_tab(PanelTab::Sequence);
+                        }
+                    }
                     Tool::Pae => self.show_pae = show,
                     Tool::Volume => self.show_volume = show,
                     Tool::Inspector => self.show_inspector = show,
                     Tool::Commands => self.reference.open = show,
-                    Tool::Plot => self.show_plot = show,
+                    Tool::Plot => {
+                        if show {
+                            self.show_tab(PanelTab::Plot);
+                        } else {
+                            self.close_tab(PanelTab::Plot);
+                        }
+                    }
                     Tool::Clusters => self.show_clusters = show,
                 },
             }
@@ -264,6 +543,17 @@ impl FlexviewApp {
         }
     }
 
+    /// Choose the project folder: the working folder (`cd`), which the
+    /// Explorer then shows.
+    pub(crate) fn open_folder_dialog(&mut self, out: &mut Vec<String>) {
+        if let Some(dir) = rfd::FileDialog::new()
+            .set_directory(&self.session.cwd)
+            .pick_folder()
+        {
+            out.push(format!("cd {}", quoted(&dir)));
+        }
+    }
+
     pub(crate) fn save_session_dialog(&mut self, out: &mut Vec<String>) {
         if let Some(path) = rfd::FileDialog::new()
             .set_directory(&self.session.cwd)
@@ -280,263 +570,581 @@ impl FlexviewApp {
         }
     }
 
-    // ------------------------------------------------------------- Top bar
+    // ----------------------------------------------------------- Title bar
 
-    /// Toolbar actions in groups; groups that do not fit the window go
-    /// into a "More" menu, last group first.
-    fn toolbar_groups(&self) -> Vec<ToolGroup> {
+    fn title_bar(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let full = ui.max_rect();
+        let mut menus_end = full.left();
+        ui.horizontal_centered(|ui| {
+            ui.add_space(6.0);
+            ui.scope(|ui| {
+                ui.visuals_mut().button_frame = false;
+                ui.spacing_mut().item_spacing.x = 10.0;
+                self.menus(ui, out);
+            });
+            menus_end = ui.min_rect().right();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(6.0);
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icons::icon_button(
+                    ui,
+                    Icon::SidebarRight(self.show_inspector),
+                    "Toggle Inspector (Ctrl+I)",
+                    self.show_inspector,
+                )
+                .clicked()
+                {
+                    self.show_inspector = !self.show_inspector;
+                }
+                if icons::icon_button(
+                    ui,
+                    Icon::PanelBottom(self.panel_open),
+                    "Toggle Panel (Ctrl+J)",
+                    self.panel_open,
+                )
+                .clicked()
+                {
+                    self.panel_open = !self.panel_open;
+                }
+                if icons::icon_button(
+                    ui,
+                    Icon::SidebarLeft(self.sidebar_open),
+                    "Toggle Side Bar (Ctrl+B)",
+                    self.sidebar_open,
+                )
+                .clicked()
+                {
+                    self.sidebar_open = !self.sidebar_open;
+                }
+            });
+        });
+        // The search box in the middle of the bar.
+        let right_reserved = 3.0 * 28.0 + 24.0;
+        let width = (full.width() * 0.36).clamp(180.0, 440.0);
+        let mut left = full.center().x - width / 2.0;
+        let min_left = menus_end + 20.0;
+        let max_right = full.right() - right_reserved;
+        if left < min_left {
+            left = min_left;
+        }
+        let right = (left + width).min(max_right);
+        if right - left >= 150.0 {
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(left, full.center().y - 12.0),
+                egui::pos2(right, full.center().y + 12.0),
+            );
+            let resp = ui.interact(rect, ui.scope_id().with("command_center"), Sense::click());
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                if resp.hovered() {
+                    Color32::from_white_alpha(18)
+                } else {
+                    Color32::from_white_alpha(10)
+                },
+                Stroke::new(1.0, theme::WIDGET_BORDER),
+                egui::StrokeKind::Inside,
+            );
+            let name = self
+                .explorer
+                .root()
+                .and_then(|r| r.file_name())
+                .map_or_else(
+                    || "flexview".to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+            let galley = ui
+                .painter()
+                .layout_no_wrap(name, FontId::proportional(12.5), TEXT_WEAK);
+            let total = galley.size().x + 22.0;
+            let x = rect.center().x - total / 2.0;
+            icons::paint(
+                ui.painter(),
+                Icon::Search,
+                egui::pos2(x + 7.0, rect.center().y),
+                14.0,
+                TEXT_WEAK,
+            );
+            ui.painter().with_clip_rect(rect).galley(
+                egui::pos2(x + 22.0, rect.center().y - galley.size().y / 2.0),
+                galley,
+                TEXT_WEAK,
+            );
+            if resp
+                .on_hover_text(
+                    "Go to file (Ctrl+P). Type > for commands and actions (Ctrl+Shift+P)",
+                )
+                .clicked()
+            {
+                self.palette.show_mode(false, self.explorer.root());
+            }
+        }
+    }
+
+    // ---------------------------------------------------- Activity bar
+
+    fn activity_bar(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let scene_models = self.session.scene.models().len();
+        if icons::activity_button(
+            ui,
+            Icon::Files,
+            self.sidebar_open && self.sidebar_view == SidebarView::Explorer,
+            "Explorer (Ctrl+Shift+E)",
+        )
+        .clicked()
+        {
+            self.activity_click(SidebarView::Explorer);
+        }
+        let models_tip = if scene_models == 0 {
+            "Models (Ctrl+Shift+M)".to_string()
+        } else {
+            format!("Models: {scene_models} open (Ctrl+Shift+M)")
+        };
+        let r = icons::activity_button(
+            ui,
+            Icon::Models,
+            self.sidebar_open && self.sidebar_view == SidebarView::Models,
+            &models_tip,
+        );
+        if scene_models > 0 {
+            // Count badge, as VS Code's.
+            let text = if scene_models > 99 {
+                "99+".to_string()
+            } else {
+                scene_models.to_string()
+            };
+            let galley = ui.painter().layout_no_wrap(
+                text,
+                FontId::new(10.0, theme::strong_family()),
+                Color32::WHITE,
+            );
+            let size = Vec2::new((galley.size().x + 8.0).max(16.0), 16.0);
+            let badge = egui::Rect::from_min_size(
+                egui::pos2(
+                    r.rect.right() - size.x - 6.0,
+                    r.rect.bottom() - size.y - 6.0,
+                ),
+                size,
+            );
+            ui.painter()
+                .rect_filled(badge, CornerRadius::same(8), ACCENT);
+            ui.painter()
+                .galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        }
+        if r.clicked() {
+            self.activity_click(SidebarView::Models);
+        }
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if icons::activity_button(
+                ui,
+                Icon::Gear,
+                self.palette.open,
+                "Commands and actions (Ctrl+Shift+P)",
+            )
+            .clicked()
+            {
+                let root = self.explorer.root().map(std::path::Path::to_path_buf);
+                self.palette.show_mode(true, root.as_deref());
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ Side bar
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        match self.sidebar_view {
+            SidebarView::Explorer => {
+                let loaded: HashSet<String> = self
+                    .session
+                    .scene
+                    .models()
+                    .iter()
+                    .map(|m| m.structure.name.to_lowercase())
+                    .collect();
+                let events = self.explorer.show(ui, &loaded);
+                for e in events {
+                    match e {
+                        explorer::Event::Run(c) => out.push(c),
+                        explorer::Event::Insert(text) => {
+                            let mut s = self.input.trim_end().to_string();
+                            if !s.is_empty() {
+                                s.push(' ');
+                            }
+                            s.push_str(&text);
+                            self.set_input(s);
+                        }
+                        explorer::Event::OpenFolderDialog => self.open_folder_dialog(out),
+                        explorer::Event::FetchDialog => self.fetch.show_dialog(),
+                    }
+                }
+            }
+            SidebarView::Models => {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        out.extend(self.models.show(ui, &self.session.scene));
+                    });
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- Editor tabs
+
+    /// Actions of the 3D view, in the order they give way to the overflow
+    /// menu (the last go first).
+    fn editor_actions(&self) -> Vec<Act> {
         let scene = &self.session.scene;
         let t = Target::of(scene);
         let s = t.spec;
         let tiled = scene.tiling.is_some();
         let tip = |what: &str| format!("{what} ({})", t.describe());
+        let act = |label: &str, tip: String, icon: Option<Icon>, cmd: &str| Act {
+            label: label.into(),
+            tip,
+            kind: ActKind::Cmd {
+                icon,
+                cmd: cmd.into(),
+            },
+        };
+        let gap = || Act {
+            label: String::new(),
+            tip: String::new(),
+            kind: ActKind::Gap,
+        };
         vec![
-            (
-                "View",
-                vec![
-                    (
-                        "Fit".into(),
-                        "Fit all shown models in view".into(),
-                        "view".into(),
-                    ),
-                    (
-                        "Reset".into(),
-                        "Stop motion and reset the orientation (view orient)".into(),
-                        "stop; view orient".into(),
-                    ),
-                    (
-                        "Superpose".into(),
-                        "Superpose every model on #1 (Arrange tab for options)".into(),
-                        "matchmaker all to #1".into(),
-                    ),
-                    if tiled {
-                        (
-                            "Untile".into(),
-                            "Put models back where they were before tiling".into(),
-                            "tile off".into(),
-                        )
-                    } else {
-                        (
-                            "Tile".into(),
-                            "Arrange models in a grid".into(),
-                            "tile".into(),
-                        )
-                    },
-                    (
-                        "Prev".into(),
-                        "Show the previous model only (PageUp)".into(),
-                        "mseries previous".into(),
-                    ),
-                    (
-                        "Next".into(),
-                        "Show the next model only (PageDown)".into(),
-                        "mseries next".into(),
-                    ),
-                ],
+            act(
+                "Fit",
+                "Fit all shown models in view".into(),
+                Some(Icon::Fit),
+                "view",
             ),
-            (
-                "Color",
-                vec![
-                    (
-                        "pLDDT".into(),
-                        tip("Color by B-factor / pLDDT, AlphaFold palette"),
-                        cmd(&["color bfactor", s, "palette alphafold"]),
-                    ),
-                    (
-                        "Chain".into(),
-                        tip("Color by chain"),
-                        cmd(&["color bychain", s]),
-                    ),
-                    (
-                        "Rainbow".into(),
-                        tip("N- to C-terminus rainbow"),
-                        cmd(&["rainbow", s]),
-                    ),
-                ],
+            act(
+                "Reset orientation",
+                "Stop motion and reset the orientation (view orient)".into(),
+                Some(Icon::Target),
+                "stop; view orient",
             ),
+            act(
+                "Superpose on #1",
+                "Superpose every model on #1 (Arrange tab for options)".into(),
+                Some(Icon::Superpose),
+                "matchmaker all to #1",
+            ),
+            if tiled {
+                act(
+                    "Untile",
+                    "Put models back where they were before tiling".into(),
+                    Some(Icon::Tile),
+                    "tile off",
+                )
+            } else {
+                act(
+                    "Tile",
+                    "Arrange models in a grid".into(),
+                    Some(Icon::Tile),
+                    "tile",
+                )
+            },
+            act(
+                "Previous model",
+                "Show the previous model only (PageUp)".into(),
+                Some(Icon::ChevronLeft),
+                "mseries previous",
+            ),
+            act(
+                "Next model",
+                "Show the next model only (PageDown)".into(),
+                Some(Icon::ChevronRight),
+                "mseries next",
+            ),
+            gap(),
+            act(
+                "pLDDT",
+                tip("Color by B-factor / pLDDT, AlphaFold palette"),
+                None,
+                &cmd(&["color bfactor", s, "palette alphafold"]),
+            ),
+            act(
+                "Chain",
+                tip("Color by chain"),
+                None,
+                &cmd(&["color bychain", s]),
+            ),
+            act(
+                "Rainbow",
+                tip("N- to C-terminus rainbow"),
+                None,
+                &cmd(&["rainbow", s]),
+            ),
+            Act {
+                label: "Color".into(),
+                tip: format!("More colorings ({})", t.describe()),
+                kind: ActKind::ColorMenu,
+            },
+            Act {
+                label: "Display".into(),
+                tip: format!(
+                    "Show, hide and style atoms, cartoons and surfaces ({})",
+                    t.describe()
+                ),
+                kind: ActKind::DisplayMenu,
+            },
+            gap(),
+            Act {
+                label: "Export image…".into(),
+                tip: "Export a PNG or SVG image (Ctrl+Shift+S)".into(),
+                kind: ActKind::Export,
+            },
         ]
     }
 
-    fn top_bar(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
-        let font = egui::FontId::proportional(12.5);
-        let pad = ui.spacing().button_padding.x * 2.0 + 2.0;
+    fn editor_tabs(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
+        let rect = ui.max_rect();
+        let painter = ui.painter().clone();
+        // The one tab: the viewer.
+        let galley =
+            painter.layout_no_wrap("Viewer".into(), FontId::proportional(13.0), TEXT_BRIGHT);
+        let tab_w = 14.0 + 16.0 + 8.0 + galley.size().x + 18.0;
+        let tab = egui::Rect::from_min_size(rect.min, Vec2::new(tab_w, rect.height()));
+        painter.rect_filled(tab, 0.0, BG);
+        painter.hline(tab.x_range(), tab.top() + 0.5, Stroke::new(1.0, ACCENT));
+        painter.vline(
+            tab.right() - 0.5,
+            tab.y_range(),
+            Stroke::new(1.0, theme::BORDER),
+        );
+        icons::paint(
+            &painter,
+            Icon::Models,
+            egui::pos2(tab.left() + 14.0 + 8.0, tab.center().y + 0.5),
+            15.0,
+            ACCENT_TEXT,
+        );
+        painter.galley(
+            egui::pos2(
+                tab.left() + 14.0 + 16.0 + 8.0,
+                tab.center().y - galley.size().y / 2.0 + 0.5,
+            ),
+            galley,
+            TEXT_BRIGHT,
+        );
+        ui.interact(tab, ui.scope_id().with("viewer_tab"), Sense::hover())
+            .on_hover_text("The 3D view");
+
+        // Actions on the right, those that do not fit in the overflow menu.
+        let acts = self.editor_actions();
+        let font = FontId::proportional(12.5);
         let text_w = |ui: &egui::Ui, s: &str| {
-            ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), TEXT).size().x) + pad
+            ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), TEXT).size().x)
         };
-        let groups = self.toolbar_groups();
+        let widths: Vec<f32> = acts
+            .iter()
+            .map(|a| match &a.kind {
+                ActKind::Cmd { icon: Some(_), .. } | ActKind::Export => 28.0,
+                ActKind::Cmd { icon: None, .. } => text_w(ui, &a.label) + 18.0,
+                ActKind::ColorMenu | ActKind::DisplayMenu => text_w(ui, &a.label) + 30.0,
+                ActKind::Gap => 14.0,
+            })
+            .collect();
+        let area = egui::Rect::from_min_max(
+            egui::pos2(tab.right() + 8.0, rect.top()),
+            egui::pos2(rect.right() - 8.0, rect.bottom()),
+        );
+        let more_w = 30.0;
+        let total = |n: usize| widths[..n].iter().sum::<f32>();
+        let mut n = acts.len();
+        if total(n) > area.width() {
+            while n > 0 && total(n) + more_w > area.width() {
+                n -= 1;
+            }
+        }
+        while n > 0 && matches!(acts[n - 1].kind, ActKind::Gap) {
+            n -= 1;
+        }
+        let overflow = n < acts.len();
         let empty = self.session.scene.is_empty();
         let t = Target::of(&self.session.scene);
         let s = t.spec;
-        // Widths: menus, Open/Fetch, groups, the Color/Display dropdowns,
-        // the right side. Rules between groups count 11 px each.
-        let menus_w: f32 = [
-            "File",
-            "Edit",
-            "Select",
-            "Actions",
-            "Structure",
-            "Analysis",
-            "View",
-            "Tools",
-            "Help",
-        ]
-        .iter()
-        .map(|m| text_w(ui, m) - pad + 13.0)
-        .sum::<f32>()
-            + 11.0;
-        let files_w = text_w(ui, "Open") + text_w(ui, "Fetch") + 11.0;
-        let group_w: Vec<f32> = groups
-            .iter()
-            .map(|(_, items)| items.iter().map(|(l, _, _)| text_w(ui, l)).sum::<f32>() + 11.0)
-            .collect();
-        let drop_w = text_w(ui, "Color ▾") + text_w(ui, "Display ▾");
-        let right_w =
-            text_w(ui, "Export") + text_w(ui, "Sequence") + text_w(ui, "Inspector") + 30.0;
-        let more_w = text_w(ui, "More ▾") + 6.0;
-        let avail = ui.available_width();
-        // Drop the dropdowns first, then groups from the last.
-        let mut show_drops = true;
-        let mut shown_groups = groups.len();
-        let mut show_files = true;
-        let total = |drops: bool, n: usize, files: bool| {
-            menus_w
-                + if files { files_w } else { 0.0 }
-                + group_w[..n].iter().sum::<f32>()
-                + if drops { drop_w } else { 0.0 }
-                + right_w
-                + if drops && n == groups.len() && files {
-                    0.0
-                } else {
-                    more_w
-                }
-        };
-        if total(show_drops, shown_groups, show_files) > avail {
-            show_drops = false;
-        }
-        while shown_groups > 0 && total(show_drops, shown_groups, show_files) > avail {
-            shown_groups -= 1;
-        }
-        if total(show_drops, shown_groups, show_files) > avail {
-            show_files = false;
-        }
-        let overflow = !show_drops || shown_groups < groups.len() || !show_files;
 
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.scope(|ui| {
-                ui.visuals_mut().button_frame = false;
-                ui.spacing_mut().item_spacing.x = 13.0;
-                self.menus(ui, out);
-            });
-            vrule(ui);
-            if show_files {
-                if tool_button(ui, "Open")
-                    .on_hover_text("Open structures, maps, scripts or sessions (Ctrl+O)")
-                    .clicked()
-                {
-                    self.open_dialog(out);
-                }
-                if tool_button(ui, "Fetch")
-                    .on_hover_text("Open by PDB, AlphaFold DB or EMDB ID (Ctrl+F)")
-                    .clicked()
-                {
-                    self.fetch.show_dialog();
-                }
-                vrule(ui);
-            }
-            ui.add_enabled_ui(!empty, |ui| {
-                for (_, items) in &groups[..shown_groups] {
-                    for (label, tip, c) in items {
-                        if tool_button(ui, label)
-                            .on_hover_text(format!("{tip}\n{c}"))
-                            .clicked()
-                        {
-                            out.push(c.clone());
-                        }
-                    }
-                    vrule(ui);
-                }
-                if show_drops {
-                    ui.visuals_mut().button_frame = false;
-                    ui.menu_button("Color ▾", |ui| crate::models::color_menu(ui, s, out))
-                        .response
-                        .on_hover_text(format!("More colorings ({})", t.describe()));
-                    ui.menu_button("Display ▾", |ui| crate::models::display_menu(ui, s, out))
-                        .response
-                        .on_hover_text(format!(
-                            "Show, hide and style atoms, cartoons and surfaces ({})",
-                            t.describe()
-                        ));
-                }
-            });
-            if overflow {
-                ui.visuals_mut().button_frame = false;
-                ui.menu_button("More ▾", |ui| {
-                    if !show_files {
-                        if ui.button("Open…").clicked() {
-                            ui.close();
-                            self.open_dialog(out);
-                        }
-                        if ui.button("Fetch by ID…").clicked() {
-                            ui.close();
-                            self.fetch.show_dialog();
-                        }
-                        ui.separator();
-                    }
-                    ui.add_enabled_ui(!empty, |ui| {
-                        for (name, items) in &groups[shown_groups..] {
-                            ui.label(theme::section_label(name));
-                            for (label, tip, c) in items {
-                                crate::widgets::menu_cmd(ui, label, c.clone(), out);
-                                let _ = tip;
+        let mut bar = ui.new_child(
+            UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        bar.spacing_mut().item_spacing.x = 0.0;
+        if overflow {
+            let more = icons::icon_button(&mut bar, Icon::More, "More actions", false);
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_min_width(170.0);
+                ui.add_enabled_ui(!empty, |ui| {
+                    for a in &acts[n..] {
+                        match &a.kind {
+                            ActKind::Cmd { cmd, .. } => menu_cmd(ui, &a.label, cmd.clone(), out),
+                            ActKind::Export => {
+                                if ui.button(&a.label).clicked() {
+                                    ui.close();
+                                    self.export.open = true;
+                                }
                             }
-                            ui.separator();
+                            ActKind::ColorMenu => {
+                                ui.menu_button("Color", |ui| crate::models::color_menu(ui, s, out));
+                            }
+                            ActKind::DisplayMenu => {
+                                ui.menu_button("Display", |ui| {
+                                    crate::models::display_menu(ui, s, out)
+                                });
+                            }
+                            ActKind::Gap => {
+                                ui.separator();
+                            }
                         }
-                        if !show_drops {
-                            ui.menu_button("Color", |ui| crate::models::color_menu(ui, s, out));
-                            ui.menu_button("Display", |ui| crate::models::display_menu(ui, s, out));
+                    }
+                });
+            });
+        }
+        for a in acts[..n].iter().rev() {
+            match &a.kind {
+                ActKind::Gap => {
+                    let (r, _) = bar.allocate_exact_size(Vec2::new(14.0, 16.0), Sense::hover());
+                    bar.painter().vline(
+                        r.center().x,
+                        r.y_range(),
+                        Stroke::new(1.0, theme::DIVIDER),
+                    );
+                }
+                ActKind::Export => {
+                    if icons::icon_button(&mut bar, Icon::Export, &a.tip, false).clicked() {
+                        self.export.open = true;
+                    }
+                }
+                kind => {
+                    bar.scope(|ui| {
+                        if empty {
+                            ui.disable();
+                        }
+                        match kind {
+                            ActKind::Cmd {
+                                icon: Some(icon),
+                                cmd,
+                            } => {
+                                let r = icons::icon_button(
+                                    ui,
+                                    *icon,
+                                    &format!("{}\n{cmd}", a.tip),
+                                    false,
+                                );
+                                if r.clicked() {
+                                    out.push(cmd.clone());
+                                }
+                            }
+                            ActKind::Cmd { icon: None, cmd } => {
+                                if tool_button(ui, &a.label)
+                                    .on_hover_text(format!("{}\n{cmd}", a.tip))
+                                    .clicked()
+                                {
+                                    out.push(cmd.clone());
+                                }
+                            }
+                            ActKind::ColorMenu => {
+                                let r = widgets::dropdown_button(ui, "Color").on_hover_text(&a.tip);
+                                egui::Popup::menu(&r)
+                                    .show(|ui| crate::models::color_menu(ui, s, out));
+                            }
+                            ActKind::DisplayMenu => {
+                                let r =
+                                    widgets::dropdown_button(ui, "Display").on_hover_text(&a.tip);
+                                egui::Popup::menu(&r)
+                                    .show(|ui| crate::models::display_menu(ui, s, out));
+                            }
+                            ActKind::Gap | ActKind::Export => {}
                         }
                     });
-                })
-                .response
-                .on_hover_text("Toolbar buttons that do not fit the window");
+                }
             }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(2.0);
-                if tool_toggle(ui, self.show_inspector, "Inspector")
-                    .on_hover_text("Display, look, arrange and analysis controls (Ctrl+I)")
-                    .clicked()
-                {
-                    self.show_inspector = !self.show_inspector;
-                }
-                if tool_toggle(ui, self.show_sequence, "Sequence")
-                    .on_hover_text("Sequence viewer")
-                    .clicked()
-                {
-                    self.show_sequence = !self.show_sequence;
-                }
-                vrule(ui);
-                if tool_button(ui, "Export")
-                    .on_hover_text("Export a PNG or SVG image (Ctrl+Shift+S)")
-                    .clicked()
-                {
-                    self.export.open = true;
-                }
-            });
-        });
+        }
     }
 
     // --------------------------------------------------------- Status bar
 
+    /// One cell of the status bar: padded text (and icon) with a hover
+    /// highlight when it does something.
+    fn status_cell(
+        ui: &mut egui::Ui,
+        icon: Option<Icon>,
+        text: &str,
+        color: Color32,
+        clickable: bool,
+    ) -> egui::Response {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.to_string(), FontId::proportional(12.0), color);
+        let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+        let width = galley.size().x + icon_w + 16.0;
+        let (rect, resp) = ui.allocate_exact_size(
+            Vec2::new(width, STATUS_H),
+            if clickable {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if clickable && resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_white_alpha(22));
+        }
+        if let Some(i) = icon {
+            icons::paint(
+                ui.painter(),
+                i,
+                egui::pos2(rect.left() + 8.0 + 7.0, rect.center().y),
+                14.0,
+                color,
+            );
+        }
+        ui.painter().galley(
+            egui::pos2(
+                rect.left() + 8.0 + icon_w,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            color,
+        );
+        resp
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
-        let scene = &self.session.scene;
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            let small = |t: String, c: Color32| RichText::new(t).size(11.5).color(c);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let cell = Self::status_cell;
+            // The project folder, as VS Code shows the branch or remote.
+            let folder = self.explorer.root().map(|r| {
+                (
+                    r.file_name().map_or_else(
+                        || r.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    ),
+                    r.display().to_string(),
+                )
+            });
+            let r = match &folder {
+                Some((name, _)) => cell(ui, Some(Icon::FolderOpen), name, TEXT, true),
+                None => cell(ui, Some(Icon::FolderOpen), "No folder", TEXT_WEAK, true),
+            };
+            if r.on_hover_text(match &folder {
+                Some((_, full)) => format!("{full}\nClick to open another folder"),
+                None => "Open a folder".to_string(),
+            })
+            .clicked()
+            {
+                self.open_folder_dialog(out);
+            }
+
+            let scene = &self.session.scene;
             let total = scene.models().len();
             if total == 0 {
-                ui.label(small("Ready".into(), TEXT_FAINT));
+                cell(ui, None, "Ready", TEXT_FAINT, false);
             } else {
                 let shown = scene.models().iter().filter(|m| m.shown).count();
                 let models = if shown == total {
@@ -545,14 +1153,20 @@ impl FlexviewApp {
                     format!("{shown} of {total} models shown")
                 };
                 let st = &self.viewport.stats;
-                ui.label(small(models, TEXT_WEAK)).on_hover_text(format!(
-                    "Drawn: {} atoms, {} bonds, {} triangles",
+                let r = cell(ui, None, &models, TEXT_WEAK, true).on_hover_text(format!(
+                    "Drawn: {} atoms, {} bonds, {} triangles\nClick to show the models",
                     widgets::thousands(st.atoms),
                     widgets::thousands(st.bonds),
                     widgets::thousands(st.triangles)
                 ));
-                ui.label(small(
-                    format!(
+                if r.clicked() {
+                    self.show_view(SidebarView::Models);
+                }
+                let scene = &self.session.scene;
+                cell(
+                    ui,
+                    None,
+                    &format!(
                         "{} atoms",
                         widgets::thousands(
                             scene
@@ -564,122 +1178,244 @@ impl FlexviewApp {
                         )
                     ),
                     TEXT_FAINT,
-                ));
+                    false,
+                );
                 let selected = scene.selection.atom_count();
                 if selected > 0 {
-                    let r = ui
-                        .add(
-                            egui::Label::new(small(
-                                format!("{} selected", widgets::thousands(selected)),
-                                theme::SELECTED,
-                            ))
-                            .sense(Sense::click()),
-                        )
-                        .on_hover_text("Click to clear the selection");
+                    let r = cell(
+                        ui,
+                        None,
+                        &format!("{} selected", widgets::thousands(selected)),
+                        theme::SELECTED,
+                        true,
+                    )
+                    .on_hover_text("Click to clear the selection");
                     if r.clicked() {
                         out.push("select clear".into());
                     }
                 }
                 if scene.independent_rotation {
-                    ui.label(small(
-                        "Tiled: models rotate individually".into(),
+                    cell(
+                        ui,
+                        None,
+                        "Tiled: models rotate individually",
                         TEXT_FAINT,
-                    ));
-                }
-                if !scene.motions.is_empty() {
-                    let r = ui.add(
-                        egui::Label::new(small("In motion (click to stop)".into(), ACCENT))
-                            .sense(Sense::click()),
+                        false,
                     );
-                    if r.clicked() {
-                        out.push("stop".into());
-                    }
+                }
+                if !scene.motions.is_empty()
+                    && cell(ui, None, "In motion (click to stop)", ACCENT_TEXT, true).clicked()
+                {
+                    out.push("stop".into());
                 }
             }
             if self.viewport.busy {
-                ui.label(small("Computing surfaces…".into(), theme::WARN));
+                cell(ui, None, "Computing surfaces…", theme::WARN, false);
             }
             if !self.session.watches.is_empty() {
                 let n = self.session.watches.len();
-                let r = ui
-                    .add(
-                        egui::Label::new(small(
-                            format!("Watching {n} folder{}", if n == 1 { "" } else { "s" }),
-                            ACCENT,
-                        ))
-                        .sense(Sense::click()),
-                    )
-                    .on_hover_text(
-                        self.session
-                            .watches
-                            .iter()
-                            .map(|w| w.dir.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    );
+                let tip = self
+                    .session
+                    .watches
+                    .iter()
+                    .map(|w| w.dir.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let r = cell(
+                    ui,
+                    None,
+                    &format!("Watching {n} folder{}", if n == 1 { "" } else { "s" }),
+                    ACCENT_TEXT,
+                    true,
+                )
+                .on_hover_text(tip);
                 if r.clicked() {
                     self.watch.open = true;
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 if let Some(r) = self.viewport.renderer() {
-                    ui.label(small(r.borrow().adapter_info().to_string(), TEXT_FAINT));
-                }
-                let cwd = self.session.cwd.display().to_string();
-                let r = ui
-                    .add(
-                        egui::Label::new(small(cwd, TEXT_WEAK))
-                            .truncate()
-                            .sense(Sense::click()),
-                    )
-                    .on_hover_text("Working folder (cd). Click to change.");
-                if r.clicked() {
-                    if let Some(dir) = rfd::FileDialog::new()
-                        .set_directory(&self.session.cwd)
-                        .pick_folder()
-                    {
-                        out.push(format!("cd {}", widgets::quoted(&dir)));
-                    }
+                    cell(ui, None, r.borrow().adapter_info(), TEXT_FAINT, false);
                 }
             });
         });
     }
 
-    // ------------------------------------------------------- Log + command
+    // ------------------------------------------------------- Bottom panel
 
-    fn log_panel(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("command_line")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 4,
+    fn panel_header(&mut self, ui: &mut egui::Ui) {
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+        let mut tabs = vec![PanelTab::Terminal];
+        if self.show_sequence {
+            tabs.push(PanelTab::Sequence);
+        }
+        if self.show_plot {
+            tabs.push(PanelTab::Plot);
+        }
+        let mut x = rect.left() + 12.0;
+        let mut close = None;
+        let mut select = None;
+        for tab in tabs {
+            let closable = tab != PanelTab::Terminal;
+            let active = self.panel_tab == tab;
+            let title = tab.label().to_uppercase();
+            let galley = ui.painter().layout_no_wrap(
+                title,
+                FontId::new(11.0, theme::strong_family()),
+                TEXT_WEAK,
+            );
+            let w = galley.size().x + 16.0 + if closable { 18.0 } else { 0.0 };
+            let r =
+                egui::Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(w, rect.height()));
+            let resp = ui.interact(
+                r,
+                ui.scope_id().with(("panel_tab", tab.label())),
+                Sense::click(),
+            );
+            let color = if active {
+                TEXT_BRIGHT
+            } else if resp.hovered() {
+                TEXT
+            } else {
+                TEXT_WEAK
+            };
+            let text_pos = egui::pos2(r.left() + 8.0, r.center().y - galley.size().y / 2.0);
+            ui.painter().galley(text_pos, galley.clone(), color);
+            if active {
+                ui.painter().hline(
+                    r.x_range().shrink(8.0),
+                    r.bottom() - 1.0,
+                    Stroke::new(1.5, ACCENT),
+                );
+            }
+            if resp.clicked() {
+                select = Some(tab);
+            }
+            if closable {
+                let cr = egui::Rect::from_center_size(
+                    egui::pos2(r.right() - 14.0, r.center().y),
+                    Vec2::splat(16.0),
+                );
+                let cresp = ui.interact(
+                    cr,
+                    ui.scope_id().with(("panel_close", tab.label())),
+                    Sense::click(),
+                );
+                if active || resp.hovered() || cresp.hovered() {
+                    if cresp.hovered() {
+                        ui.painter().rect_filled(
+                            cr,
+                            CornerRadius::same(3),
+                            Color32::from_white_alpha(25),
+                        );
+                    }
+                    icons::paint(ui.painter(), Icon::Close, cr.center(), 10.0, color);
+                }
+                if cresp.on_hover_text("Close").clicked() {
+                    close = Some(tab);
+                }
+            }
+            x += w + 4.0;
+        }
+        // Actions on the right.
+        let mut bar = ui.new_child(
+            UiBuilder::new()
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(x, rect.top()),
+                    egui::pos2(rect.right() - 6.0, rect.bottom()),
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        bar.spacing_mut().item_spacing.x = 0.0;
+        if icons::icon_button(&mut bar, Icon::Close, "Hide panel (Ctrl+J)", false).clicked() {
+            self.panel_open = false;
+        }
+        if icons::icon_button(
+            &mut bar,
+            if self.panel_maximized {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronUp
+            },
+            if self.panel_maximized {
+                "Restore panel size"
+            } else {
+                "Maximize panel"
+            },
+            false,
+        )
+        .clicked()
+        {
+            self.panel_maximized = !self.panel_maximized;
+        }
+        if self.panel_tab == PanelTab::Terminal
+            && icons::icon_button(&mut bar, Icon::Trash, "Clear the log (log clear)", false)
+                .clicked()
+        {
+            self.session.log.clear();
+        }
+        if let Some(t) = select {
+            self.panel_tab = t;
+        }
+        if let Some(t) = close {
+            self.close_tab(t);
+        }
+    }
+
+    fn bottom_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, out: &mut Vec<String>) {
+        self.panel_header(ui);
+        self.terminal_rect = None;
+        match self.panel_tab {
+            PanelTab::Terminal => {
+                self.terminal_rect = Some(ui.max_rect());
+                self.terminal(ui);
+            }
+            PanelTab::Sequence => {
+                let hovered_3d = self.viewport.hovered_residue(&self.session.scene);
+                let mut result = (Vec::new(), None);
+                Frame::new()
+                    .inner_margin(Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        result = self.sequence.show(ui, &self.session.scene, hovered_3d);
+                    });
+                let (commands, copy) = result;
+                if let Some(text) = copy {
+                    self.copy_text(ctx, text);
+                }
+                out.extend(commands);
+            }
+            PanelTab::Plot => {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        out.extend(self.score_plot.show(ui, &self.session.scene));
+                    });
+            }
+        }
+    }
+
+    /// The log with the command line under it, like a terminal.
+    fn terminal(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("prompt")
+            .frame(Frame::new().fill(PANEL).inner_margin(Margin {
+                left: 14,
+                right: 14,
+                top: 6,
                 bottom: 6,
             }))
+            .resizable(false)
             .show_separator_line(false)
             .show(ui, |ui| self.command_line(ui));
 
-        ui.horizontal(|ui| {
-            ui.label(theme::strong("Log"));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::small_button(ui, "Clear")
-                    .on_hover_text("log clear")
-                    .clicked()
-                {
-                    self.session.log.clear();
-                }
-                if widgets::small_button(ui, "Commands…")
-                    .on_hover_text("Command reference (Help ▸ Command reference)")
-                    .clicked()
-                {
-                    self.reference.open = true;
-                }
-            });
-        });
-        egui::Frame::new()
-            .fill(theme::BG)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(3))
-            .inner_margin(Margin::symmetric(8, 4))
+        Frame::new()
+            .inner_margin(Margin {
+                left: 14,
+                right: 8,
+                top: 0,
+                bottom: 2,
+            })
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
@@ -691,12 +1427,12 @@ impl FlexviewApp {
                             let mono = |t: &str| RichText::new(t).monospace();
                             match level {
                                 Level::Command => {
-                                    ui.add_space(3.0);
+                                    ui.add_space(4.0);
                                     let resp = ui
                                         .horizontal(|ui| {
-                                            ui.label(mono("›").color(ACCENT));
+                                            ui.label(mono("›").color(ACCENT_TEXT));
                                             ui.add(
-                                                egui::Label::new(mono(text).color(TEXT))
+                                                egui::Label::new(mono(text).color(TEXT_BRIGHT))
                                                     .sense(Sense::click()),
                                             )
                                         })
@@ -709,7 +1445,7 @@ impl FlexviewApp {
                                     }
                                 }
                                 Level::Info => {
-                                    ui.label(mono(text).color(TEXT_WEAK));
+                                    ui.label(mono(text).color(TEXT));
                                 }
                                 Level::Warning => {
                                     ui.label(mono(text).color(theme::WARN));
@@ -734,59 +1470,52 @@ impl FlexviewApp {
         if focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
             self.complete();
         }
-        let frame = egui::Frame::new()
-            .fill(theme::BG)
-            .corner_radius(CornerRadius::same(3))
-            .stroke(Stroke::new(1.0, if focused { ACCENT } else { BORDER }))
-            .inner_margin(Margin::symmetric(8, 4));
-        frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("›").monospace().color(ACCENT));
-                let edit = egui::TextEdit::singleline(&mut self.input)
-                    .id(id)
-                    .font(egui::TextStyle::Monospace)
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY)
-                    // Keep focus on Tab (it completes command names below
-                    // instead of moving to the next widget).
-                    .lock_focus(true)
-                    .hint_text("Type a command, e.g. open designs/*.pdb; mm all to #1; tile");
-                let resp = ui.add(edit);
-                if self.focus_command_line {
-                    resp.request_focus();
-                    self.focus_command_line = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("›").monospace().color(ACCENT_TEXT));
+            let edit = egui::TextEdit::singleline(&mut self.input)
+                .id(id)
+                .font(egui::TextStyle::Monospace)
+                .frame(egui::Frame::NONE)
+                .desired_width(f32::INFINITY)
+                // Keep focus on Tab (it completes command names below
+                // instead of moving to the next widget).
+                .lock_focus(true)
+                .hint_text("Type a command, e.g. open designs/*.pdb; mm all to #1; tile");
+            let resp = ui.add(edit);
+            if self.focus_command_line {
+                resp.request_focus();
+                self.focus_command_line = false;
+            }
+            if resp.has_focus() {
+                self.browse_history(ui);
+            }
+            if std::mem::take(&mut self.cursor_to_end) {
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                    let end = egui::text::CCursor::new(self.input.chars().count());
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    state.store(ui.ctx(), id);
                 }
-                if resp.has_focus() {
-                    self.browse_history(ui);
-                }
-                if std::mem::take(&mut self.cursor_to_end) {
-                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-                        let end = egui::text::CCursor::new(self.input.chars().count());
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::one(end)));
-                        state.store(ui.ctx(), id);
+            }
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                let text = std::mem::take(&mut self.input);
+                if !text.trim().is_empty() {
+                    if self.history.last() != Some(&text) {
+                        self.history.push(text.clone());
+                        crate::history::append(&self.session.config_dir, &text);
                     }
+                    self.execute(&text);
                 }
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let text = std::mem::take(&mut self.input);
-                    if !text.trim().is_empty() {
-                        if self.history.last() != Some(&text) {
-                            self.history.push(text.clone());
-                            crate::history::append(&self.session.config_dir, &text);
-                        }
-                        self.execute(&text);
-                    }
-                    self.history_pos = None;
-                    self.focus_command_line = true;
-                }
-            });
+                self.history_pos = None;
+                self.focus_command_line = true;
+            }
         });
         // Usage of the command being typed.
         let current = self.input.rsplit(';').next().unwrap_or("").trim_start();
         let word = current.split_whitespace().next().unwrap_or("");
         let hint = if word.is_empty() {
-            "Tab completes command names · ↑/↓ history · Help ▸ Command reference".to_string()
+            "Tab completes command names · ↑/↓ history · Ctrl+Shift+P command palette".to_string()
         } else {
             match flexview_cmd::COMMANDS.iter().find(|c| {
                 c.name.eq_ignore_ascii_case(word)
@@ -870,20 +1599,42 @@ impl FlexviewApp {
         self.cursor_to_end = true;
     }
 
-    /// Copy the panel flags and table state into the layout.
+    // ------------------------------------------------------------- Layout
+
+    /// Copy the region flags and table state into the layout.
     fn sync_layout(&mut self) {
         let l = &mut self.layout;
-        l.show_models = self.show_models;
-        l.show_log = self.show_log;
-        l.show_sequence = self.show_sequence;
+        l.sidebar_open = self.sidebar_open;
+        l.sidebar_view = self.sidebar_view.key().to_string();
         l.show_inspector = self.show_inspector;
         l.inspector_tab = self.inspector.tab.label().to_string();
+        l.panel_open = self.panel_open;
+        l.panel_tab = match self.panel_tab {
+            PanelTab::Sequence => "sequence",
+            _ => "terminal",
+        }
+        .to_string();
+        l.show_sequence = self.show_sequence;
         l.table_view = self.models.table_view;
         l.score_columns = self.models.score_columns.clone().unwrap_or_default();
+        l.project_dir = self.explorer.root().map(|p| p.display().to_string());
+        l.recent = self
+            .explorer
+            .recent
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        l.expanded = self
+            .explorer
+            .expanded()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        l.show_all_files = self.explorer.show_all;
     }
 
-    /// Write ui.json when the layout changed (checked once a second, and
-    /// not while a mouse button is down, so a panel drag writes once).
+    /// Write the file when the layout changed (checked once a second, so
+    /// a drag of a region edge writes once or twice).
     fn keep_layout(&mut self) {
         if self.layout_checked.elapsed() < std::time::Duration::from_secs(1) {
             return;
@@ -918,12 +1669,12 @@ impl FlexviewApp {
             .any(|m| matches!(m.kind, flexview_core::motion::MotionKind::Series { .. }));
         egui::Area::new(egui::Id::unique("series_bar"))
             .order(egui::Order::Foreground)
-            .pivot(egui::Align2::CENTER_TOP)
+            .pivot(Align2::CENTER_TOP)
             .fixed_pos(rect.center_top() + egui::vec2(0.0, 10.0))
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(37, 38, 41, 235))
-                    .stroke(Stroke::new(1.0, BORDER))
+                Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(32, 32, 32, 235))
+                    .stroke(Stroke::new(1.0, theme::WIDGET_BORDER))
                     .corner_radius(CornerRadius::same(5))
                     .inner_margin(Margin::symmetric(8, 5))
                     .show(ui, |ui| {
@@ -997,7 +1748,7 @@ impl FlexviewApp {
                                     egui::Button::new(
                                         RichText::new("Show all  Esc").size(12.0).color(Color32::WHITE),
                                     )
-                                    .fill(theme::ACCENT_DIM)
+                                    .fill(theme::ACCENT)
                                     .min_size(egui::vec2(0.0, 20.0)),
                                 )
                                 .on_hover_text(
@@ -1023,11 +1774,77 @@ impl FlexviewApp {
         for a in actions.into_iter().flatten() {
             match a {
                 DialogAction::Run(c) => out.push(c),
-                DialogAction::Insert(text) => {
-                    self.input = text;
+                DialogAction::Insert(text) => self.set_input(text),
+            }
+        }
+        let root = self.explorer.root().map(std::path::Path::to_path_buf);
+        match self.palette.show(ctx, root.as_deref(), &self.session) {
+            Some(Pick::Run(c)) => out.push(c),
+            Some(Pick::Insert(text)) => self.set_input(text),
+            Some(Pick::Open(path)) => out.push(Self::quoted_open(&[path])),
+            Some(Pick::App(a)) => self.do_action(a, out),
+            None => {}
+        }
+    }
+
+    /// Keyboard shortcuts of the window.
+    fn shortcuts(&mut self, ctx: &egui::Context, out: &mut Vec<String>) {
+        // Shortcuts with Shift first: a shorter one would also match them.
+        let hit = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
+        if hit(&EXPORT_SHORTCUT) {
+            self.export.open = true;
+        }
+        if hit(&PALETTE_SHORTCUT) {
+            let root = self.explorer.root().map(std::path::Path::to_path_buf);
+            self.palette.show_mode(true, root.as_deref());
+        }
+        if hit(&OPEN_FOLDER_SHORTCUT) {
+            self.open_folder_dialog(out);
+        }
+        if hit(&EXPLORER_SHORTCUT) {
+            self.activity_click(SidebarView::Explorer);
+        }
+        if hit(&MODELS_SHORTCUT) {
+            self.activity_click(SidebarView::Models);
+        }
+        if hit(&QUICK_OPEN_SHORTCUT) {
+            self.palette.show_mode(false, self.explorer.root());
+        }
+        if hit(&OPEN_SHORTCUT) {
+            self.open_dialog(out);
+        }
+        if hit(&SAVE_SHORTCUT) {
+            self.save_session_dialog(out);
+        }
+        if hit(&FETCH_SHORTCUT) {
+            self.fetch.show_dialog();
+        }
+        if hit(&INSPECTOR_SHORTCUT) {
+            self.show_inspector = !self.show_inspector;
+        }
+        if hit(&SIDEBAR_SHORTCUT) {
+            self.sidebar_open = !self.sidebar_open;
+        }
+        if hit(&PANEL_SHORTCUT) {
+            if self.panel_open {
+                self.panel_open = false;
+            } else {
+                // Opening it puts the cursor in the command line.
+                self.panel_open = true;
+                if self.panel_tab == PanelTab::Terminal {
                     self.focus_command_line = true;
-                    self.cursor_to_end = true;
                 }
+            }
+        }
+        if hit(&TERMINAL_SHORTCUT) {
+            if self.panel_open
+                && self.panel_tab == PanelTab::Terminal
+                && ctx.memory(|m| m.has_focus(egui::Id::unique(CMD_ID)))
+            {
+                // Pressed again with the cursor already there: hide it.
+                self.panel_open = false;
+            } else {
+                self.focus_terminal();
             }
         }
     }
@@ -1046,23 +1863,16 @@ impl eframe::App for FlexviewApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            out.push(Self::quoted_open(&dropped));
+            // A folder dropped on the window becomes the project folder.
+            let (dirs, files): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| p.is_dir());
+            if let Some(d) = dirs.first() {
+                out.push(format!("cd {}", quoted(d)));
+            }
+            if !files.is_empty() {
+                out.push(Self::quoted_open(&files));
+            }
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&EXPORT_SHORTCUT)) {
-            self.export.open = true;
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&OPEN_SHORTCUT)) {
-            self.open_dialog(&mut out);
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&SAVE_SHORTCUT)) {
-            self.save_session_dialog(&mut out);
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&FETCH_SHORTCUT)) {
-            self.fetch.show_dialog();
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&INSPECTOR_SHORTCUT)) {
-            self.show_inspector = !self.show_inspector;
-        }
+        self.shortcuts(&ctx, &mut out);
         // Undo / redo, unless a text field has the keys (an empty command
         // line passes them on).
         let focus = ctx.memory(|m| m.focused());
@@ -1084,6 +1894,7 @@ impl eframe::App for FlexviewApp {
         if self.session.scene.series.is_some()
             && ctx.memory(|m| m.focused().is_none())
             && !egui::Popup::is_any_open(&ctx)
+            && !self.palette.open
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             out.push("mseries off".into());
@@ -1098,103 +1909,137 @@ impl eframe::App for FlexviewApp {
             }
         }
 
-        egui::Panel::top("top")
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(6, 3))
-                    .stroke(Stroke::new(1.0, BORDER)),
-            )
-            .exact_size(34.0)
-            .show(ui, |ui| self.top_bar(ui, &mut out));
+        // The Explorer follows the working folder (`cd`, Open Folder).
+        if self.session.cwd != self.last_cwd {
+            self.last_cwd = self.session.cwd.clone();
+            self.explorer.set_root(Some(self.last_cwd.clone()));
+        }
+        if self.title_for.as_deref() != self.explorer.root() {
+            self.title_for = self.explorer.root().map(std::path::Path::to_path_buf);
+            let title = match self.title_for.as_ref().and_then(|p| p.file_name()) {
+                Some(n) => format!("{} — flexview", n.to_string_lossy()),
+                None => "flexview".to_string(),
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+
+        // Region edges light up in the accent color while hovered or
+        // dragged; the contents of each region get the normal strokes back.
+        theme::sash_style(ui);
+        let epoch = self.layout_epoch;
+
+        egui::Panel::top("title_bar")
+            .frame(Frame::new().fill(PANEL))
+            .exact_size(TITLE_H)
+            .show(ui, |ui| {
+                theme::content_style(ui);
+                self.title_bar(ui, &mut out);
+            });
         egui::Panel::bottom("status")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(Margin::symmetric(10, 2))
-                    .stroke(Stroke::new(1.0, BORDER)),
-            )
-            .exact_size(22.0)
-            .show(ui, |ui| self.status_bar(ui, &mut out));
-        if self.show_models {
-            let shown = egui::Panel::left("models")
-                .frame(
-                    egui::Frame::new()
-                        .fill(PANEL)
-                        .inner_margin(Margin::symmetric(8, 6)),
-                )
-                .resizable(true)
-                .default_size(self.layout.models_width)
-                .size_range(180.0..=520.0)
-                .show(ui, |ui| {
-                    out.extend(self.models.show(ui, &self.session.scene));
-                });
-            self.layout.models_width = shown.response.rect.width();
-        }
-        if self.show_inspector {
-            let shown = egui::Panel::right("inspector")
-                .frame(
-                    egui::Frame::new()
-                        .fill(PANEL)
-                        .inner_margin(Margin::symmetric(8, 4)),
-                )
-                .resizable(true)
-                .default_size(self.layout.inspector_width)
-                .size_range(240.0..=480.0)
-                .show(ui, |ui| {
-                    out.extend(self.inspector.show(ui, &mut self.session));
-                });
-            self.layout.inspector_width = shown.response.rect.width();
-        }
-        let mut log_rect = None;
-        if self.show_log {
-            let shown = egui::Panel::bottom("log")
-                .frame(
-                    egui::Frame::new()
-                        .fill(PANEL)
-                        .inner_margin(Margin::symmetric(8, 4)),
-                )
-                .resizable(true)
-                .default_size(self.layout.log_height)
-                .size_range(100.0..=700.0)
-                .show(ui, |ui| self.log_panel(ui));
-            log_rect = Some(shown.response.rect);
-            self.layout.log_height = shown.response.rect.height();
-        } else {
-            egui::Panel::bottom("command_line_only")
-                .frame(
-                    egui::Frame::new()
-                        .fill(PANEL)
-                        .inner_margin(Margin::symmetric(8, 6)),
-                )
-                .show(ui, |ui| self.command_line(ui));
-        }
-        if self.show_sequence {
-            let hovered_3d = self.viewport.hovered_residue(&self.session.scene);
-            let mut commands = Vec::new();
-            let mut copy = None;
-            let shown = egui::Panel::top("sequence")
-                .frame(
-                    egui::Frame::new()
-                        .fill(PANEL)
-                        .inner_margin(Margin::symmetric(8, 4))
-                        .stroke(Stroke::new(1.0, BORDER)),
-                )
-                .resizable(true)
-                .default_size(self.layout.sequence_height)
-                .size_range(70.0..=520.0)
-                .show(ui, |ui| {
-                    (commands, copy) = self.sequence.show(ui, &self.session.scene, hovered_3d);
-                });
-            self.layout.sequence_height = shown.response.rect.height();
-            if let Some(text) = copy {
-                self.copy_text(&ctx, text);
+            .frame(Frame::new().fill(PANEL))
+            .exact_size(STATUS_H)
+            .show(ui, |ui| {
+                theme::content_style(ui);
+                self.status_bar(ui, &mut out);
+            });
+        egui::Panel::left("activity_bar")
+            .frame(Frame::new().fill(PANEL))
+            .resizable(false)
+            .exact_size(48.0)
+            .show(ui, |ui| {
+                theme::content_style(ui);
+                self.activity_bar(ui);
+            });
+
+        let mut open = self.sidebar_open;
+        let max_w = (ui.available_width() - VIEW_MIN_W).max(SIDEBAR_MIN);
+        let shown = egui::Panel::left(("sidebar", epoch))
+            .frame(Frame::new().fill(PANEL))
+            .default_size(self.layout.sidebar_width)
+            .size_range(Rangef::new(SIDEBAR_MIN, max_w))
+            .show_collapsible(ui, &mut open, |ui| {
+                theme::content_style(ui);
+                // The region keeps the size it was dragged to, whatever its content.
+                ui.take_available_space();
+                self.sidebar(ui, &mut out);
+            });
+        self.sidebar_open = open;
+        if let Some(r) = shown {
+            let w = r.response.rect.width();
+            if w >= SIDEBAR_MIN - 0.5 {
+                self.layout.sidebar_width = w;
             }
-            out.extend(commands);
+        }
+
+        let mut open = self.show_inspector;
+        let max_w = (ui.available_width() - VIEW_MIN_W).max(INSPECTOR_MIN);
+        let shown = egui::Panel::right(("inspector", epoch))
+            .frame(Frame::new().fill(PANEL))
+            .default_size(self.layout.inspector_width)
+            .size_range(Rangef::new(INSPECTOR_MIN, max_w))
+            .show_collapsible(ui, &mut open, |ui| {
+                theme::content_style(ui);
+                // The region keeps the size it was dragged to, whatever its content.
+                ui.take_available_space();
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), TAB_H), Sense::hover());
+                ui.painter().text(
+                    egui::pos2(rect.left() + 20.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    "INSPECTOR",
+                    FontId::new(11.0, theme::strong_family()),
+                    TEXT_WEAK,
+                );
+                Frame::new()
+                    .inner_margin(Margin::symmetric(10, 0))
+                    .show(ui, |ui| {
+                        out.extend(self.inspector.show(ui, &mut self.session));
+                    });
+            });
+        self.show_inspector = open;
+        if let Some(r) = shown {
+            let w = r.response.rect.width();
+            if w >= INSPECTOR_MIN - 0.5 {
+                self.layout.inspector_width = w;
+            }
+        }
+
+        let mut open = self.panel_open;
+        let avail_h = ui.available_height();
+        let max_h = (avail_h - TAB_H - VIEW_MIN_H).max(PANEL_MIN);
+        let maximized = self.panel_maximized;
+        let panel = if maximized {
+            // Fills the editor area; its own id keeps the normal size.
+            egui::Panel::bottom(("panel_max", epoch))
+                .resizable(false)
+                .exact_size((avail_h - TAB_H - 60.0).max(PANEL_MIN))
         } else {
+            egui::Panel::bottom(("panel", epoch))
+                .default_size(self.layout.panel_height)
+                .size_range(Rangef::new(PANEL_MIN, max_h))
+        };
+        let shown = panel
+            .frame(Frame::new().fill(PANEL))
+            .show_collapsible(ui, &mut open, |ui| {
+                theme::content_style(ui);
+                // The region keeps the size it was dragged to, whatever its content.
+                ui.take_available_space();
+                self.bottom_panel(ui, &ctx, &mut out);
+            });
+        self.panel_open = open;
+        if let Some(r) = shown {
+            let h = r.response.rect.height();
+            if !maximized && h >= PANEL_MIN - 0.5 {
+                self.layout.panel_height = h;
+            }
+        } else {
+            self.terminal_rect = None;
+        }
+        if !self.sequence_visible() {
             self.sequence.hovered = None;
             self.sequence.preview = None;
         }
+
         if self.show_pae {
             let mut open = true;
             let mut commands = Vec::new();
@@ -1226,19 +2071,6 @@ impl eframe::App for FlexviewApp {
                     );
                 });
             self.show_clusters = open;
-            out.extend(commands);
-        }
-        if self.show_plot {
-            let mut open = true;
-            let mut commands = Vec::new();
-            egui::Window::new("Score plot")
-                .open(&mut open)
-                .default_size([460.0, 400.0])
-                .resizable(true)
-                .show(&ctx, |ui| {
-                    commands = self.score_plot.show(ui, &self.session.scene);
-                });
-            self.show_plot = open;
             out.extend(commands);
         }
         if self.show_volume {
@@ -1279,7 +2111,8 @@ impl eframe::App for FlexviewApp {
         // Ctrl+C with residues selected copies their sequence, unless a
         // text field has focus or the pointer is over the log (text copy).
         let copy_pressed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
-        let over_log = log_rect
+        let over_log = self
+            .terminal_rect
             .zip(ctx.pointer_hover_pos())
             .is_some_and(|(r, p)| r.contains(p));
         if copy_pressed && !over_log && ctx.memory(|m| m.focused().is_none()) {
@@ -1301,11 +2134,17 @@ impl eframe::App for FlexviewApp {
             ctx.request_repaint();
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
+            theme::content_style(ui);
+            egui::Panel::top("editor_tabs")
+                .frame(Frame::new().fill(PANEL))
+                .resizable(false)
+                .exact_size(TAB_H)
+                .show(ui, |ui| self.editor_tabs(ui, &mut out));
             let marked = self
                 .pae_plot
                 .hovered
                 .or(self.sequence.hovered)
-                .or(self.score_plot.hovered.filter(|_| self.show_plot));
+                .or(self.score_plot.hovered.filter(|_| self.plot_visible()));
             out.extend(
                 self.viewport
                     .show(ui, frame, &mut self.session.scene, marked),

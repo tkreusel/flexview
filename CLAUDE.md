@@ -35,8 +35,9 @@ The first build compiles wgpu/eframe with `opt-level = 3` and takes several minu
 Cargo workspace, `crates/*`. Dependencies only point downward:
 
 ```
-app (bin "flexview": eframe window, menus, inspector, model list/table, dialogs,
- │    viewport + overlays, sequence/PAE/score-plot/cluster windows, layout file)
+app (bin "flexview": eframe window in VS Code's layout: title bar, activity bar,
+ │    Explorer, model list/table, inspector, bottom panel with the command line,
+ │    palette, dialogs, viewport + overlays, sequence/PAE/score-plot/cluster, layout file)
  ├── cmd    command language: tokenizer, atomspec use, all commands, Session/Log/Effect,
  │          undo stack, sessions (.fvs), Python bridge (helper process, cmd/src/python/)
  │    ├── io      PDB/mmCIF/MRC/DesignData-npz readers → Structure (parallel read_many),
@@ -64,7 +65,7 @@ Things that span files and matter:
 - **Parallelism**: rayon in `io::read_many` (file parsing), the matchmaker command (one model per task), `cluster` (pairs), `fitmap search`, `scores` and PAE interface scores (one model per task). Keep heavy per-model work parallel like this.
 - **Renderer** (`gfx`, see ARCHITECTURE.md § Renderer): uses eframe's wgpu device, renders into its own textures that `app/src/viewport.rs` shows as an egui texture. Per-model GPU buffers are cached by `Model::revision` and `Selection::revision()`; ribbon meshes are reused when only colors change. Picking is an on-demand 1-pixel pass. Shaders are WGSL in `gfx/src/shaders/` and are validated by a naga unit test; `gfx/tests/gpu.rs` renders headless and skips without a GPU. `cargo run --release -p flexview --example bench` measures 100 tiled designs.
 - **Python** (`cmd/src/python/`, docs/PYTHON.md): a child process running the conda env `flexview`, JSON lines over pipes; `flexview.py` is the Python side. `crates/cmd/tests/python.rs` uses the real interpreter and skips if none starts.
-- **Looking at the GUI:** `flexview --nogui files --cmd "...; save out.png"` renders the same pixels as the window, so render changes can be checked as images without a display. Window screenshots are possible (see the auto-memory note) but only when the user is away from the machine.
+- **Looking at the GUI:** `flexview --nogui files --cmd "...; save out.png"` renders the same pixels as the window, so render changes can be checked as images without a display. Window screenshots: `tools/capture-window.ps1` runs the real window off screen and reads it with PrintWindow (nothing is clicked or captured from the user's desktop; read the script header); other methods are in the auto-memory note and only when the user is away.
 
 ## Matching ChimeraX
 

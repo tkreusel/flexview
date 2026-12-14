@@ -34,10 +34,22 @@ right-click for more. PageUp/PageDown flip through models (Esc shows all
 again). Ctrl+Z / Ctrl+Y undo and redo. In the command line, Up and Down
 browse the history and Tab completes command names.
 
-Everything is also in the GUI: the menus list every command family, the
+The window follows VS Code's layout. The **Explorer** (left) shows the
+project folder, limited to files flexview can open; double-click a file or
+select several and press Enter to open them (open a folder with Ctrl+Shift+O,
+or drop it on the window; the last folder comes back at the next start).
+The activity bar switches the side bar between Explorer and **Models**. The
 **Inspector** (right, Ctrl+I) has the options in four tabs (Display, Look,
-Arrange, Analyze), and windows show the sequence, PAE, score plot, cluster
-RMSD map and volumes. Every button runs a logged command.
+Arrange, Analyze). The **command line** sits in the panel at the bottom
+(Ctrl+J, or Ctrl+` to jump into it), next to tabs for the sequence viewer and
+the score plot. Ctrl+P finds a file in the project by name; Ctrl+Shift+P (or
+`>` in that box) lists every command and window action and can run what you
+type. Drag the edge between any two regions to resize it, drag it past the
+minimum to hide it, double-click it to hide or show it; View ▸ Reset layout
+puts everything back. Every button runs a logged command, and the menus
+list every command family.
+
+The PAE plot, cluster RMSD map and volume viewer open as windows.
 
 Save pictures with File ▸ Export image (Ctrl+Shift+S) or `save
 picture.png`; this also works without a window: `flexview --nogui a.pdb
@@ -84,5 +96,8 @@ Milestones M0–M9 are done (details in [docs/ROADMAP.md](docs/ROADMAP.md)):
   byattribute`), atom specs with insertion codes and `##` model attributes
 - sessions, undo/redo, aliases, presets, startup script, `for` loops,
   Python one-liners, scripts and plugins ([docs/PYTHON.md](docs/PYTHON.md))
+- window in the layout of VS Code (branch `vscode-layout`): project
+  Explorer, activity bar, panel with the command line, inspector on the
+  right, Quick Open and command palette, resizable and collapsible regions
 
 Renderer benchmark: `cargo run --release -p flexview --example bench`.

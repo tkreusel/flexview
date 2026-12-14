@@ -33,7 +33,7 @@ fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Respon
     ui.add_enabled(
         enabled,
         egui::Button::new(egui::RichText::new(label).color(egui::Color32::WHITE))
-            .fill(theme::ACCENT_DIM)
+            .fill(theme::ACCENT)
             .min_size(Vec2::new(88.0, 24.0)),
     )
 }

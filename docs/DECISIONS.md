@@ -338,3 +338,35 @@ analytic-free gradients (central differences of the trilinear map) and
 adaptive steps; correlation fitting against a simulated map is left out
 for now. `morph` makes frames real submodels and reuses the model-series
 machinery for playback instead of adding coordinate sets to `Structure`.
+
+## 2026-12-14: A VS Code layout on its own branch
+
+The window was rebuilt on the branch `vscode-layout` after VS Code: title
+bar with the menus, activity bar, side bar (Explorer / Models), the 3D view
+as the editor, the Inspector as the secondary side bar, a bottom panel with
+the command line as its terminal, and a status bar. `main` keeps the old
+layout until the user has used the new one.
+
+- **Native egui panels instead of a docking crate.** `Panel::show_collapsible`
+  already has VS Code's sash behavior (drag, drag past the minimum to
+  collapse, drag the edge or double-click to reopen), with no frame of
+  latency. A docking library (egui_dock, egui_tiles) would allow dragging
+  tabs between regions but brings its own look and state; nothing here needs
+  that yet. The fixed arrangement is the point of the request.
+- **The project folder is the working folder.** One notion instead of two:
+  Open Folder runs `cd`, a typed `cd` moves the Explorer, relative paths in
+  commands mean what the tree shows. Started with files, the window keeps the
+  folder it was started in (their relative paths need it); started without,
+  it restores the last project.
+- **The Explorer filters to what `open` understands** (toggle for all files)
+  and opens through `open`, so the log records it and many files are read in
+  parallel. Scripts open (run) on double-click like in the Open dialog.
+- **Icons are drawn with the painter.** The platform fonts have no symbols for
+  them and egui's fallback renders emoji; drawing also keeps them sharp at
+  any scale. Text arrows (`▾`) were replaced by drawn chevrons for the same
+  reason.
+- **Layout file `ui-dock.json`**, not `ui.json`, so building both branches
+  does not overwrite each other's sizes.
+- PAE plot, volume viewer and cluster map stay windows: they are square or
+  modal and a short, wide panel suits them badly. The sequence viewer and
+  score plot, which fit, are panel tabs.

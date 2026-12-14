@@ -66,7 +66,7 @@ impl ModelPanel {
         let mut commands = Vec::new();
         let n = scene.models().len();
         ui.horizontal(|ui| {
-            ui.label(theme::strong("Models"));
+            ui.label(theme::view_title("Models"));
             if n > 0 {
                 widgets::count_badge(ui, n);
             }

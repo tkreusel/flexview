@@ -63,51 +63,103 @@ camera or model positions directly; everything else is a command.
 
 ## App UI (`crates/app`)
 
-Layout: one top bar (menubar + toolbar), the model outliner (left), the
-inspector (right), the sequence strip (top, optional), log + command line
-(bottom), a status bar, the 3D view in the center; PAE plot, volume
-viewer and dialogs are windows.
+Layout (branch `vscode-layout`, modeled on VS Code's "Dark Modern"):
+
+```
+┌ title bar: menus · search box (Ctrl+P / Ctrl+Shift+P) · layout toggles ┐
+├──┬──────────────┬─────────────────────────────────┬─────────────────┤
+│ac│ side bar     │ editor: "Viewer" tab + actions  │ secondary side  │
+│ti│  Explorer    │  3D view                        │ bar: Inspector  │
+│vi│  Models      ├─────────────────────────────────┤ (Display, Look, │
+│ty│              │ panel: Command line · Sequence  │  Arrange,       │
+│  │              │        · Score plot             │  Analyze)       │
+├──┴──────────────┴─────────────────────────────────┴─────────────────┤
+│ status bar: project folder · models · atoms · selection · GPU        │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+PAE plot, volume viewer, cluster RMSD map and dialogs stay floating
+windows (they are square or modal; the linked plots that suit a wide,
+short region are panel tabs).
 
 | File | Owns |
 |---|---|
-| `app.rs` | `FlexviewApp`: layout, toolbar, status bar, log, command line, effects, shortcuts |
-| `menus.rs` | the menubar (File, Select, Actions, Structure, Analysis, View, Tools, Help) |
+| `app.rs` | `FlexviewApp`: region layout and state, title bar, activity bar, editor actions, panel tabs, terminal, status bar, shortcuts, effects |
+| `explorer.rs` | the Explorer tree (`Explorer`), file kinds (`FileKind`), `scan_files` for Quick Open |
+| `palette.rs` | Quick Open and the command palette (`Palette`, `AppAction`, `fuzzy`) |
+| `icons.rs` | painter-drawn vector icons (`Icon`), icon buttons, activity buttons |
+| `menus.rs` | the menubar (File, Edit, Select, Actions, Structure, Analysis, View, Tools, Help) |
 | `models.rs` | model outliner, metrics table, model/group context menus, shared color/display menus |
-| `inspector.rs` | right panel, tabs Display / Look / Arrange / Analyze |
+| `inspector.rs` | secondary side bar, tabs Display / Look / Arrange / Analyze |
 | `dialogs.rs` | Fetch by ID, Export image, Watch folder, Command reference |
-| `viewport.rs` | 3D view, navigation, hover, ctrl-click select, right-click menu |
-| `widgets.rs` | `Target`, command-joining, compact buttons, eye icon, `cmd_slider`, swatches |
-| `layout.rs` | panel layout kept in `~/.flexview/ui.json` |
+| `viewport.rs` | 3D view, navigation, hover, ctrl-click select, right-click menu, empty state |
+| `widgets.rs` | `Target`, command-joining, compact buttons, eye icon, `cmd_slider`, swatches, `dropdown_button` |
+| `layout.rs` | region layout kept in `~/.flexview/ui-dock.json` |
 | `plot.rs` | score plot (`plot`): model or residue attributes against each other, linked to the selection and 3D hover |
 | `cluster_plot.rs` | RMSD heatmap of the last `cluster` (`Session::cluster_matrix`) |
 | `theme.rs` | palette, platform fonts (Segoe UI/Consolas on Windows), metrics |
 | `sequence.rs`, `pae_plot.rs`, `volume_panel.rs` | tool panels |
 
+Regions and sizes:
+
+- **Panels are egui `Panel::show_collapsible`**: drag an edge to resize,
+  drag it past the minimum to collapse, drag a collapsed edge (or
+  double-click it) to bring the region back; the edge turns accent blue
+  while hovered or dragged (`theme::sash_style` on the root `Ui`, and
+  `theme::content_style` at the top of every region to give its contents the
+  normal strokes back). Each region calls `ui.take_available_space()`, so it
+  keeps the size it was dragged to whatever its content. Sizes persist in
+  `ui-dock.json`; "Reset layout" bumps `layout_epoch`, which gives the
+  panels new ids and so their default sizes. The panel's "maximize" uses its
+  own id (`panel_max`) so the normal size survives.
+- The Explorer root is the working folder (`Session::cwd`): Open Folder
+  (Ctrl+Shift+O, a dropped folder, the Explorer's recent list) runs `cd`,
+  and a `cd` typed in the command line moves the Explorer too
+  (`FlexviewApp::last_cwd`). Without files on the command line the window
+  restores the last project folder and what was expanded in it; with files
+  it keeps the folder it was started in, which their relative paths need.
+- Explorer: lazy folder reads (expanded folders are re-read every 2 s while
+  the window is in front, so a pipeline's new designs appear), only files
+  `open` understands unless "show all files", natural sort (design_2 before
+  design_10), virtualized rows. Double-click or Enter runs one `open` with
+  every selected file (parallel read); a folder's context menu opens all
+  its structures with one glob per extension (`[` escaped as `[[]`). A dot
+  marks files already open (matched by file name = model name).
+- Palette: Ctrl+P lists project files (scanned on a thread), `>` or
+  Ctrl+Shift+P lists app actions and every command; text that is in no list
+  can be run as a command ("Run: …"), which is the command line when the
+  panel is closed. Commands whose usage takes no arguments run at once,
+  others are put on the command line.
+
 Rules:
 
 - **Every feature has a widget, and every widget runs a command.** A new
   command gets a menu entry (with its command as tooltip), and an
-  inspector control when it has options. The `gui_command_forms` test in
-  `cmd/tests/workflow.rs` runs the command strings the widgets build; add
-  new forms there.
-- **Target**: actions on atoms (toolbar colors, Actions menu, Display and
+  inspector control when it has options. The `gui_command_forms` and
+  `explorer_command_forms` tests in `cmd/tests/workflow.rs` run the command
+  strings the widgets build; add new forms there.
+- **Target**: actions on atoms (editor actions, Actions menu, Display and
   Analyze tabs) apply to `sel` when something is selected, else to
   everything (`widgets::Target`); the inspector shows which.
 - Widgets collect command strings into one `Vec` per frame; the app runs
   them after the UI pass, in order. Dialog results are `DialogAction::Run`
-  (a command) or `Insert` (text for the command line).
+  (a command) or `Insert` (text for the command line); the Explorer's are
+  `explorer::Event`s, the palette's `Pick`s.
 - Sliders (`widgets::cmd_slider`) keep their own value while dragged and
   run one command on release. Look-tab sliders also preview by changing a
   copy of `Scene::graphics` that is written back after the panel is drawn;
   that is the only direct state change besides camera dragging, the volume
   level drag and sequence/PAE drag previews.
-- The toolbar measures its groups each frame; groups that do not fit go
-  into "More ▾" (dropdowns first, then the last group). Overlays on the 3D
-  view: the color key (`viewport.rs`) and the model-series bar
-  (`app.rs`, an `egui::Area` over `Viewport::rect`).
-- Look: neutral graphite, 3 px radii, compact rows (26 px model rows),
-  semibold headings, no decoration. Status information lives in the
-  status bar, not over the 3D view.
+- The editor's actions (Fit, Reset, Superpose, Tile, Prev, Next, the color
+  shortcuts, Color and Display menus, Export) are a list measured each
+  frame; those that do not fit go into the "···" menu from the end.
+  Overlays on the 3D view: the color key (`viewport.rs`) and the
+  model-series bar (`app.rs`, an `egui::Area` over `Viewport::rect`).
+- Look: VS Code Dark Modern (near-black surfaces `#181818`/`#1f1f1f`, one
+  blue accent, flat controls, 3 px radii), semibold small-caps view titles,
+  no decoration, painter-drawn icons (the fonts have no symbols; `▸ ▾ ◀`
+  render as emoji or off-baseline). Status information lives in the status
+  bar, not over the 3D view.
 
 ## Bonds (`core/src/connectivity.rs`, `templates.rs`)
 

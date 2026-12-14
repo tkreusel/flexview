@@ -313,6 +313,37 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
 - [ ] Later: rigid segments within chains for morph, `fitmap` metric
       choice and symmetric fits
 
+## M10: VS Code layout (branch `vscode-layout`, 2026-12-14)
+
+Goal: the layout and look of VS Code: project folder on the left, the
+command line as the terminal at the bottom, the 3D view as the editor, with
+regions that resize as easily. See ARCHITECTURE.md § App UI. Not yet merged
+into `main`; the old layout is still there.
+
+- [x] Dark Modern palette and metrics (`theme.rs`), painter-drawn icons (`icons.rs`)
+- [x] Title bar with the menus, a search box and layout toggles; activity
+      bar (Explorer, Models with count badge, command palette)
+- [x] Explorer: project folder = working folder (`cd`), restored at start with
+      its expanded folders and recent list; filter to openable files
+      (toggle), natural sort, multi-select, keyboard, context menu (open,
+      open all in folder, copy path, insert into the command line, reveal),
+      refreshes by itself, marks open files, empty state with recent folders
+- [x] Panel at the bottom: command line + log (terminal look), Sequence and
+      Score plot as tabs, maximize, clear; Ctrl+J / Ctrl+`
+- [x] Secondary side bar for the Inspector; editor tab bar with the old
+      toolbar as icon actions and an overflow menu
+- [x] Resizable, collapsible regions (drag, drag past the minimum, double-click
+      the edge), sizes kept in `ui-dock.json`, View ▸ Reset layout
+- [x] Quick Open (Ctrl+P) and command palette (Ctrl+Shift+P) that can run
+      typed commands; folder drop becomes the project folder
+- [x] Window title with the folder, status bar with folder, models, atoms
+- [ ] Check by eye: dragging the region edges (cursor, accent line, collapse
+      and reopen), the explorer context menu, keyboard navigation in the tree,
+      the palette with the keyboard, 100 % and 150 % scaling
+- [ ] Later: dock PAE / volume / cluster windows as panel tabs; move the Models
+      view to the right side bar; drag files from the Explorer into the view;
+      pin the panel to the right
+
 ## Next: open items and backlog (2026-12-14)
 
 Open items from the milestones above:

@@ -2111,3 +2111,43 @@ fn cluster_morph_fitmap_undo() {
     assert!(flexview_cmd::run_logged(&mut s, "close #3"));
     assert!(!flexview_cmd::run_logged(&mut s, "undo"));
 }
+
+/// The command strings the Explorer builds: `cd "dir"` for Open Folder,
+/// `open "a" "b"` for the selected files, and one glob per extension for
+/// "Open all structures in folder" (`[` escaped as `[[]`).
+#[test]
+fn explorer_command_forms() {
+    let dir = design_dir("explorer");
+    let mut s = session();
+    run(&mut s, &format!("cd \"{}\"", dir.display())).unwrap();
+    assert_eq!(s.cwd, dir);
+    let (a, b) = (dir.join("design_1.pdb"), dir.join("design_2.pdb"));
+    run(
+        &mut s,
+        &format!("open \"{}\" \"{}\"", a.display(), b.display()),
+    )
+    .unwrap();
+    assert_eq!(s.scene.models().len(), 2);
+    run(&mut s, "close").unwrap();
+    run(&mut s, &format!("open \"{}/*.pdb\"", dir.display())).unwrap();
+    assert_eq!(s.scene.models().len(), 3);
+    // A folder with a glob metacharacter in its name.
+    let odd = dir.join("run[1]");
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::copy(&a, odd.join("x.pdb")).unwrap();
+    let escaped = odd.display().to_string().replace('[', "[[]");
+    run(&mut s, "close").unwrap();
+    run(&mut s, &format!("open \"{escaped}/*.pdb\"")).unwrap();
+    assert_eq!(s.scene.models().len(), 1);
+    // The tool commands the window's regions answer to.
+    for c in [
+        "ui tool show models",
+        "ui tool show sequence",
+        "ui tool show log",
+        "ui tool hide log",
+        "ui tool show plot",
+    ] {
+        run(&mut s, c).unwrap_or_else(|e| panic!("{c}: {e}"));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -612,17 +612,44 @@ fn draw_key(
 
 fn empty_state(painter: &egui::Painter, rect: Rect) {
     let c = rect.center();
+    let top = c.y - 70.0;
     painter.text(
-        c + Vec2::new(0.0, -12.0),
+        Pos2::new(c.x, top),
         Align2::CENTER_CENTER,
         "No structures open",
-        FontId::proportional(16.0),
+        FontId::proportional(17.0),
         theme::TEXT_WEAK,
     );
+    // Where to start, with the keys, as the empty editor of VS Code.
+    let rows = [
+        ("Open Folder", "Ctrl+Shift+O"),
+        ("Go to File", "Ctrl+P"),
+        ("Open Files", "Ctrl+O"),
+        ("Fetch by ID", "Ctrl+F"),
+        ("Command Palette", "Ctrl+Shift+P"),
+        ("Command Line", "Ctrl+`"),
+    ];
+    for (i, (what, keys)) in rows.iter().enumerate() {
+        let y = top + 34.0 + i as f32 * 22.0;
+        painter.text(
+            Pos2::new(c.x - 10.0, y),
+            Align2::RIGHT_CENTER,
+            what,
+            FontId::proportional(13.0),
+            theme::TEXT_WEAK,
+        );
+        painter.text(
+            Pos2::new(c.x + 10.0, y),
+            Align2::LEFT_CENTER,
+            keys,
+            FontId::proportional(13.0),
+            theme::TEXT_FAINT,
+        );
+    }
     painter.text(
-        c + Vec2::new(0.0, 14.0),
+        Pos2::new(c.x, top + 34.0 + rows.len() as f32 * 22.0 + 14.0),
         Align2::CENTER_CENTER,
-        "Drop PDB, mmCIF or map files here, or use File ▸ Open (Ctrl+O) or File ▸ Fetch by ID",
+        "Double-click a file in the Explorer, or drop files on the window.",
         FontId::proportional(12.5),
         theme::TEXT_FAINT,
     );

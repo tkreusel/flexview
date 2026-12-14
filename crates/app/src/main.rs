@@ -11,12 +11,15 @@
 mod app;
 mod cluster_plot;
 mod dialogs;
+mod explorer;
 mod history;
+mod icons;
 mod inspector;
 mod layout;
 mod menus;
 mod models;
 mod pae_plot;
+mod palette;
 mod plot;
 mod saver;
 mod sequence;
@@ -117,20 +120,41 @@ fn main() {
     }
 
     let startup = startup_commands(&cli, &session.config_dir);
+    // Without files or commands the window comes back to the last project folder.
+    let restore_project = cli.files.is_empty() && cli.commands.is_empty();
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("flexview")
+        .with_inner_size([1280.0, 800.0])
+        .with_maximized(true)
+        .with_min_inner_size([800.0, 520.0])
+        .with_drag_and_drop(true);
+    // FLEXVIEW_WINDOW_RECT="x,y,w,h": a window of that place and size instead of a
+    // maximized one (tools/capture-window.ps1 puts it off screen for screenshots).
+    if let Ok(v) = std::env::var("FLEXVIEW_WINDOW_RECT") {
+        let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if let [x, y, w, h] = n[..] {
+            viewport = viewport
+                .with_maximized(false)
+                .with_position([x, y])
+                .with_inner_size([w, h]);
+        }
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("flexview")
-            .with_inner_size([1280.0, 800.0])
-            .with_maximized(true)
-            .with_min_inner_size([800.0, 520.0])
-            .with_drag_and_drop(true),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     let result = eframe::run_native(
         "flexview",
         options,
-        Box::new(move |cc| Ok(Box::new(app::FlexviewApp::new(cc, session, startup)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::FlexviewApp::new(
+                cc,
+                session,
+                startup,
+                restore_project,
+            )))
+        }),
     );
     if let Err(e) = result {
         eprintln!("flexview: {e}");

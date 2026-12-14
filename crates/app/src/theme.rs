@@ -1,31 +1,42 @@
-//! Look of the UI: a neutral graphite theme in the manner of desktop
-//! design tools. Compact metrics, small radii, the platform's UI font where
-//! it can be found, and one restrained accent for focus and selection, so
-//! attention stays on the 3D view.
+//! Look of the UI: the "Dark Modern" palette of VS Code (neutral near-black
+//! surfaces, one blue accent, flat controls, small radii) with the
+//! platform UI font, so attention stays on the 3D view.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow,
     Stroke, TextStyle, Vec2,
 };
 
-pub const ACCENT: Color32 = Color32::from_rgb(78, 140, 230);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(41, 63, 99);
-/// Behind the panels; wells (log, inputs).
-pub const BG: Color32 = Color32::from_rgb(28, 29, 32);
-/// Panels.
-pub const PANEL: Color32 = Color32::from_rgb(37, 38, 41);
-/// Buttons and other raised controls.
-pub const RAISED: Color32 = Color32::from_rgb(50, 52, 56);
-pub const HOVER: Color32 = Color32::from_rgb(60, 62, 67);
-/// Lines between panels and around controls.
-pub const BORDER: Color32 = Color32::from_rgb(22, 23, 25);
+/// Accent (focus rings, active tab marker, primary buttons).
+pub const ACCENT: Color32 = Color32::from_rgb(0, 120, 212);
+/// Accent text on dark surfaces (links, prompt).
+pub const ACCENT_TEXT: Color32 = Color32::from_rgb(55, 148, 255);
+/// Active list selection.
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(4, 57, 94);
+/// Editor surface (the 3D view's tab, wells, plots).
+pub const BG: Color32 = Color32::from_rgb(31, 31, 31);
+/// Side bars, panels, title and status bars, activity bar.
+pub const PANEL: Color32 = Color32::from_rgb(24, 24, 24);
+/// Menus, floating windows and the command palette.
+pub const POPUP: Color32 = Color32::from_rgb(32, 32, 32);
+/// Inputs and buttons.
+pub const RAISED: Color32 = Color32::from_rgb(49, 49, 49);
+pub const HOVER: Color32 = Color32::from_rgb(60, 60, 60);
+/// Hover and inactive selection in lists.
+pub const LIST_HOVER: Color32 = Color32::from_rgb(42, 45, 46);
+pub const LIST_INACTIVE: Color32 = Color32::from_rgb(55, 55, 61);
+/// Lines between regions of the window.
+pub const BORDER: Color32 = Color32::from_rgb(43, 43, 43);
+/// Outline of inputs, buttons and popups.
+pub const WIDGET_BORDER: Color32 = Color32::from_rgb(69, 69, 69);
 /// Lines inside panels (between sections).
-pub const DIVIDER: Color32 = Color32::from_rgb(50, 51, 55);
-pub const TEXT: Color32 = Color32::from_rgb(222, 223, 226);
-pub const TEXT_WEAK: Color32 = Color32::from_rgb(160, 162, 168);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(112, 114, 121);
-pub const WARN: Color32 = Color32::from_rgb(232, 178, 72);
-pub const ERROR: Color32 = Color32::from_rgb(235, 100, 96);
+pub const DIVIDER: Color32 = Color32::from_rgb(43, 43, 43);
+pub const TEXT: Color32 = Color32::from_rgb(204, 204, 204);
+pub const TEXT_BRIGHT: Color32 = Color32::from_rgb(255, 255, 255);
+pub const TEXT_WEAK: Color32 = Color32::from_rgb(157, 157, 157);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(110, 110, 110);
+pub const WARN: Color32 = Color32::from_rgb(204, 167, 0);
+pub const ERROR: Color32 = Color32::from_rgb(248, 81, 73);
 /// The selection outline color of the 3D view (green, as ChimeraX).
 pub const SELECTED: Color32 = Color32::from_rgb(86, 186, 102);
 
@@ -118,29 +129,29 @@ pub fn apply(ctx: &egui::Context) {
         let v = &mut style.visuals;
         v.dark_mode = true;
         v.panel_fill = PANEL;
-        v.window_fill = PANEL;
+        v.window_fill = POPUP;
         v.extreme_bg_color = BG;
-        v.faint_bg_color = Color32::from_rgb(41, 42, 46);
+        v.faint_bg_color = Color32::from_rgb(34, 34, 34);
         v.code_bg_color = RAISED;
-        v.text_edit_bg_color = Some(BG);
-        v.window_stroke = Stroke::new(1.0, BORDER);
+        v.text_edit_bg_color = Some(RAISED);
+        v.window_stroke = Stroke::new(1.0, WIDGET_BORDER);
         v.window_corner_radius = CornerRadius::same(6);
         v.menu_corner_radius = CornerRadius::same(5);
         v.window_shadow = Shadow {
-            offset: [0, 4],
-            blur: 18,
+            offset: [0, 6],
+            blur: 20,
             spread: 0,
-            color: Color32::from_black_alpha(120),
+            color: Color32::from_black_alpha(140),
         };
         v.popup_shadow = Shadow {
-            offset: [0, 3],
-            blur: 12,
+            offset: [0, 4],
+            blur: 14,
             spread: 0,
-            color: Color32::from_black_alpha(110),
+            color: Color32::from_black_alpha(130),
         };
         v.selection.bg_fill = ACCENT_DIM;
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
-        v.hyperlink_color = ACCENT;
+        v.selection.stroke = Stroke::new(1.0, ACCENT_TEXT);
+        v.hyperlink_color = ACCENT_TEXT;
         v.warn_fg_color = WARN;
         v.error_fg_color = ERROR;
         v.override_text_color = None;
@@ -159,30 +170,46 @@ pub fn apply(ctx: &egui::Context) {
 
         w.inactive.bg_fill = RAISED;
         w.inactive.weak_bg_fill = RAISED;
-        w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+        w.inactive.bg_stroke = Stroke::new(1.0, WIDGET_BORDER);
         w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
         w.inactive.corner_radius = radius;
 
         w.hovered.bg_fill = HOVER;
         w.hovered.weak_bg_fill = HOVER;
-        w.hovered.bg_stroke = Stroke::new(1.0, BORDER);
-        w.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.hovered.bg_stroke = Stroke::new(1.0, WIDGET_BORDER);
+        w.hovered.fg_stroke = Stroke::new(1.0, TEXT_BRIGHT);
         w.hovered.corner_radius = radius;
         w.hovered.expansion = 0.0;
 
         w.active.bg_fill = ACCENT_DIM;
         w.active.weak_bg_fill = ACCENT_DIM;
         w.active.bg_stroke = Stroke::new(1.0, ACCENT);
-        w.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.active.fg_stroke = Stroke::new(1.0, TEXT_BRIGHT);
         w.active.corner_radius = radius;
         w.active.expansion = 0.0;
 
         w.open.bg_fill = HOVER;
         w.open.weak_bg_fill = HOVER;
-        w.open.bg_stroke = Stroke::new(1.0, BORDER);
+        w.open.bg_stroke = Stroke::new(1.0, WIDGET_BORDER);
         w.open.fg_stroke = Stroke::new(1.0, TEXT);
         w.open.corner_radius = radius;
     });
+}
+
+/// Panel edges are drawn with the hovered and active foreground strokes;
+/// the window makes those the accent color (`sash_style`), and the contents
+/// of every region call this to get the normal text strokes back.
+pub fn content_style(ui: &mut egui::Ui) {
+    let w = &mut ui.visuals_mut().widgets;
+    w.hovered.fg_stroke = Stroke::new(1.0, TEXT_BRIGHT);
+    w.active.fg_stroke = Stroke::new(1.0, TEXT_BRIGHT);
+}
+
+/// Highlight of a region edge under the pointer or being dragged.
+pub fn sash_style(ui: &mut egui::Ui) {
+    let w = &mut ui.visuals_mut().widgets;
+    w.hovered.fg_stroke = Stroke::new(2.0, ACCENT);
+    w.active.fg_stroke = Stroke::new(2.0, ACCENT);
 }
 
 /// Small caption above a group of controls or menu items.
@@ -196,6 +223,14 @@ pub fn strong(text: impl Into<String>) -> egui::RichText {
         .family(strong_family())
         .size(12.5)
         .color(TEXT)
+}
+
+/// Title of a side bar view or panel: small caps as in VS Code.
+pub fn view_title(text: &str) -> egui::RichText {
+    egui::RichText::new(text.to_uppercase())
+        .family(strong_family())
+        .size(11.0)
+        .color(TEXT_WEAK)
 }
 
 pub fn color32(c: flexview_core::Rgba) -> Color32 {

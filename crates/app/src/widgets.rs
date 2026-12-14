@@ -84,28 +84,11 @@ pub fn num(v: f32) -> String {
     }
 }
 
-/// A thin vertical rule between toolbar groups.
-pub fn vrule(ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(11.0, 18.0), Sense::hover());
-    ui.painter()
-        .vline(r.center().x, r.y_range(), Stroke::new(1.0, theme::DIVIDER));
-}
-
 /// Flat toolbar button: no frame until hovered.
 pub fn tool_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.add(
         egui::Button::new(egui::RichText::new(label).size(12.5))
             .frame_when_inactive(false)
-            .min_size(Vec2::new(0.0, 24.0)),
-    )
-}
-
-/// Flat toolbar toggle (pressed look while on).
-pub fn tool_toggle(ui: &mut egui::Ui, on: bool, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(label).size(12.5))
-            .selected(on)
-            .frame_when_inactive(on)
             .min_size(Vec2::new(0.0, 24.0)),
     )
 }
@@ -391,4 +374,35 @@ pub fn row_fill(painter: &egui::Painter, rect: Rect, hovered: bool, selected: bo
     } else if hovered {
         painter.rect_filled(rect, CornerRadius::same(3), HOVER);
     }
+}
+
+/// Flat button with a down chevron for toolbar menus. Open the menu with
+/// `egui::Popup::menu(&response)`.
+pub fn dropdown_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let color = if enabled { TEXT } else { TEXT_FAINT };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::proportional(12.5), color);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(galley.size().x + 8.0 + 8.0 + 14.0, 24.0),
+        Sense::click(),
+    );
+    if resp.hovered() && enabled {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), Color32::from_white_alpha(20));
+    }
+    ui.painter().galley(
+        Pos2::new(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    crate::icons::paint(
+        ui.painter(),
+        crate::icons::Icon::ChevronDown,
+        Pos2::new(rect.right() - 12.0, rect.center().y + 0.5),
+        10.0,
+        if enabled { TEXT_WEAK } else { TEXT_FAINT },
+    );
+    resp
 }
