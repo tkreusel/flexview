@@ -225,7 +225,7 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [x] Molecular surfaces: grid SES per chain (distance transform, as
       ChimeraX) and Gaussian surfaces with `resolution`; `transparency`
 
-## M6: analysis and display conveniences (from the ChimeraX/Mol* comparison)
+## M6: analysis and display conveniences (from the ChimeraX/Mol* comparison) ✅ done 2026-11-05
 
 - [x] Zone specifiers `@<5`, `:<5`, `#<5`, `>` (spatial hash per evaluation)
 - [x] Measurements: `distance`, `angle`, `torsion`; `contacts`, `clashes`,
@@ -241,7 +241,27 @@ what is visible, not with triangle count). See DECISIONS.md.
 - [ ] Later: graphical instances for large assemblies (capsids with
       thousands of copies), `sym clear`, icosahedral/helical symmetry
 
-## M8: UI overhaul (2026-11-12)
+## M7: flexcraft data (proposals from the flexcraft survey, 2026-11-05)
+
+- [x] `open x.npz`: flexcraft DesignData, several designs per file as
+      submodels (Bindome stacking and a leading design axis); own zip/npy
+      reader (no new dependency)
+- [ ] Check on a real Bindome npz from the cluster (tests use files built
+      from 1a0m.pdb to the documented layout: `testdata/make_designdata.py`)
+- [x] Per-residue attributes and model scores: `defattr` (ChimeraX
+      `.defattr`, CSV/TSV, Rosetta `.sc`, NPZ, JSON; `open` for tables),
+      `color byattribute`, `key` (window, PNG, SVG), sessions
+- [x] Score tables with design folders: `scores` reads AlphaFold 3 / Server,
+      Boltz and ColabFold confidence files next to the models; score columns
+      in the model table; `##iptm>0.8`; frequency contacts over many
+      complexes (`contacts … frequency true` → `contact_frequency`)
+- [x] Atom specs: insertion codes (`:52A`), model attributes (`##name`,
+      scores), several tests per word (`::a>1,b<2`), loaded residue
+      attributes (`::conservation>0.5`, `::^x`)
+- [ ] Later: string-valued attributes, per-atom loaded attributes, a key
+      for categorical colorings (by chain, PAE domains)
+
+## M8: UI overhaul ✅ done 2026-11-18
 
 Goal: every feature reachable without the command line, without crowding
 the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
@@ -274,27 +294,7 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
       Show all), Esc / `mseries off` / `~mseries` restore what was shown
       before, `mseries goto`
 
-## M7: flexcraft data (proposals from the flexcraft survey, 2026-11-05)
-
-- [x] `open x.npz`: flexcraft DesignData, several designs per file as
-      submodels (Bindome stacking and a leading design axis); own zip/npy
-      reader (no new dependency)
-- [ ] Check on a real Bindome npz from the cluster (tests use files built
-      from 1a0m.pdb to the documented layout: `testdata/make_designdata.py`)
-- [x] Per-residue attributes and model scores: `defattr` (ChimeraX
-      `.defattr`, CSV/TSV, Rosetta `.sc`, NPZ, JSON; `open` for tables),
-      `color byattribute`, `key` (window, PNG, SVG), sessions
-- [x] Score tables with design folders: `scores` reads AlphaFold 3 / Server,
-      Boltz and ColabFold confidence files next to the models; score columns
-      in the model table; `##iptm>0.8`; frequency contacts over many
-      complexes (`contacts … frequency true` → `contact_frequency`)
-- [x] Atom specs: insertion codes (`:52A`), model attributes (`##name`,
-      scores), several tests per word (`::a>1,b<2`), loaded residue
-      attributes (`::conservation>0.5`, `::^x`)
-- [ ] Later: string-valued attributes, per-atom loaded attributes, a key
-      for categorical colorings (by chain, PAE domains)
-
-## M9: design analysis and editing comforts (2026-11-19)
+## M9: design analysis and editing comforts ✅ done 2026-11-19
 
 - [x] Interface scores from PAE when it loads: `ipae`, `ipae_min`, `ipsae`
       (Dunbrack 2025), `iplddt`
@@ -312,3 +312,34 @@ the first screen; a quieter, desktop-tool look. See ARCHITECTURE.md § App UI.
 - [x] Undo of residue attributes and scores
 - [ ] Later: rigid segments within chains for morph, `fitmap` metric
       choice and symmetric fits
+
+## Next: open items and backlog (2026-12-14)
+
+Open items from the milestones above:
+
+- [ ] Check DesignData on a real Bindome `.npz` from the cluster (M7)
+- [ ] Python: read and set residue attributes and model scores
+      (`model.scores`, `model.residue_attribute(name)`, setters), so
+      scripts can add metrics that then plot, color and sort like the rest
+- [ ] Window checks still to do by eye: series bar, inspector
+      attribute/cluster/fit/morph sections, score plot, cluster heatmap,
+      "More ▾" at 150% scaling, right-click menu on a residue
+- [ ] Later (M6): graphical instances for large assemblies, `sym clear`,
+      icosahedral/helical symmetry
+- [ ] Later (M7): string-valued and per-atom attributes, keys for
+      categorical colorings (chains, PAE domains, clusters)
+- [ ] Later (M9): rigid segments within chains for `morph`, `fitmap`
+      metric choice and symmetric fits
+
+Backlog (proposed 2026-11-19, not yet chosen):
+
+- [ ] Design triage: keyboard tags (keep/maybe/reject) and notes while
+      flipping, stored as scores (`##keep`), export of the shortlist
+- [ ] Contact sheet: top N designs tiled with names and scores as captions
+      in one image
+- [ ] Open and watch files on the cluster over SSH (`open ssh://…`)
+- [ ] Clipping planes (`clip near/far`, slab)
+- [ ] Movie recording (`movie record`, `movie encode` to MP4)
+- [ ] `swapaa` / rotamers for quick mutations
+- [ ] Add hydrogens (`addh`) for better H-bonds and electrostatics
+- [ ] 2D labels and arrows on figures (`2dlabels`)

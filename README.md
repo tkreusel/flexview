@@ -28,46 +28,61 @@ color bfactor palette alphafold
 
 Mouse: left-drag rotates (each model on its own after `tile`), right- or
 middle-drag pans, scroll zooms. Hover shows the atom or residue under the
-pointer; Ctrl-click selects it. Click a model card to view it, double-click
-to show only that model, right-click for more. Up and Down in the command
-line browse the history, Tab completes command names.
+pointer; Ctrl-click selects it; right-click for actions on it. In the
+model list, click a model to view it, double-click to show only it,
+right-click for more. PageUp/PageDown flip through models (Esc shows all
+again). Ctrl+Z / Ctrl+Y undo and redo. In the command line, Up and Down
+browse the history and Tab completes command names.
 
-Save pictures with `save picture.png` (or File → Save image, Ctrl+S); this
-also works without a window: `flexview --nogui a.pdb --cmd "save a.png"`.
-`save figure.svg` writes vector graphics instead: shapes grouped by model,
-chain and residue that you can edit in Illustrator or Inkscape (`style
-banded|flat|raster`, see [docs/COMMANDS.md](docs/COMMANDS.md)).
+Everything is also in the GUI: the menus list every command family, the
+**Inspector** (right, Ctrl+I) has the options in four tabs (Display, Look,
+Arrange, Analyze), and windows show the sequence, PAE, score plot, cluster
+RMSD map and volumes. Every button runs a logged command.
 
-All commands: [docs/COMMANDS.md](docs/COMMANDS.md) or `help` in the app.
-Plans: [docs/ROADMAP.md](docs/ROADMAP.md).
+Save pictures with File ▸ Export image (Ctrl+Shift+S) or `save
+picture.png`; this also works without a window: `flexview --nogui a.pdb
+--cmd "save a.png"`. `save figure.svg` writes vector graphics instead:
+shapes grouped by model, chain and residue that you can edit in
+Illustrator or Inkscape (`style banded|flat|raster`, see
+[docs/COMMANDS.md](docs/COMMANDS.md)). Ctrl+S saves a session (`.fvs`).
+
+All commands: [docs/COMMANDS.md](docs/COMMANDS.md), Help ▸ Command
+reference, or `help` in the app. Plans: [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Reviewing a design run
+
+```
+open runs/*.pdb                          # or drop the folder's files
+alphafold pae all                        # PAE plot; ipae, ipsae, iplddt scores
+scores                                   # ipTM etc. from confidence JSON next to the models
+open scores.csv                          # or a Rosetta .sc / any table naming the designs
+plot ipsae iplddt                        # click / box-select designs
+cluster /B alignOn /A color true         # binder poses; RMSD heatmap opens
+contacts /A restrict /B frequency true   # hotspots on the target
+color byattribute contact_frequency key true
+```
 
 ## Status
 
-M0 (foundation), M1 (GPU renderer), M2 (structure features), M3
-(design-review conveniences), M4 (scripting) and M5 (density maps,
-surfaces) are done:
+Milestones M0–M9 are done (details in [docs/ROADMAP.md](docs/ROADMAP.md)):
 
-- ribbons, sticks, spheres, matte lighting with ambient occlusion,
-  silhouettes and optional shadows (`lighting full`); labels; image export
-- DSSP secondary structure for files without HELIX/SHEET records (design
-  models), secondary-structure-aware `matchmaker`, `align`
-- NMR ensembles / multi-model files as submodels (`#1.3`), gzip files,
-  `open 1abc` / `open alphafold:P69905` with a local cache
-- element and attribute specifiers (`hide H`, `@@bfactor>70`)
-- `turn`/`move`/`roll`, `graphics quality` for slower GPUs
-- flipping through designs (`mseries next`, PageDown), a sortable metrics
-  table (length, pLDDT, RMSD), `watch` a folder for new models
-- sequence viewer (copy with Ctrl+C), PAE plot and domain coloring
-  (`alphafold pae`), sessions (`save x.fvs`), aliases, presets, startup
-  script
+- ribbons, sticks, spheres, molecular and Gaussian surfaces, density maps;
+  matte lighting with ambient occlusion, silhouettes, shadows; cartoon
+  styles; labels; PNG and editable SVG export with a color key
+- DSSP for design models, secondary-structure-aware `matchmaker`, `align`,
+  `tile`, `morph` (corkscrew), `fitmap` (atom mode and correlation)
+- multi-model files, gzip, `open 1abc` / `alphafold:` / `emdb:` with a
+  cache, flexcraft DesignData `.npz`, biological assemblies (`sym`),
+  `unitcell`
+- design review: model series with a scrub bar, metrics table with score
+  columns, `watch` a folder, sequence viewer, PAE plot and domains,
+  interface scores from PAE, `scores` from predictor JSON, score tables,
+  score plot (models or residues), `cluster` with an RMSD heatmap
+- analysis: distances, angles, contacts/clashes/H-bonds (with frequencies
+  over many complexes), SASA, buried area, interfaces, coulombic and
+  hydrophobicity coloring, residue attributes (`defattr`, `color
+  byattribute`), atom specs with insertion codes and `##` model attributes
+- sessions, undo/redo, aliases, presets, startup script, `for` loops,
+  Python one-liners, scripts and plugins ([docs/PYTHON.md](docs/PYTHON.md))
 
-- `for i in 2-100: mm #{i} to #1` loops; Python one-liners (`py …`),
-  scripts and plugins in the conda env `flexview`
-  ([docs/PYTHON.md](docs/PYTHON.md))
-
-- density maps (`.mrc .map .ccp4`, `open emdb:1080`): contour surfaces or
-  mesh, Volume viewer with a draggable level, `molmap`; molecular surfaces
-  (`surface`), `transparency`
-
-All planned milestones are done; `fitmap` is the open item (docs/ROADMAP.md). Renderer benchmark:
-`cargo run --release -p flexview --example bench`.
+Renderer benchmark: `cargo run --release -p flexview --example bench`.

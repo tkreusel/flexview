@@ -22,3 +22,25 @@ relative to `../ChimeraX/src/bundles/`.
 | cartoon cross-section sizes (`XSectionManager`) | `atomic/src/ribbon.py` |
 | marching cubes / volume | `map/src/`, `map/_map/` |
 | command syntax reference (user docs) | `../ChimeraX/docs/user/commands/*.html` (repo root, not under bundles) |
+| cartoon style (widths, xsection, arrows, tube helices) | `std_commands/src/cartoon.py` |
+| molecular surfaces, Gaussian surfaces | `surface/src/surfacecmds.py`, `surface/src/gaussian.py` |
+| coulombic coloring | `coulombic/src/cmd.py`, `coulombic/src/coulombic.py` |
+| distance, angle, torsion | `dist_monitor/src/cmd.py`, `std_commands/src/` (`angle`, `torsion`) |
+| contacts, clashes | `clashes/src/cmd.py` |
+| hydrogen bonds | `hbonds/src/cmd.py` |
+| measure sasa / buriedarea, interfaces | `surface/src/measure_sasacmd.py`, `std_commands/src/measure_buriedarea.py`, `interfaces/src/cmd.py` |
+| labels | `label/src/label3d.py` |
+| assemblies, sym, unitcell | `std_commands/src/sym.py`, `crystal/` |
+| mseries | `model_series/src/mseries.py` |
+| view, view orient | `std_commands/src/view.py` |
+| PAE plot, domains (`alphafold pae`) | `alphafold/src/pae.py` |
+| defattr files | `std_commands/src/defattr.py` |
+| color byattribute | `std_commands/src/color.py` |
+| color key | `color_key/src/cmd.py` |
+| fitmap (atom mode, correlation, search) | `map_fit/src/fitcmd.py` |
+| morph (corkscrew interpolation) | `morph/src/morph.py` |
+| undo / redo | `core/src/undo.py`, `std_commands/src/undo.py` |
+
+flexview-only features (no ChimeraX source): `cluster`, `scores`,
+`plot`, interface scores from PAE (ipSAE after Dunbrack 2025), `watch`,
+`ls`, `for` loops, SVG export, contact frequencies, model-series bar.

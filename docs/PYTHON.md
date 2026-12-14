@@ -58,6 +58,10 @@ Methods (numbers come back as numpy arrays, names as lists):
 | `bfactors()`, `set_bfactors(v)` | `chain_ids()` | `pae()` (after `alphafold pae`) |
 | `atom_names()`, `elements()` | `sequence()` (string) | `rmsd()` (last mm/align) |
 | `atom_residues()` (index per atom) | `secondary_structure()` (`H/E/C`) | |
+
+Not yet: residue attributes and model scores (`defattr`, `scores`,
+`cluster`, interface scores) are not exposed to Python; until then,
+write them to a CSV and `run(f"defattr {path}")` (see ROADMAP.md § Next).
 | `colors()`, `set_colors(c)` | `plddt()` (CA B-factor) | |
 | `selected()` (bool mask) | `ribbon_colors()`, `set_ribbon_colors(c)` | |
 
