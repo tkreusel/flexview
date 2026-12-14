@@ -60,6 +60,14 @@ impl Viewport {
         }
     }
 
+    /// Forget what the pointer was over (another scene is shown now).
+    pub fn reset_hover(&mut self) {
+        self.hover = None;
+        self.hit_now = None;
+        self.last_pick_key = 0;
+        self.context_hit = None;
+    }
+
     pub fn renderer(&self) -> Option<&Rc<RefCell<Renderer>>> {
         self.renderer.as_ref()
     }
@@ -287,6 +295,7 @@ fn pick_key(scene: &Scene, px: [u32; 2]) -> u64 {
     }
     c.distance.to_bits().hash(&mut h);
     c.aspect.to_bits().hash(&mut h);
+    scene.uid().hash(&mut h);
     scene.revision().hash(&mut h);
     scene.selection.revision().hash(&mut h);
     for m in scene.models() {

@@ -44,6 +44,11 @@ pub enum AppAction {
     ResetLayout,
     CommandReference,
     QuickOpen,
+    NewViewer,
+    CloseViewer,
+    ReopenViewer,
+    NextViewer,
+    PreviousViewer,
 }
 
 /// The palette's list of app actions: label and shortcut.
@@ -51,6 +56,19 @@ pub const ACTIONS: &[(&str, &str, AppAction)] = &[
     ("File: Open Files…", "Ctrl+O", AppAction::OpenFiles),
     ("File: Open Folder…", "Ctrl+Shift+O", AppAction::OpenFolder),
     ("File: Go to File…", "Ctrl+P", AppAction::QuickOpen),
+    ("Viewer: New Viewer", "Ctrl+T", AppAction::NewViewer),
+    ("Viewer: Close Viewer", "Ctrl+W", AppAction::CloseViewer),
+    (
+        "Viewer: Reopen Closed Viewer",
+        "Ctrl+Shift+T",
+        AppAction::ReopenViewer,
+    ),
+    ("Viewer: Next Viewer", "Ctrl+Tab", AppAction::NextViewer),
+    (
+        "Viewer: Previous Viewer",
+        "Ctrl+Shift+Tab",
+        AppAction::PreviousViewer,
+    ),
     ("File: Fetch by ID…", "Ctrl+F", AppAction::Fetch),
     ("File: Save Session…", "Ctrl+S", AppAction::SaveSession),
     (

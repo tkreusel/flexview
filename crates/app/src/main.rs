@@ -23,6 +23,7 @@ mod palette;
 mod plot;
 mod saver;
 mod sequence;
+mod tabs;
 mod theme;
 mod viewport;
 mod volume_panel;

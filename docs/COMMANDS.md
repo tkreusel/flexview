@@ -456,6 +456,9 @@ columns, and are kept in sessions.
 - `info sequence [spec]`: one-letter sequence of the specified polymer
   residues (all chains without a spec): plain letters for one stretch,
   FASTA (`>name #1/A:5-20`) for several chains or stretches.
+- `ui viewer new|close|reopen|next|previous|goto N`: viewer tabs (below);
+  these take effect when the command line has finished, so open files into
+  a new viewer with a second command (`ui viewer new` then `open …`).
 - `ui tool show|hide models|log|sequence|plot|pae|volume|clusters|inspector|commands`:
   show or hide panels: `models` is the side bar view of the model list
   (the Explorer is the other view), `log` the bottom panel with the command
@@ -781,3 +784,18 @@ a helper process (the conda env `flexview` by default), not inside.
   map levels. GUI previews (dragged sliders) undo with the command
   they end in. 50 steps; a new command clears redo.
 - `log clear`, `help [command]`, `exit`
+
+### Viewer tabs
+
+**Δ** flexview's own design. The window can hold several viewers as tabs
+next to each other; each has its own models (numbered from #1), camera,
+selection, look, undo history and cluster map. Commands, the model list, the
+inspector and the Explorer's open-file dots always work on the viewer that is
+showing. A new viewer starts empty with the background and lighting of the
+one you were in. `ui viewer new|close|reopen|next|previous|goto N` do what
+the buttons do; Ctrl+T new, Ctrl+W close, Ctrl+Shift+T reopen a closed one
+(the last 8 are kept), Ctrl+Tab / Ctrl+Shift+Tab next / previous, Alt+1…9
+jump. Drag a tab to reorder, double-click to rename, middle-click or × to
+close. Files opened from the Explorer go into the showing viewer; its
+context menu has "Open in new viewer". `save x.fvs` saves the showing viewer
+only; `watch` opens new files into whichever viewer is showing.

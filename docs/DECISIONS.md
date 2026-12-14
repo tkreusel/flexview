@@ -371,3 +371,16 @@ layout until the user has used the new one.
 - PAE plot, volume viewer and cluster map stay windows: they are square or
   modal and a short, wide panel suits them badly. The sequence viewer and
   score plot, which fit, are panel tabs.
+
+## 2026-12-14: Viewer tabs by swapping scenes into the session
+
+Each tab is a whole `Scene` (plus undo stack and cluster map), swapped into
+`Session` when shown, instead of making `Session` hold a list of scenes.
+Every command, panel and test keeps working on `session.scene`, and
+`--nogui` is untouched; the cost is that the app must swap on every switch,
+which is three `mem::swap`s. The renderer caches GPU buffers per scene
+(`SceneUid`) so switching back rebuilds nothing; two scenes both have a
+model #1, so the old key (model id, revision) would have shown the wrong
+structure. Closing keeps the scene for Ctrl+Shift+T rather than asking
+"discard?". Tabs are not saved with the layout (a project is a folder,
+sessions hold one scene).

@@ -298,8 +298,21 @@ pub struct Tiling {
     pub groups: Vec<Vec<ModelId>>,
 }
 
+/// Identifies a scene for as long as it lives (the renderer keeps GPU buffers per
+/// scene, since two scenes both have a model #1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SceneUid(u64);
+
+impl Default for SceneUid {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        SceneUid(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
 pub struct Scene {
+    uid: SceneUid,
     /// Kept sorted by id.
     models: Vec<Model>,
     pub camera: Camera,
@@ -328,6 +341,11 @@ pub struct Scene {
 impl Scene {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Unique per scene; see [`SceneUid`].
+    pub fn uid(&self) -> SceneUid {
+        self.uid
     }
 
     /// Lowest top-level model number ≥ 1 not in use (as ChimeraX does).

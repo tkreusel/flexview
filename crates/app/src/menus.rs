@@ -6,9 +6,10 @@ use eframe::egui::{self, RichText};
 use flexview_core::{Lighting, LightingPreset, Material, MaterialPreset};
 
 use crate::app::{
-    EXPLORER_SHORTCUT, EXPORT_SHORTCUT, FETCH_SHORTCUT, FlexviewApp, INSPECTOR_SHORTCUT,
-    MODELS_SHORTCUT, OPEN_FOLDER_SHORTCUT, OPEN_SHORTCUT, PALETTE_SHORTCUT, PANEL_SHORTCUT,
-    PanelTab, QUICK_OPEN_SHORTCUT, SAVE_SHORTCUT, SIDEBAR_SHORTCUT, SidebarView, TERMINAL_SHORTCUT,
+    CLOSE_VIEWER_SHORTCUT, EXPLORER_SHORTCUT, EXPORT_SHORTCUT, FETCH_SHORTCUT, FlexviewApp,
+    INSPECTOR_SHORTCUT, MODELS_SHORTCUT, NEW_VIEWER_SHORTCUT, OPEN_FOLDER_SHORTCUT, OPEN_SHORTCUT,
+    PALETTE_SHORTCUT, PANEL_SHORTCUT, PanelTab, QUICK_OPEN_SHORTCUT, REOPEN_VIEWER_SHORTCUT,
+    SAVE_SHORTCUT, SIDEBAR_SHORTCUT, SidebarView, TERMINAL_SHORTCUT,
 };
 use crate::inspector::{PRESETS, Tab};
 use crate::models::{color_menu, display_menu};
@@ -44,6 +45,23 @@ impl FlexviewApp {
             ui.close();
             self.open_dialog(out);
         }
+        if shortcut_button(ui, "New Viewer", &NEW_VIEWER_SHORTCUT) {
+            ui.close();
+            self.new_viewer();
+        }
+        ui.add_enabled_ui(self.tabs.len() > 1, |ui| {
+            if shortcut_button(ui, "Close Viewer", &CLOSE_VIEWER_SHORTCUT) {
+                ui.close();
+                self.close_viewer(self.tabs.active);
+            }
+        });
+        ui.add_enabled_ui(self.tabs.can_reopen(), |ui| {
+            if shortcut_button(ui, "Reopen Closed Viewer", &REOPEN_VIEWER_SHORTCUT) {
+                ui.close();
+                self.reopen_viewer();
+            }
+        });
+        ui.separator();
         if shortcut_button(ui, "Open Folder…", &OPEN_FOLDER_SHORTCUT) {
             ui.close();
             self.open_folder_dialog(out);

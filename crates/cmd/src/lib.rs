@@ -170,6 +170,8 @@ pub enum Effect {
     },
     /// Model panel as metrics table (`ui models table`) or cards.
     ModelTable(bool),
+    /// Viewer tabs (`ui viewer new|close|…`), applied after the command line ends.
+    Viewer(ViewerOp),
     /// Show the PAE plot of a model (`alphafold pae`).
     PaePlot(flexview_core::ModelId),
     /// Show the score plot with these axes (`plot x y`).
@@ -178,6 +180,19 @@ pub enum Effect {
         x: Option<String>,
         y: Option<String>,
     },
+}
+
+/// What `ui viewer` does to the viewer tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewerOp {
+    New,
+    /// Close the active viewer (the last one stays).
+    Close,
+    Reopen,
+    Next,
+    Previous,
+    /// Show viewer number n (1 is the first tab).
+    Goto(usize),
 }
 
 /// Panels the app can show (`ui tool`).

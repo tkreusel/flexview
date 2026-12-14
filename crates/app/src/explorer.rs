@@ -272,6 +272,8 @@ pub enum Event {
     Run(String),
     /// Put text on the command line.
     Insert(String),
+    /// Run a command in a new viewer tab (`open …`).
+    RunInNewViewer(String),
     OpenFolderDialog,
     FetchDialog,
 }
@@ -1014,7 +1016,15 @@ impl Explorer {
             if let Some(c) = Self::open_command(rows, &sel) {
                 if ui.button(label).on_hover_text(&c).clicked() {
                     ui.close();
-                    ev.push(Event::Run(c));
+                    ev.push(Event::Run(c.clone()));
+                }
+                if ui
+                    .button("Open in new viewer")
+                    .on_hover_text("A new tab next to the current one, with only these files")
+                    .clicked()
+                {
+                    ui.close();
+                    ev.push(Event::RunInNewViewer(c));
                 }
             }
         }
@@ -1027,7 +1037,11 @@ impl Explorer {
                     .clicked()
                 {
                     ui.close();
-                    ev.push(Event::Run(c));
+                    ev.push(Event::Run(c.clone()));
+                }
+                if ui.button("Open all structures in new viewer").clicked() {
+                    ui.close();
+                    ev.push(Event::RunInNewViewer(c));
                 }
             }
             let cd = format!("cd {}", quoted(&dir));

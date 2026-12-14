@@ -258,6 +258,7 @@ impl SequenceView {
     fn refresh(&mut self, scene: &Scene) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.filter.hash(&mut h);
+        scene.uid().hash(&mut h);
         for m in scene.models() {
             (m.id, m.revision, m.shown).hash(&mut h);
         }

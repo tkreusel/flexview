@@ -337,6 +337,7 @@ into `main`; the old layout is still there.
 - [x] Quick Open (Ctrl+P) and command palette (Ctrl+Shift+P) that can run
       typed commands; folder drop becomes the project folder
 - [x] Window title with the folder, status bar with folder, models, atoms
+- [x] Viewer tabs: several viewers (own scene, camera, look, undo) as tabs next to Viewer; new, close, reopen, reorder, rename, context menu; Explorer opens into the showing one or into a new one
 - [ ] Check by eye: dragging the region edges (cursor, accent line, collapse
       and reopen), the explorer context menu, keyboard navigation in the tree,
       the palette with the keyboard, 100 % and 150 % scaling

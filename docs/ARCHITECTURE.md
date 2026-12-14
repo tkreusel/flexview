@@ -125,6 +125,15 @@ Regions and sizes:
   every selected file (parallel read); a folder's context menu opens all
   its structures with one glob per extension (`[` escaped as `[[]`). A dot
   marks files already open (matched by file name = model name).
+- Viewer tabs (`tabs.rs`): the session always holds the scene of the showing
+  tab (so commands and panels need no idea of tabs); other tabs park their
+  `Scene`, undo stack and cluster map in `Tabs` and are swapped in on switch.
+  `Scene::uid` keys the renderer's GPU caches (`Renderer::activate` parks
+  one scene's buffers when another is drawn, `forget_scene` drops a closed
+  one), and the sequence view's and pick caches. Closed viewers are kept
+  (8) for Ctrl+Shift+T. `ui viewer` is an `Effect::Viewer`, applied after
+  the command line ends (after each `--cmd` at startup). New viewers copy
+  `Scene::graphics`.
 - Palette: Ctrl+P lists project files (scanned on a thread), `>` or
   Ctrl+Shift+P lists app actions and every command; text that is in no list
   can be run as a command ("Run: …"), which is the command line when the

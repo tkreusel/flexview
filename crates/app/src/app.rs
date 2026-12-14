@@ -30,9 +30,8 @@ use crate::inspector::Inspector;
 use crate::models::ModelPanel;
 use crate::palette::{AppAction, Palette, Pick};
 use crate::saver::WindowSaver;
-use crate::theme::{
-    self, ACCENT, ACCENT_TEXT, BG, PANEL, TEXT, TEXT_BRIGHT, TEXT_FAINT, TEXT_WEAK,
-};
+use crate::tabs::{TabEvent, Tabs};
+use crate::theme::{self, ACCENT, ACCENT_TEXT, PANEL, TEXT, TEXT_BRIGHT, TEXT_FAINT, TEXT_WEAK};
 use crate::viewport::Viewport;
 use crate::widgets::{self, Target, cmd, menu_cmd, quoted, tool_button};
 
@@ -62,6 +61,16 @@ pub(crate) const PANEL_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
 pub(crate) const TERMINAL_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::Backtick);
+pub(crate) const NEW_VIEWER_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+pub(crate) const CLOSE_VIEWER_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+pub(crate) const REOPEN_VIEWER_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
+pub(crate) const NEXT_VIEWER_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);
+pub(crate) const PREV_VIEWER_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Tab);
 const CMD_ID: &str = "command_line";
 
 const SIDEBAR_MIN: f32 = 130.0;
@@ -163,6 +172,7 @@ pub struct FlexviewApp {
     pub(crate) models: ModelPanel,
     pub(crate) inspector: Inspector,
     pub(crate) explorer: Explorer,
+    pub(crate) tabs: Tabs,
     pub(crate) palette: Palette,
     pub(crate) fetch: FetchDialog,
     pub(crate) export: ExportDialog,
@@ -288,6 +298,7 @@ impl FlexviewApp {
             models,
             inspector,
             explorer,
+            tabs: Tabs::default(),
             palette: Default::default(),
             fetch: Default::default(),
             export: Default::default(),
@@ -441,6 +452,11 @@ impl FlexviewApp {
             }
             AppAction::ResetLayout => self.reset_layout(),
             AppAction::CommandReference => self.reference.open = true,
+            AppAction::NewViewer => self.new_viewer(),
+            AppAction::CloseViewer => self.close_viewer(self.tabs.active),
+            AppAction::ReopenViewer => self.reopen_viewer(),
+            AppAction::NextViewer => self.cycle_viewer(1),
+            AppAction::PreviousViewer => self.cycle_viewer(-1),
             AppAction::QuickOpen => self.palette.show_mode(false, self.explorer.root()),
         }
     }
@@ -456,6 +472,17 @@ impl FlexviewApp {
                 Effect::ScorePlot { residues, x, y } => {
                     self.score_plot.set_axes(residues, x, y);
                     self.show_tab(PanelTab::Plot);
+                }
+                Effect::Viewer(op) => {
+                    use flexview_cmd::ViewerOp;
+                    match op {
+                        ViewerOp::New => self.new_viewer(),
+                        ViewerOp::Close => self.close_viewer(self.tabs.active),
+                        ViewerOp::Reopen => self.reopen_viewer(),
+                        ViewerOp::Next => self.cycle_viewer(1),
+                        ViewerOp::Previous => self.cycle_viewer(-1),
+                        ViewerOp::Goto(n) => self.switch_viewer(n - 1),
+                    }
                 }
                 Effect::ModelTable(table) => {
                     self.models.table_view = table;
@@ -597,6 +624,82 @@ impl FlexviewApp {
                 path
             };
             out.push(format!("save {}", widgets::quoted(&path)));
+        }
+    }
+
+    // ------------------------------------------------------------ Viewers
+
+    /// Drop what refers to the viewer that was showing: hover, drag
+    /// previews, the PAE window's model.
+    fn viewer_changed(&mut self) {
+        self.viewport.reset_hover();
+        self.sequence.hovered = None;
+        self.sequence.preview = None;
+        self.pae_plot.hovered = None;
+        self.pae_plot.preview = None;
+        self.drag_base = None;
+        self.applied_preview = None;
+    }
+
+    fn forget_in_renderer(&mut self, gone: Option<flexview_core::SceneUid>) {
+        if let (Some(uid), Some(r)) = (gone, self.viewport.renderer()) {
+            r.borrow_mut().forget_scene(uid);
+        }
+    }
+
+    pub(crate) fn new_viewer(&mut self) {
+        self.tabs.new_tab(&mut self.session);
+        self.viewer_changed();
+    }
+
+    pub(crate) fn close_viewer(&mut self, i: usize) {
+        let gone = self.tabs.close(i, &mut self.session);
+        self.forget_in_renderer(gone);
+        self.viewer_changed();
+    }
+
+    pub(crate) fn reopen_viewer(&mut self) {
+        if self.tabs.reopen(&mut self.session) {
+            self.viewer_changed();
+        }
+    }
+
+    pub(crate) fn cycle_viewer(&mut self, delta: isize) {
+        if self.tabs.cycle(delta, &mut self.session) {
+            self.viewer_changed();
+        }
+    }
+
+    fn switch_viewer(&mut self, i: usize) {
+        if self.tabs.switch(i, &mut self.session) {
+            self.viewer_changed();
+        }
+    }
+
+    fn apply_tab_events(&mut self, events: Vec<TabEvent>) {
+        for e in events {
+            match e {
+                TabEvent::Switch(i) => self.switch_viewer(i),
+                TabEvent::Close(i) => self.close_viewer(i),
+                TabEvent::CloseOthers(keep) => {
+                    // Keep the tab; closing others from the right keeps indices valid.
+                    self.switch_viewer(keep);
+                    for i in (0..self.tabs.len()).rev() {
+                        if i != self.tabs.active {
+                            self.close_viewer(i);
+                        }
+                    }
+                }
+                TabEvent::CloseRight(i) => {
+                    for j in ((i + 1)..self.tabs.len()).rev() {
+                        self.close_viewer(j);
+                    }
+                }
+                TabEvent::New => self.new_viewer(),
+                TabEvent::Reopen => self.reopen_viewer(),
+                TabEvent::Rename(i, name) => self.tabs.rename(i, name),
+                TabEvent::Reorder { from, to } => self.tabs.reorder(from, to),
+            }
         }
     }
 
@@ -966,6 +1069,10 @@ impl FlexviewApp {
                             s.push_str(&text);
                             self.set_input(s);
                         }
+                        explorer::Event::RunInNewViewer(c) => {
+                            self.new_viewer();
+                            out.push(c);
+                        }
                         explorer::Event::OpenFolderDialog => self.open_folder_dialog(out),
                         explorer::Event::FetchDialog => self.fetch.show_dialog(),
                     }
@@ -1093,36 +1200,15 @@ impl FlexviewApp {
 
     fn editor_tabs(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
         let rect = ui.max_rect();
-        let painter = ui.painter().clone();
-        // The one tab: the viewer.
-        let galley =
-            painter.layout_no_wrap("Viewer".into(), FontId::proportional(13.0), TEXT_BRIGHT);
-        let tab_w = 14.0 + 16.0 + 8.0 + galley.size().x + 18.0;
-        let tab = egui::Rect::from_min_size(rect.min, Vec2::new(tab_w, rect.height()));
-        painter.rect_filled(tab, 0.0, BG);
-        painter.hline(tab.x_range(), tab.top() + 0.5, Stroke::new(1.0, ACCENT));
-        painter.vline(
-            tab.right() - 0.5,
-            tab.y_range(),
-            Stroke::new(1.0, theme::BORDER),
-        );
-        icons::paint(
-            &painter,
-            Icon::Models,
-            egui::pos2(tab.left() + 14.0 + 8.0, tab.center().y + 0.5),
-            15.0,
-            ACCENT_TEXT,
-        );
-        painter.galley(
-            egui::pos2(
-                tab.left() + 14.0 + 16.0 + 8.0,
-                tab.center().y - galley.size().y / 2.0 + 0.5,
-            ),
-            galley,
-            TEXT_BRIGHT,
-        );
-        ui.interact(tab, ui.scope_id().with("viewer_tab"), Sense::hover())
-            .on_hover_text("The 3D view");
+        // The viewer tabs take what they want, up to 60% of the bar; the
+        // actions get the rest.
+        let views = self.tabs.views(&self.session);
+        let wanted = self.tabs.wanted_width(ui, &views);
+        let tabs_w = wanted.min(rect.width() * 0.6);
+        let tabs_area = egui::Rect::from_min_size(rect.min, Vec2::new(tabs_w, rect.height()));
+        let events = self.tabs.show(ui, tabs_area, &views);
+        self.apply_tab_events(events);
+        let tab = egui::Rect::from_min_size(rect.min, Vec2::new(tabs_w, rect.height()));
 
         // Actions on the right, those that do not fit in the overflow menu.
         let acts = self.editor_actions();
@@ -1999,6 +2085,40 @@ impl FlexviewApp {
     fn shortcuts(&mut self, ctx: &egui::Context, out: &mut Vec<String>) {
         // Shortcuts with Shift first: a shorter one would also match them.
         let hit = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
+        if hit(&REOPEN_VIEWER_SHORTCUT) {
+            self.reopen_viewer();
+        }
+        if hit(&PREV_VIEWER_SHORTCUT) {
+            self.cycle_viewer(-1);
+        }
+        if hit(&NEXT_VIEWER_SHORTCUT) {
+            self.cycle_viewer(1);
+        }
+        if hit(&NEW_VIEWER_SHORTCUT) {
+            self.new_viewer();
+        }
+        if hit(&CLOSE_VIEWER_SHORTCUT) {
+            self.close_viewer(self.tabs.active);
+        }
+        // Alt+1 … Alt+9 jump to a viewer.
+        for (n, key) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, key)) {
+                self.switch_viewer(n);
+            }
+        }
         if hit(&EXPORT_SHORTCUT) {
             self.export.open = true;
         }
@@ -2375,6 +2495,8 @@ impl eframe::App for FlexviewApp {
             // The viewport has its real size now; `view` fits it.
             for c in std::mem::take(&mut self.startup) {
                 self.execute(&c);
+                // So `--cmd "ui viewer new" --cmd "open x"` opens x in the new viewer.
+                self.handle_effects(&ctx);
             }
             ctx.request_repaint();
         }

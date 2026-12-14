@@ -148,6 +148,10 @@ pub struct Renderer {
     stats: FrameStats,
     adapter_info: String,
     surface_jobs: HashMap<ModelId, SurfaceJob>,
+    /// The scene `models` and `surface_jobs` belong to, and the caches of the
+    /// other scenes that were drawn (viewer tabs), kept so switching is instant.
+    current_scene: Option<flexview_core::SceneUid>,
+    parked: HashMap<flexview_core::SceneUid, SceneCaches>,
     /// Draw only part of a larger frame (SVG tiles): the full frame size
     /// and this part's top-left corner, in pixels.
     pub(crate) frame_region: Option<([u32; 2], [u32; 2])>,
@@ -155,6 +159,9 @@ pub struct Renderer {
     /// picture) or in the background (the window: keep drawing the old one).
     blocking_surfaces: bool,
 }
+
+/// GPU buffers and surface jobs of one scene.
+type SceneCaches = (HashMap<ModelId, GpuModel>, HashMap<ModelId, SurfaceJob>);
 
 /// Shadow map of the key light, its depth-only pipelines (created on first
 /// use), a comparison sampler and a 1×1 stand-in texture.
@@ -396,6 +403,8 @@ impl Renderer {
             stats: FrameStats::default(),
             adapter_info,
             surface_jobs: HashMap::new(),
+            current_scene: None,
+            parked: HashMap::new(),
             frame_region: None,
             blocking_surfaces: true,
         }
@@ -459,6 +468,37 @@ impl Renderer {
             .or_insert_with(|| Pipelines::new(device, layouts, samples))
     }
 
+    /// Make the GPU caches those of `scene`: the caches of the scene drawn
+    /// before are parked (not dropped), so going back and forth between
+    /// scenes rebuilds nothing.
+    fn activate(&mut self, scene: &Scene) {
+        let uid = scene.uid();
+        if self.current_scene == Some(uid) {
+            return;
+        }
+        if let Some(old) = self.current_scene {
+            let caches = (
+                std::mem::take(&mut self.models),
+                std::mem::take(&mut self.surface_jobs),
+            );
+            self.parked.insert(old, caches);
+        }
+        let (models, jobs) = self.parked.remove(&uid).unwrap_or_default();
+        self.models = models;
+        self.surface_jobs = jobs;
+        self.current_scene = Some(uid);
+    }
+
+    /// Drop the GPU caches of a scene that is gone (a closed viewer tab).
+    pub fn forget_scene(&mut self, uid: flexview_core::SceneUid) {
+        self.parked.remove(&uid);
+        if self.current_scene == Some(uid) {
+            self.models.clear();
+            self.surface_jobs.clear();
+            self.current_scene = None;
+        }
+    }
+
     /// Render the scene into the interactive view texture of `size` pixels
     /// and return its view (an sRGB texture). `scale` is the UI scale
     /// (pixels per point), used for line widths. If `pick` is a pixel
@@ -470,6 +510,7 @@ impl Renderer {
         scale: f32,
         pick: Option<[u32; 2]>,
     ) -> &wgpu::TextureView {
+        self.activate(scene);
         self.blocking_surfaces = false;
         let size = [size[0].max(1), size[1].max(1)];
         let samples = if scene.graphics.quality.antialias > 1 {
@@ -601,6 +642,7 @@ impl Renderer {
         supersample: u32,
         opts: PassOptions,
     ) -> Result<Vec<u8>, GfxError> {
+        self.activate(scene);
         self.blocking_surfaces = true;
         if width == 0 || height == 0 {
             return Err(GfxError::Size(width, height));
@@ -726,6 +768,7 @@ impl Renderer {
         scale: f32,
         want_light: bool,
     ) -> Result<TraceImages, GfxError> {
+        self.activate(scene);
         self.blocking_surfaces = true;
         let light = if want_light {
             self.pipelines(1);
@@ -1016,6 +1059,7 @@ impl Renderer {
     }
 
     fn sync(&mut self, scene: &Scene, size: [u32; 2]) {
+        self.activate(scene);
         let start = Instant::now();
         self.models
             .retain(|id, _| *id == OVERLAY || scene.get(*id).is_some());

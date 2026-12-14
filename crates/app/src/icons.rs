@@ -33,6 +33,7 @@ pub enum Icon {
     ChevronUp,
     ChevronLeft,
     Close,
+    Plus,
     Refresh,
     CollapseAll,
     Funnel,
@@ -146,6 +147,10 @@ pub fn paint(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
         Icon::Close => {
             line(&[(4.0, 4.0), (12.0, 12.0)]);
             line(&[(12.0, 4.0), (4.0, 12.0)]);
+        }
+        Icon::Plus => {
+            line(&[(8.0, 3.0), (8.0, 13.0)]);
+            line(&[(3.0, 8.0), (13.0, 8.0)]);
         }
         Icon::Refresh => {
             let (a0, a1) = (-0.7f32, 4.35f32);

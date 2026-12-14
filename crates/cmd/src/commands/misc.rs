@@ -78,7 +78,33 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         s.effects.push(Effect::ModelTable(table));
         return Ok(());
     }
-    Err(CmdError::Usage("expected tool or models".into()))
+    if a.eat("viewer") {
+        use crate::ViewerOp;
+        let op = match a.take().as_deref() {
+            Some("new") => ViewerOp::New,
+            Some("close") => ViewerOp::Close,
+            Some("reopen") => ViewerOp::Reopen,
+            Some("next") => ViewerOp::Next,
+            Some("previous") => ViewerOp::Previous,
+            Some("goto") => ViewerOp::Goto(
+                a.take()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| {
+                        CmdError::Usage("goto needs a viewer number (1 is the first)".into())
+                    })?,
+            ),
+            _ => {
+                return Err(CmdError::Usage(
+                    "expected new, close, reopen, next, previous or goto N".into(),
+                ));
+            }
+        };
+        a.finish()?;
+        s.effects.push(Effect::Viewer(op));
+        return Ok(());
+    }
+    Err(CmdError::Usage("expected tool, models or viewer".into()))
 }
 
 /// `plot [models|residues] [x] [y]` (**Δ** flexview): show the score plot,

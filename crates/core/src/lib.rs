@@ -38,7 +38,7 @@ pub use name::Name;
 pub use residue::{ResidueKind, SecStruct};
 pub use scene::{
     Graphics, Lighting, LightingPreset, Material, MaterialPreset, Model, ModelId, ModelSource,
-    PseudobondGroup, Quality, Scene, Tiling,
+    PseudobondGroup, Quality, Scene, SceneUid, Tiling,
 };
 pub use selection::Selection;
 pub use structure::{

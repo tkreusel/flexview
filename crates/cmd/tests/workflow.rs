@@ -2168,3 +2168,23 @@ fn presets_skip_empty_steps() {
         run(&mut s, &format!("preset {p}")).unwrap_or_else(|e| panic!("preset {p}: {e}"));
     }
 }
+
+/// `ui viewer …` asks the window to open, close and switch viewer tabs.
+#[test]
+fn ui_viewer_commands() {
+    use flexview_cmd::ViewerOp;
+    let mut s = session();
+    for (c, op) in [
+        ("ui viewer new", ViewerOp::New),
+        ("ui viewer close", ViewerOp::Close),
+        ("ui viewer reopen", ViewerOp::Reopen),
+        ("ui viewer next", ViewerOp::Next),
+        ("ui viewer previous", ViewerOp::Previous),
+        ("ui viewer goto 2", ViewerOp::Goto(2)),
+    ] {
+        run(&mut s, c).unwrap();
+        assert_eq!(s.effects.pop(), Some(Effect::Viewer(op)), "{c}");
+    }
+    assert!(run(&mut s, "ui viewer goto 0").is_err());
+    assert!(run(&mut s, "ui viewer sideways").is_err());
+}
