@@ -314,6 +314,8 @@ pub fn tile(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         * spacing_factor;
     let anchor = bounds[0].center;
     let (right, up) = (s.scene.camera.right(), s.scene.camera.up());
+    let forward = right_cross(right, up);
+    let rows = groups.len().div_ceil(columns);
 
     // Remember where everything was (kept across repeated tiles).
     let mut tiling = s.scene.tiling.take().unwrap_or_default();
@@ -325,7 +327,21 @@ pub fn tile(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     }
     for (i, (group, b)) in groups.iter().zip(&bounds).enumerate().skip(1) {
         let (row, col) = (i / columns, i % columns);
-        let target = anchor + right * (col as f32 * spacing) - up * (row as f32 * spacing);
+        let mut target = anchor + right * (col as f32 * spacing) - up * (row as f32 * spacing);
+        // Models that overlap the first one (superposed on it) keep their
+        // place relative to it across the layout: along the row (or column)
+        // they are laid out in only the spacing changes, so a superposition
+        // stays at the height and depth it was made at.
+        let off = b.center - anchor;
+        if off.length() < 0.5 * spacing {
+            target += forward * off.dot(forward);
+            if rows == 1 {
+                target += up * off.dot(up);
+            }
+            if columns == 1 {
+                target += right * off.dot(right);
+            }
+        }
         let shift = Affine3A::from_translation(target - b.center);
         for &id in group {
             let pos = s.scene.get(id).map(|m| m.position).unwrap_or_default();
@@ -352,6 +368,10 @@ pub fn tile(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         });
     }
     Ok(())
+}
+
+fn right_cross(right: Vec3, up: Vec3) -> Vec3 {
+    right.cross(up)
 }
 
 /// Tile units: each structure, with the maps whose box contains its center

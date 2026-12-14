@@ -1327,12 +1327,19 @@ impl FlexviewApp {
         frame: &mut eframe::Frame,
         out: &mut Vec<String>,
     ) {
+        // A button earlier in the frame may have joined the groups.
+        if g >= self.tabs.groups() {
+            return;
+        }
         self.group_rects[g] = ui.available_rect_before_wrap();
         egui::Panel::top(("editor_tabs", g))
             .frame(Frame::new().fill(PANEL))
             .resizable(false)
             .exact_size(TAB_H)
             .show(ui, |ui| self.group_bar(ui, g, out));
+        if g >= self.tabs.groups() {
+            return;
+        }
         let focused = g == self.tabs.focused;
         let marked = self
             .pae_plot
@@ -1408,6 +1415,10 @@ impl FlexviewApp {
             if icons::icon_button(&mut controls, Icon::Link, tip, self.link_views).clicked() {
                 self.set_link_views(!self.link_views);
             }
+        }
+        // The controls may just have joined the groups (this one is gone).
+        if g >= self.tabs.groups() {
+            return;
         }
         let inner =
             egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - ctrl_w, rect.bottom()));

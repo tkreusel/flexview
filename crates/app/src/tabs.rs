@@ -207,7 +207,7 @@ impl Tabs {
         if g == self.focused {
             return None;
         }
-        let grp = &mut self.groups[g];
+        let grp = self.groups.get_mut(g)?;
         grp.tabs.get_mut(grp.active).map(|t| &mut t.scene)
     }
 

@@ -2193,3 +2193,54 @@ fn ui_viewer_commands() {
     assert!(run(&mut s, "ui viewer goto 0").is_err());
     assert!(run(&mut s, "ui viewer sideways").is_err());
 }
+
+/// Models superposed on each other keep their height and depth when tiled in
+/// a row: the superposition is still visible as a row of equal heights.
+#[test]
+fn tile_keeps_superposed_models_level() {
+    let mut s = session();
+    // 3fx2 against itself, the copy shifted a little sideways and up in the view.
+    run(&mut s, "open 3fx2.pdb 3fx2.pdb").unwrap();
+    let (right, up) = (s.scene.camera.right(), s.scene.camera.up());
+    let shift = flexview_core::glam::Affine3A::from_translation(up * 4.0 + right * 3.0);
+    let id2 = ModelId::new(2);
+    let pos = s.scene.get(id2).unwrap().position;
+    s.scene.set_position(id2, shift * pos);
+    let height = |s: &Session, id: u32| {
+        let c = s
+            .scene
+            .get(ModelId::new(id))
+            .unwrap()
+            .bounds()
+            .unwrap()
+            .center;
+        c.dot(s.scene.camera.up())
+    };
+    let before = height(&s, 2) - height(&s, 1);
+    assert!((before - 4.0).abs() < 1e-3);
+    run(&mut s, "tile").unwrap();
+    let after = height(&s, 2) - height(&s, 1);
+    assert!((after - before).abs() < 1e-3, "{before} -> {after}");
+    let across = (s.scene.get(id2).unwrap().bounds().unwrap().center
+        - s.scene
+            .get(ModelId::new(1))
+            .unwrap()
+            .bounds()
+            .unwrap()
+            .center)
+        .dot(s.scene.camera.right());
+    assert!(across > 10.0, "still tiled apart: {across}");
+    // Far apart models are centered on their grid cells as before.
+    let mut s = session();
+    run(&mut s, "open 3fx2.pdb 3fx2.pdb").unwrap();
+    let pos = s.scene.get(id2).unwrap().position;
+    let (up, right) = (s.scene.camera.up(), s.scene.camera.right());
+    s.scene.set_position(
+        id2,
+        flexview_core::glam::Affine3A::from_translation(up * 500.0 + right * 500.0) * pos,
+    );
+    run(&mut s, "tile").unwrap();
+    assert!(height(&s, 2).abs() - height(&s, 1).abs() < 1e-2 + height(&s, 1).abs());
+    let dh = height(&s, 2) - height(&s, 1);
+    assert!(dh.abs() < 1e-3, "{dh}");
+}
