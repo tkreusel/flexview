@@ -47,6 +47,9 @@ pub enum Icon {
     Trash,
     More,
     Terminal,
+    Minimize,
+    Maximize,
+    Restore,
     /// Layout toggles of the title bar; the flag says the region is shown.
     SidebarLeft(bool),
     PanelBottom(bool),
@@ -248,6 +251,18 @@ pub fn paint(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
             for x in [3.5, 8.0, 12.5] {
                 dot(x, 8.0, 1.1);
             }
+        }
+        Icon::Minimize => line(&[(3.0, 8.5), (13.0, 8.5)]),
+        Icon::Maximize => rect(3.5, 3.5, 12.5, 12.5, 0.0),
+        Icon::Restore => {
+            rect(3.5, 5.5, 10.5, 12.5, 0.0);
+            line(&[
+                (5.5, 5.5),
+                (5.5, 3.5),
+                (12.5, 3.5),
+                (12.5, 10.5),
+                (10.5, 10.5),
+            ]);
         }
         Icon::Terminal => {
             rect(1.5, 2.5, 14.5, 13.5, 1.5);

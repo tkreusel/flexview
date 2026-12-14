@@ -70,9 +70,11 @@ const PANEL_MIN: f32 = 60.0;
 /// Room left for the 3D view when a region is dragged wide.
 const VIEW_MIN_W: f32 = 240.0;
 const VIEW_MIN_H: f32 = 140.0;
-const TITLE_H: f32 = 34.0;
+const TITLE_H: f32 = 35.0;
 const STATUS_H: f32 = 24.0;
 const TAB_H: f32 = 35.0;
+/// Width of the window buttons at the right end of the title bar.
+const WINDOW_BTN_W: f32 = 46.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarView {
@@ -602,9 +604,18 @@ impl FlexviewApp {
 
     fn title_bar(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
         let full = ui.max_rect();
+        // Empty parts of the bar move the window (created first, so buttons win).
+        let drag = ui.interact(
+            full,
+            ui.scope_id().with("title_drag"),
+            Sense::click_and_drag(),
+        );
         let mut menus_end = full.left();
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
+            let (logo, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+            icons::paint(ui.painter(), Icon::Models, logo.center(), 17.0, ACCENT_TEXT);
+            ui.add_space(4.0);
             ui.scope(|ui| {
                 ui.visuals_mut().button_frame = false;
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -612,7 +623,8 @@ impl FlexviewApp {
             });
             menus_end = ui.min_rect().right();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(6.0);
+                // Room for the window buttons.
+                ui.add_space(6.0 + 3.0 * WINDOW_BTN_W);
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if icons::icon_button(
                     ui,
@@ -646,8 +658,9 @@ impl FlexviewApp {
                 }
             });
         });
+        self.window_controls(ui, full, &drag);
         // The search box in the middle of the bar.
-        let right_reserved = 3.0 * 28.0 + 24.0;
+        let right_reserved = 3.0 * 28.0 + 24.0 + 3.0 * WINDOW_BTN_W;
         let width = (full.width() * 0.36).clamp(180.0, 440.0);
         let mut left = full.center().x - width / 2.0;
         let min_left = menus_end + 20.0;
@@ -706,6 +719,156 @@ impl FlexviewApp {
             {
                 self.palette.show_mode(false, self.explorer.root());
             }
+        }
+    }
+
+    /// Minimize, maximize/restore and close at the right end of the title
+    /// bar (the window has no frame of its own), and the bar's drag area.
+    fn window_controls(&mut self, ui: &mut egui::Ui, full: egui::Rect, drag: &egui::Response) {
+        let ctx = ui.ctx().clone();
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if drag.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        let buttons = [
+            (Icon::Minimize, "Minimize", 0),
+            (
+                if maximized {
+                    Icon::Restore
+                } else {
+                    Icon::Maximize
+                },
+                if maximized { "Restore" } else { "Maximize" },
+                1,
+            ),
+            (Icon::Close, "Close", 2),
+        ];
+        for (i, (icon, tip, which)) in buttons.into_iter().enumerate() {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(full.right() - (3 - i) as f32 * WINDOW_BTN_W, full.top()),
+                Vec2::new(WINDOW_BTN_W, full.height()),
+            );
+            let resp = ui.interact(
+                rect,
+                ui.scope_id().with(("window_button", which)),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    if which == 2 {
+                        Color32::from_rgb(232, 17, 35)
+                    } else {
+                        Color32::from_white_alpha(22)
+                    },
+                );
+            }
+            let color = if resp.hovered() { TEXT_BRIGHT } else { TEXT };
+            icons::paint(ui.painter(), icon, rect.center(), 16.0, color);
+            if resp.on_hover_text(tip).clicked() {
+                ctx.send_viewport_cmd(match which {
+                    0 => egui::ViewportCommand::Minimized(true),
+                    1 => egui::ViewportCommand::Maximized(!maximized),
+                    _ => egui::ViewportCommand::Close,
+                });
+            }
+        }
+    }
+
+    /// Thin grab areas along the window's edges and corners (there is no
+    /// system frame to resize by), and a one-pixel outline.
+    fn window_edges(&self, ctx: &egui::Context) {
+        use egui::viewport::ResizeDirection as D;
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let full = ctx.content_rect();
+        if maximized {
+            return;
+        }
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("window_outline"),
+        ))
+        .rect_stroke(
+            full,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, theme::WIDGET_BORDER),
+            egui::StrokeKind::Inside,
+        );
+        let e = 5.0;
+        let c = 10.0;
+        let zones = [
+            (
+                D::North,
+                egui::Rect::from_min_max(
+                    full.left_top() + Vec2::new(c, 0.0),
+                    full.right_top() + Vec2::new(-c, e),
+                ),
+                egui::CursorIcon::ResizeNorth,
+            ),
+            (
+                D::South,
+                egui::Rect::from_min_max(
+                    full.left_bottom() + Vec2::new(c, -e),
+                    full.right_bottom() + Vec2::new(-c, 0.0),
+                ),
+                egui::CursorIcon::ResizeSouth,
+            ),
+            (
+                D::West,
+                egui::Rect::from_min_max(
+                    full.left_top() + Vec2::new(0.0, c),
+                    full.left_bottom() + Vec2::new(e, -c),
+                ),
+                egui::CursorIcon::ResizeWest,
+            ),
+            (
+                D::East,
+                egui::Rect::from_min_max(
+                    full.right_top() + Vec2::new(-e, c),
+                    full.right_bottom() + Vec2::new(0.0, -c),
+                ),
+                egui::CursorIcon::ResizeEast,
+            ),
+            (
+                D::NorthWest,
+                egui::Rect::from_min_size(full.left_top(), Vec2::splat(c)),
+                egui::CursorIcon::ResizeNorthWest,
+            ),
+            (
+                D::NorthEast,
+                egui::Rect::from_min_size(full.right_top() - Vec2::new(c, 0.0), Vec2::splat(c)),
+                egui::CursorIcon::ResizeNorthEast,
+            ),
+            (
+                D::SouthWest,
+                egui::Rect::from_min_size(full.left_bottom() - Vec2::new(0.0, c), Vec2::splat(c)),
+                egui::CursorIcon::ResizeSouthWest,
+            ),
+            (
+                D::SouthEast,
+                egui::Rect::from_min_size(full.right_bottom() - Vec2::splat(c), Vec2::splat(c)),
+                egui::CursorIcon::ResizeSouthEast,
+            ),
+        ];
+        for (dir, rect, cursor) in zones {
+            egui::Area::new(egui::Id::unique(("window_edge", dir as u8)))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(rect.min)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let (_, resp) = ui.allocate_exact_size(rect.size(), Sense::drag());
+                    if resp.hovered() || resp.dragged() {
+                        ui.ctx().set_cursor_icon(cursor);
+                    }
+                    if resp.drag_started() {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                    }
+                });
         }
     }
 
@@ -2215,6 +2378,7 @@ impl eframe::App for FlexviewApp {
             }
             ctx.request_repaint();
         }
+        self.window_edges(&ctx);
         self.handle_effects(&ctx);
         self.keep_layout();
     }

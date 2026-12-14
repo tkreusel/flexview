@@ -126,6 +126,7 @@ fn main() {
         .with_title("flexview")
         .with_inner_size([1280.0, 800.0])
         .with_maximized(true)
+        .with_decorations(false)
         .with_min_inner_size([800.0, 520.0])
         .with_drag_and_drop(true);
     // FLEXVIEW_WINDOW_RECT="x,y,w,h": a window of that place and size instead of a

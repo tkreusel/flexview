@@ -365,6 +365,7 @@ layout until the user has used the new one.
   them and egui's fallback renders emoji; drawing also keeps them sharp at
   any scale. Text arrows (`▾`) were replaced by drawn chevrons for the same
   reason.
+- **Own title bar.** The window has no system frame (`with_decorations(false)`): the menus, search box, layout toggles and minimize/maximize/close sit in one bar that also moves the window (drag, double-click to maximize); thin grab areas on the edges call `BeginResize`, and a 1 px outline marks the window. Windows' snap-layout popup on the maximize button is not available this way.
 - **Layout file `ui-dock.json`**, not `ui.json`, so building both branches
   does not overwrite each other's sizes.
 - PAE plot, volume viewer and cluster map stay windows: they are square or
