@@ -406,3 +406,41 @@ pub fn dropdown_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     );
     resp
 }
+
+/// A color chip that can be the current choice: the blue frame around it is
+/// part of the space it takes (3 points on every side), so it is never cut
+/// off by the edge of the panel or of a scroll area.
+pub fn selectable_chip(
+    ui: &mut egui::Ui,
+    color: Color32,
+    size: f32,
+    selected: bool,
+) -> egui::Response {
+    const PAD: f32 = 3.0;
+    let (outer, resp) = ui.allocate_exact_size(Vec2::splat(size + 2.0 * PAD), Sense::click());
+    let inner = outer.shrink(PAD);
+    let hovered = resp.hovered();
+    ui.painter().rect(
+        inner,
+        CornerRadius::same(2),
+        color,
+        Stroke::new(
+            1.0,
+            if hovered {
+                TEXT
+            } else {
+                Color32::from_black_alpha(140)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    if selected {
+        ui.painter().rect_stroke(
+            outer.shrink(0.75),
+            CornerRadius::same(3),
+            Stroke::new(1.5, theme::ACCENT_TEXT),
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp
+}

@@ -965,15 +965,7 @@ impl Inspector {
                     ("white", Color32::WHITE),
                 ] {
                     let current = theme::color32(g.background) == color;
-                    let r = widgets::color_chip(ui, color, 20.0);
-                    if current {
-                        ui.painter().rect_stroke(
-                            r.rect.expand(2.0),
-                            egui::CornerRadius::same(3),
-                            Stroke::new(1.5, ACCENT),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
+                    let r = widgets::selectable_chip(ui, color, 20.0, current);
                     if r.on_hover_text(format!("set bgColor {name}")).clicked() {
                         out.push(format!("set bgColor {name}"));
                     }
