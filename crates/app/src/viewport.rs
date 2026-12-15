@@ -24,6 +24,10 @@ use crate::theme;
 /// Radians of rotation per point dragged.
 const ROTATE_SPEED: f32 = 0.008;
 
+/// Width of the strip along the view's left, right and bottom edge that the
+/// view leaves to the panel edges next to it (points).
+const EDGE_GUARD: f32 = 7.0;
+
 pub struct Viewport {
     renderer: Option<Rc<RefCell<Renderer>>>,
     /// Which of the renderer's view targets this viewport draws into (one per
@@ -104,7 +108,20 @@ impl Viewport {
         focused: bool,
     ) -> Vec<String> {
         let mut commands = Vec::new();
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        // The view does not take mouse input right at its edges: the grab
+        // zones of the neighboring panels (side bar, inspector, command line,
+        // the other group) reach into it, and rotating the model must not
+        // win over resizing them.
+        let guard = Rect::from_min_max(
+            rect.min + Vec2::new(EDGE_GUARD, 0.0),
+            rect.max - Vec2::new(EDGE_GUARD, EDGE_GUARD),
+        );
+        let response = ui.interact(
+            guard,
+            egui::Id::unique(("viewport", self.slot)),
+            Sense::click_and_drag(),
+        );
         self.rect = rect;
         // Pixels rendered per point: UI scale times `graphics quality
         // renderScale` (lower on slow GPUs; the texture is upscaled).

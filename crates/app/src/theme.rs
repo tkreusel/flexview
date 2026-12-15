@@ -207,6 +207,8 @@ pub fn content_style(ui: &mut egui::Ui) {
 
 /// Highlight of a region edge under the pointer or being dragged.
 pub fn sash_style(ui: &mut egui::Ui) {
+    // A forgiving grab zone: 7 points on each side of an edge.
+    ui.style_mut().interaction.resize_grab_radius_side = 7.0;
     let w = &mut ui.visuals_mut().widgets;
     w.hovered.fg_stroke = Stroke::new(2.0, ACCENT);
     w.active.fg_stroke = Stroke::new(2.0, ACCENT);
