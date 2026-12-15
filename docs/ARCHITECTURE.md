@@ -102,17 +102,7 @@ short region are panel tabs).
 
 Regions and sizes:
 
-- **The bottom panel has its own sash** (`panel_sash`): egui's resize handle never reacted on a bottom (or top) panel here, found by driving the real layout headlessly (`app::tests::Rig` injects pointer events into `FlexviewApp::ui`; the side bar edge was the control). The panel is `exact_size(layout.panel_height)`, the sash drags that value, also out of maximized, double-click resets, dragging to the bottom hides it. The other regions below still use egui's handle.
-- **Panels are egui `Panel::show_collapsible`**: drag an edge to resize,
-  drag it past the minimum to collapse, drag a collapsed edge (or
-  double-click it) to bring the region back; the edge turns accent blue
-  while hovered or dragged (`theme::sash_style` on the root `Ui`, and
-  `theme::content_style` at the top of every region to give its contents the
-  normal strokes back). Each region calls `ui.take_available_space()`, so it
-  keeps the size it was dragged to whatever its content. Sizes persist in
-  `ui-dock.json`; "Reset layout" bumps `layout_epoch`, which gives the
-  panels new ids and so their default sizes. The panel's "maximize" uses its
-  own id (`panel_max`) so the normal size survives.
+- **Side bar, inspector and command line panel are sized by us** (`region_sash`, `RegionSash`): each is an egui `Panel::show_collapsible` with `exact_size(layout.*)` and a custom grab zone on its edge. egui's own handle never reacted on a bottom panel here (found by driving the real layout headlessly: `app::tests::Rig` injects pointer events into `FlexviewApp::ui`), and a hidden region could not be pulled back from the window edge. The sash drags the size, hides the region when dragged below 60 % of the minimum, brings a hidden one back when dragged from the window edge (growing under the pointer, as VS Code), and resets on double-click; dragging the maximized panel leaves maximized. The edge goes accent blue while hovered or dragged. The 3D view leaves a 10 pt strip at its edges to the sashes. The group split edge still uses egui's handle.
 - The Explorer root is the working folder (`Session::cwd`): Open Folder
   (Ctrl+Shift+O, a dropped folder, the Explorer's recent list) runs `cd`,
   and a `cd` typed in the command line moves the Explorer too

@@ -1335,45 +1335,6 @@ impl FlexviewApp {
         ]
     }
 
-    /// The grab zone on the top edge of the bottom panel: drag to resize
-    /// (also out of maximized), double-click for the default height, drag
-    /// to the bottom to hide it.
-    fn panel_sash(&mut self, ui: &mut egui::Ui, panel: egui::Rect, bottom: f32, max_h: f32) {
-        let zone = egui::Rect::from_min_max(
-            egui::pos2(panel.left(), panel.top() - 4.0),
-            egui::pos2(panel.right(), panel.top() + 5.0),
-        );
-        let resp = ui.interact(
-            zone,
-            egui::Id::unique("panel_sash"),
-            Sense::click_and_drag(),
-        );
-        if resp.hovered() || resp.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-            ui.ctx()
-                .layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    egui::Id::unique("panel_sash_line"),
-                ))
-                .hline(panel.x_range(), panel.top() + 0.5, Stroke::new(2.0, ACCENT));
-        }
-        if resp.double_clicked() {
-            self.layout.panel_height = crate::layout::Layout::default().panel_height;
-            self.panel_maximized = false;
-        } else if resp.dragged() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                let h = bottom - p.y;
-                if h < PANEL_CLOSE_BELOW {
-                    self.panel_open = false;
-                    self.panel_maximized = false;
-                } else {
-                    self.layout.panel_height = h.clamp(PANEL_MIN, max_h);
-                    self.panel_maximized = false;
-                }
-            }
-        }
-    }
-
     /// One side-by-side group: its tab bar and its 3D view. The focused
     /// group draws the scene in the session; the other draws its parked one.
     fn group_ui(
@@ -2471,6 +2432,141 @@ impl FlexviewApp {
     }
 }
 
+/// Which side of the window a resizable region is attached to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Left,
+    Right,
+    Bottom,
+}
+
+/// A region whose edge can be dragged (and which can be pulled out from the
+/// window edge while it is hidden).
+struct RegionSash {
+    id: &'static str,
+    edge: Edge,
+    /// Where the region sits: the space left when it is drawn.
+    avail: egui::Rect,
+    open: bool,
+    size: f32,
+    min: f32,
+    max: f32,
+    /// Dragging smaller than this hides it; pulling a hidden one out opens it
+    /// a little beyond (so it does not flicker at the limit).
+    close_below: f32,
+}
+
+enum Sashed {
+    Nothing,
+    Size(f32),
+    Open(f32),
+    Close,
+    /// Double-click: default size (and open).
+    Reset,
+}
+
+/// The grab zone along the edge of a region, as VS Code's sashes: the
+/// resize cursor and a blue line while hovered or dragged; drag to resize,
+/// past the minimum to hide, and from the window edge to bring a hidden
+/// region back, growing under the pointer. Double-click: default size.
+fn region_sash(ui: &mut egui::Ui, s: &RegionSash) -> Sashed {
+    let a = s.avail;
+    // Where the region's inner edge is, and the zone around it. The hidden
+    // zone sits just inside the window edge, where the region would start.
+    let (edge, zone) = match (s.edge, s.open) {
+        (Edge::Left, true) => {
+            let x = a.left() + s.size;
+            (
+                x,
+                egui::Rect::from_x_y_ranges(x - 4.0..=x + 5.0, a.y_range()),
+            )
+        }
+        (Edge::Left, false) => (
+            a.left(),
+            egui::Rect::from_x_y_ranges(a.left()..=a.left() + 8.0, a.y_range()),
+        ),
+        (Edge::Right, true) => {
+            let x = a.right() - s.size;
+            (
+                x,
+                egui::Rect::from_x_y_ranges(x - 5.0..=x + 4.0, a.y_range()),
+            )
+        }
+        (Edge::Right, false) => (
+            a.right(),
+            egui::Rect::from_x_y_ranges(a.right() - 12.0..=a.right(), a.y_range()),
+        ),
+        (Edge::Bottom, true) => {
+            let y = a.bottom() - s.size;
+            (
+                y,
+                egui::Rect::from_x_y_ranges(a.x_range(), y - 4.0..=y + 5.0),
+            )
+        }
+        (Edge::Bottom, false) => (
+            a.bottom(),
+            egui::Rect::from_x_y_ranges(a.x_range(), a.bottom() - 8.0..=a.bottom()),
+        ),
+    };
+    let resp = ui.interact(
+        zone,
+        egui::Id::unique(("region_sash", s.id)),
+        Sense::click_and_drag(),
+    );
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(if s.edge == Edge::Bottom {
+            egui::CursorIcon::ResizeVertical
+        } else {
+            egui::CursorIcon::ResizeHorizontal
+        });
+        let line = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique(("region_sash_line", s.id)),
+        ));
+        let stroke = Stroke::new(2.0, ACCENT);
+        // Inside the window, not half cut off by its edge.
+        match s.edge {
+            Edge::Bottom => {
+                let y = if s.open { edge + 0.5 } else { edge - 1.0 };
+                line.hline(a.x_range(), y, stroke);
+            }
+            Edge::Left => {
+                let x = if s.open { edge + 0.5 } else { edge + 1.0 };
+                line.vline(x, a.y_range(), stroke);
+            }
+            Edge::Right => {
+                let x = if s.open { edge + 0.5 } else { edge - 1.0 };
+                line.vline(x, a.y_range(), stroke);
+            }
+        }
+    }
+    if resp.double_clicked() {
+        return Sashed::Reset;
+    }
+    if !resp.dragged() {
+        return Sashed::Nothing;
+    }
+    let Some(p) = resp.interact_pointer_pos() else {
+        return Sashed::Nothing;
+    };
+    let wanted = match s.edge {
+        Edge::Left => p.x - a.left(),
+        Edge::Right => a.right() - p.x,
+        Edge::Bottom => a.bottom() - p.y,
+    };
+    if s.open {
+        if wanted < s.close_below {
+            Sashed::Close
+        } else {
+            Sashed::Size(wanted.clamp(s.min, s.max))
+        }
+    } else if wanted >= s.close_below + 20.0 {
+        Sashed::Open(wanted.clamp(s.min, s.max))
+    } else {
+        Sashed::Nothing
+    }
+}
+
 impl eframe::App for FlexviewApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -2583,35 +2679,63 @@ impl eframe::App for FlexviewApp {
                 self.activity_bar(ui);
             });
 
+        let defaults = crate::layout::Layout::default();
+
+        // The side bar, inspector and command line panel are sized by us
+        // (`exact_size`) and dragged by `region_sash`, which also pulls a
+        // hidden one out from its edge, as VS Code does.
+        let avail = ui.available_rect_before_wrap();
         let mut open = self.sidebar_open;
-        let max_w = (ui.available_width() - VIEW_MIN_W).max(SIDEBAR_MIN);
-        let shown = egui::Panel::left(("sidebar", epoch))
+        let max_w = (avail.width() - VIEW_MIN_W).max(SIDEBAR_MIN);
+        let width = self.layout.sidebar_width.clamp(SIDEBAR_MIN, max_w);
+        egui::Panel::left(("sidebar", epoch))
+            .resizable(false)
+            .exact_size(width)
             .frame(Frame::new().fill(PANEL))
-            .default_size(self.layout.sidebar_width)
-            .size_range(Rangef::new(SIDEBAR_MIN, max_w))
             .show_collapsible(ui, &mut open, |ui| {
                 theme::content_style(ui);
-                // The region keeps the size it was dragged to, whatever its content.
+                // The region keeps its size, whatever its content.
                 ui.take_available_space();
                 self.sidebar(ui, &mut out);
             });
         self.sidebar_open = open;
-        if let Some(r) = shown {
-            let w = r.response.rect.width();
-            if w >= SIDEBAR_MIN - 0.5 {
+        match region_sash(
+            ui,
+            &RegionSash {
+                id: "sidebar",
+                edge: Edge::Left,
+                avail,
+                open,
+                size: width,
+                min: SIDEBAR_MIN,
+                max: max_w,
+                close_below: SIDEBAR_MIN * 0.6,
+            },
+        ) {
+            Sashed::Nothing => {}
+            Sashed::Size(w) => self.layout.sidebar_width = w,
+            Sashed::Open(w) => {
                 self.layout.sidebar_width = w;
+                self.sidebar_open = true;
+            }
+            Sashed::Close => self.sidebar_open = false,
+            Sashed::Reset => {
+                self.layout.sidebar_width = defaults.sidebar_width;
+                self.sidebar_open = true;
             }
         }
 
+        let avail = ui.available_rect_before_wrap();
         let mut open = self.show_inspector;
-        let max_w = (ui.available_width() - VIEW_MIN_W).max(INSPECTOR_MIN);
-        let shown = egui::Panel::right(("inspector", epoch))
+        let max_w = (avail.width() - VIEW_MIN_W).max(INSPECTOR_MIN);
+        let width = self.layout.inspector_width.clamp(INSPECTOR_MIN, max_w);
+        egui::Panel::right(("inspector", epoch))
+            .resizable(false)
+            .exact_size(width)
             .frame(Frame::new().fill(PANEL))
-            .default_size(self.layout.inspector_width)
-            .size_range(Rangef::new(INSPECTOR_MIN, max_w))
             .show_collapsible(ui, &mut open, |ui| {
                 theme::content_style(ui);
-                // The region keeps the size it was dragged to, whatever its content.
+                // The region keeps its size, whatever its content.
                 ui.take_available_space();
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), TAB_H), Sense::hover());
@@ -2640,23 +2764,38 @@ impl eframe::App for FlexviewApp {
                     });
             });
         self.show_inspector = open;
-        if let Some(r) = shown {
-            let w = r.response.rect.width();
-            if w >= INSPECTOR_MIN - 0.5 {
+        match region_sash(
+            ui,
+            &RegionSash {
+                id: "inspector",
+                edge: Edge::Right,
+                avail,
+                open,
+                size: width,
+                min: INSPECTOR_MIN,
+                max: max_w,
+                close_below: INSPECTOR_MIN * 0.6,
+            },
+        ) {
+            Sashed::Nothing => {}
+            Sashed::Size(w) => self.layout.inspector_width = w,
+            Sashed::Open(w) => {
                 self.layout.inspector_width = w;
+                self.show_inspector = true;
+            }
+            Sashed::Close => self.show_inspector = false,
+            Sashed::Reset => {
+                self.layout.inspector_width = defaults.inspector_width;
+                self.show_inspector = true;
             }
         }
 
+        let avail = ui.available_rect_before_wrap();
         let mut open = self.panel_open;
-        let avail_h = ui.available_height();
-        // Where the panel ends (the status bar starts): the sash measures from there.
-        let panel_bottom = ui.available_rect_before_wrap().bottom();
-        let max_h = (avail_h - TAB_H - VIEW_MIN_H).max(PANEL_MIN);
+        let max_h = (avail.height() - TAB_H - VIEW_MIN_H).max(PANEL_MIN);
         let maximized = self.panel_maximized;
-        // The size of this panel is ours (the sash below drags it): egui's own
-        // handle did not react on a bottom panel here.
         let height = if maximized {
-            (avail_h - TAB_H - 60.0).max(PANEL_MIN)
+            (avail.height() - TAB_H - 60.0).max(PANEL_MIN)
         } else {
             self.layout.panel_height.clamp(PANEL_MIN, max_h)
         };
@@ -2666,15 +2805,46 @@ impl eframe::App for FlexviewApp {
             .frame(Frame::new().fill(PANEL))
             .show_collapsible(ui, &mut open, |ui| {
                 theme::content_style(ui);
-                // The region keeps the size it was dragged to, whatever its content.
+                // The region keeps its size, whatever its content.
                 ui.take_available_space();
                 self.bottom_panel(ui, &ctx, &mut out);
             });
         self.panel_open = open;
-        if let Some(r) = shown {
-            self.panel_sash(ui, r.response.rect, panel_bottom, max_h);
-        } else {
+        if shown.is_none() {
             self.terminal_rect = None;
+        }
+        match region_sash(
+            ui,
+            &RegionSash {
+                id: "panel",
+                edge: Edge::Bottom,
+                avail,
+                open,
+                size: height,
+                min: PANEL_MIN,
+                max: max_h,
+                close_below: PANEL_CLOSE_BELOW,
+            },
+        ) {
+            Sashed::Nothing => {}
+            Sashed::Size(h) => {
+                self.layout.panel_height = h;
+                self.panel_maximized = false;
+            }
+            Sashed::Open(h) => {
+                self.layout.panel_height = h;
+                self.panel_open = true;
+                self.panel_maximized = false;
+            }
+            Sashed::Close => {
+                self.panel_open = false;
+                self.panel_maximized = false;
+            }
+            Sashed::Reset => {
+                self.layout.panel_height = defaults.panel_height;
+                self.panel_open = true;
+                self.panel_maximized = false;
+            }
         }
         if !self.sequence_visible() {
             self.sequence.hovered = None;
@@ -2995,5 +3165,62 @@ mod tests {
         }
         rig.step(ctrl_oe());
         assert!(!rig.app.panel_open, "closed again");
+    }
+
+    #[test]
+    fn hidden_regions_can_be_pulled_out_by_their_edge() {
+        // Side bar: from the activity bar's edge to the right.
+        let mut rig = Rig::new();
+        rig.app.sidebar_open = false;
+        for _ in 0..30 {
+            rig.step(vec![]);
+        }
+        rig.drag(egui::pos2(50.0, 300.0), egui::pos2(300.0, 300.0));
+        assert!(rig.app.sidebar_open, "side bar pulled out");
+        // Inspector: from the window's right edge to the left.
+        let mut rig = Rig::new();
+        rig.app.show_inspector = false;
+        for _ in 0..30 {
+            rig.step(vec![]);
+        }
+        let x = rig.size.x - 7.0;
+        rig.drag(egui::pos2(x, 300.0), egui::pos2(x - 300.0, 300.0));
+        assert!(rig.app.show_inspector, "inspector pulled out");
+        // Command line: from the status bar's top edge upwards.
+        let mut rig = Rig::new();
+        rig.app.panel_open = false;
+        for _ in 0..30 {
+            rig.step(vec![]);
+        }
+        let y = rig.size.y - STATUS_H - 2.0;
+        rig.drag(egui::pos2(700.0, y), egui::pos2(700.0, y - 250.0));
+        assert!(rig.app.panel_open, "command line pulled out");
+        assert!(rig.app.layout.panel_height > 150.0);
+    }
+
+    #[test]
+    fn dragging_the_inspector_edge_resizes_it_and_hiding_pulls_back() {
+        let mut rig = Rig::new();
+        let w0 = rig.app.layout.inspector_width;
+        let edge_x = rig.size.x - w0;
+        rig.drag(egui::pos2(edge_x, 300.0), egui::pos2(edge_x - 60.0, 300.0));
+        let w1 = rig.app.layout.inspector_width;
+        assert!(w1 > w0 + 40.0, "inspector {w0} -> {w1}");
+        // Drag its edge to the right window edge: hidden. Pull it out again:
+        // it grows under the pointer.
+        let edge_x = rig.size.x - w1;
+        rig.drag(
+            egui::pos2(edge_x, 300.0),
+            egui::pos2(rig.size.x - 2.0, 300.0),
+        );
+        assert!(!rig.app.show_inspector, "hidden by dragging");
+        for _ in 0..30 {
+            rig.step(vec![]);
+        }
+        let x = rig.size.x - 6.0;
+        rig.drag(egui::pos2(x, 300.0), egui::pos2(rig.size.x - 330.0, 300.0));
+        assert!(rig.app.show_inspector, "pulled out");
+        let w = rig.app.layout.inspector_width;
+        assert!((w - 324.0).abs() < 12.0, "grew with the pointer: {w}");
     }
 }

@@ -26,7 +26,7 @@ const ROTATE_SPEED: f32 = 0.008;
 
 /// Width of the strip along the view's left, right and bottom edge that the
 /// view leaves to the panel edges next to it (points).
-const EDGE_GUARD: f32 = 7.0;
+const EDGE_GUARD: f32 = 10.0;
 
 pub struct Viewport {
     renderer: Option<Rc<RefCell<Renderer>>>,
