@@ -61,6 +61,10 @@ pub(crate) const PANEL_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
 pub(crate) const TERMINAL_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::Backtick);
+/// Ctrl+Ö on a German keyboard (VS Code's key for the terminal there): egui reports
+/// the key by its position, the one of `;` on a US keyboard.
+pub(crate) const TERMINAL_ALT_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Semicolon);
 pub(crate) const NEW_VIEWER_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
 pub(crate) const CLOSE_VIEWER_SHORTCUT: KeyboardShortcut =
@@ -77,7 +81,10 @@ const CMD_ID: &str = "command_line";
 
 const SIDEBAR_MIN: f32 = 130.0;
 const INSPECTOR_MIN: f32 = 190.0;
-const PANEL_MIN: f32 = 60.0;
+/// Least height of the bottom panel: its tab row and the command line fit.
+const PANEL_MIN: f32 = 100.0;
+/// Dragging the panel's edge below this height hides it.
+const PANEL_CLOSE_BELOW: f32 = 60.0;
 /// Room left for the 3D view when a region is dragged wide.
 const VIEW_MIN_W: f32 = 240.0;
 const VIEW_MIN_H: f32 = 140.0;
@@ -239,7 +246,7 @@ pub struct FlexviewApp {
 impl FlexviewApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        mut session: Session,
+        session: Session,
         startup: Vec<String>,
         restore_project: bool,
     ) -> Self {
@@ -252,6 +259,16 @@ impl FlexviewApp {
                 format!("{} ({:?})", info.name, info.backend),
             )))
         });
+        Self::with_renderer(session, startup, restore_project, renderer)
+    }
+
+    /// The app around an existing renderer (`None`: no GPU, as in tests).
+    pub(crate) fn with_renderer(
+        mut session: Session,
+        startup: Vec<String>,
+        restore_project: bool,
+        renderer: Option<Rc<RefCell<Renderer>>>,
+    ) -> Self {
         let viewport = Viewport::new(renderer.clone(), 0);
         let mut second = Viewport::new(renderer.clone(), 1);
         second.share_view_size(&viewport);
@@ -1316,6 +1333,45 @@ impl FlexviewApp {
                 kind: ActKind::Export,
             },
         ]
+    }
+
+    /// The grab zone on the top edge of the bottom panel: drag to resize
+    /// (also out of maximized), double-click for the default height, drag
+    /// to the bottom to hide it.
+    fn panel_sash(&mut self, ui: &mut egui::Ui, panel: egui::Rect, bottom: f32, max_h: f32) {
+        let zone = egui::Rect::from_min_max(
+            egui::pos2(panel.left(), panel.top() - 4.0),
+            egui::pos2(panel.right(), panel.top() + 5.0),
+        );
+        let resp = ui.interact(
+            zone,
+            egui::Id::unique("panel_sash"),
+            Sense::click_and_drag(),
+        );
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            ui.ctx()
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("panel_sash_line"),
+                ))
+                .hline(panel.x_range(), panel.top() + 0.5, Stroke::new(2.0, ACCENT));
+        }
+        if resp.double_clicked() {
+            self.layout.panel_height = crate::layout::Layout::default().panel_height;
+            self.panel_maximized = false;
+        } else if resp.dragged() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let h = bottom - p.y;
+                if h < PANEL_CLOSE_BELOW {
+                    self.panel_open = false;
+                    self.panel_maximized = false;
+                } else {
+                    self.layout.panel_height = h.clamp(PANEL_MIN, max_h);
+                    self.panel_maximized = false;
+                }
+            }
+        }
     }
 
     /// One side-by-side group: its tab bar and its 3D view. The focused
@@ -2401,7 +2457,7 @@ impl FlexviewApp {
                 }
             }
         }
-        if hit(&TERMINAL_SHORTCUT) {
+        if hit(&TERMINAL_SHORTCUT) || hit(&TERMINAL_ALT_SHORTCUT) {
             if self.panel_open
                 && self.panel_tab == PanelTab::Terminal
                 && ctx.memory(|m| m.has_focus(egui::Id::unique(CMD_ID)))
@@ -2593,19 +2649,20 @@ impl eframe::App for FlexviewApp {
 
         let mut open = self.panel_open;
         let avail_h = ui.available_height();
+        // Where the panel ends (the status bar starts): the sash measures from there.
+        let panel_bottom = ui.available_rect_before_wrap().bottom();
         let max_h = (avail_h - TAB_H - VIEW_MIN_H).max(PANEL_MIN);
         let maximized = self.panel_maximized;
-        let panel = if maximized {
-            // Fills the editor area; its own id keeps the normal size.
-            egui::Panel::bottom(("panel_max", epoch))
-                .resizable(false)
-                .exact_size((avail_h - TAB_H - 60.0).max(PANEL_MIN))
+        // The size of this panel is ours (the sash below drags it): egui's own
+        // handle did not react on a bottom panel here.
+        let height = if maximized {
+            (avail_h - TAB_H - 60.0).max(PANEL_MIN)
         } else {
-            egui::Panel::bottom(("panel", epoch))
-                .default_size(self.layout.panel_height)
-                .size_range(Rangef::new(PANEL_MIN, max_h))
+            self.layout.panel_height.clamp(PANEL_MIN, max_h)
         };
-        let shown = panel
+        let shown = egui::Panel::bottom(("panel", epoch))
+            .resizable(false)
+            .exact_size(height)
             .frame(Frame::new().fill(PANEL))
             .show_collapsible(ui, &mut open, |ui| {
                 theme::content_style(ui);
@@ -2615,10 +2672,7 @@ impl eframe::App for FlexviewApp {
             });
         self.panel_open = open;
         if let Some(r) = shown {
-            let h = r.response.rect.height();
-            if !maximized && h >= PANEL_MIN - 0.5 {
-                self.layout.panel_height = h;
-            }
+            self.panel_sash(ui, r.response.rect, panel_bottom, max_h);
         } else {
             self.terminal_rect = None;
         }
@@ -2775,5 +2829,171 @@ impl eframe::App for FlexviewApp {
     fn on_exit(&mut self) {
         self.sync_layout();
         self.layout.save(&self.session.config_dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::App;
+
+    /// The real window layout run without a window: frames with pointer
+    /// input injected, to check what dragging the edges does.
+    struct Rig {
+        ctx: egui::Context,
+        app: FlexviewApp,
+        frame: eframe::Frame,
+        time: f64,
+        size: egui::Vec2,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            let dir = std::env::temp_dir().join(format!("fv_rig_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut session = Session::new();
+            session.config_dir = dir;
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let app = FlexviewApp::with_renderer(session, Vec::new(), false, None);
+            let mut rig = Rig {
+                ctx,
+                app,
+                frame: eframe::Frame::_new_kittest(),
+                time: 0.0,
+                size: egui::vec2(1500.0, 900.0),
+            };
+            for _ in 0..5 {
+                rig.step(vec![]);
+            }
+            rig
+        }
+
+        fn step(&mut self, events: Vec<egui::Event>) {
+            self.time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                time: Some(self.time),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let (app, frame) = (&mut self.app, &mut self.frame);
+            let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, frame));
+            out.textures_delta.clear();
+        }
+
+        fn button(p: egui::Pos2, pressed: bool) -> egui::Event {
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }
+        }
+
+        /// Press at `from`, drag to `to` in steps, release.
+        fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            self.step(vec![egui::Event::PointerMoved(from)]);
+            self.step(vec![egui::Event::PointerMoved(from)]);
+            self.step(vec![Self::button(from, true)]);
+            for i in 1..=10 {
+                let p = from + (to - from) * (i as f32 / 10.0);
+                self.step(vec![egui::Event::PointerMoved(p)]);
+            }
+            self.step(vec![Self::button(to, false)]);
+            for _ in 0..3 {
+                self.step(vec![]);
+            }
+        }
+
+        /// y of the top edge of the bottom panel at its current height.
+        fn panel_edge(&self) -> f32 {
+            self.size.y - STATUS_H - self.app.layout.panel_height
+        }
+    }
+
+    #[test]
+    fn dragging_the_side_bar_edge_resizes_it() {
+        let mut rig = Rig::new();
+        let w0 = rig.app.layout.sidebar_width;
+        let edge_x = 48.0 + w0;
+        rig.drag(
+            egui::pos2(edge_x - 2.0, 300.0),
+            egui::pos2(edge_x + 60.0, 300.0),
+        );
+        let w1 = rig.app.layout.sidebar_width;
+        assert!(w1 > w0 + 40.0, "side bar {w0} -> {w1}");
+    }
+
+    #[test]
+    fn dragging_the_command_line_panel_edge_resizes_it() {
+        let mut rig = Rig::new();
+        let x = 700.0;
+        // Anywhere along the zone around the edge.
+        for dy in [-3.0, 0.0, 3.0] {
+            let y = rig.panel_edge() + dy;
+            let h = rig.app.layout.panel_height;
+            rig.drag(egui::pos2(x, y), egui::pos2(x, y - 50.0));
+            let h1 = rig.app.layout.panel_height;
+            assert!(
+                h1 > h + 40.0,
+                "offset {dy}: panel {h} -> {h1} after dragging up"
+            );
+        }
+        // And down again.
+        let y = rig.panel_edge();
+        let h1 = rig.app.layout.panel_height;
+        rig.drag(egui::pos2(x, y), egui::pos2(x, y + 80.0));
+        let h2 = rig.app.layout.panel_height;
+        assert!(h2 < h1 - 60.0, "panel {h1} -> {h2} after dragging down");
+        // Dragging to the very bottom hides the panel.
+        let y = rig.panel_edge();
+        rig.drag(egui::pos2(x, y), egui::pos2(x, 890.0));
+        assert!(!rig.app.panel_open, "dragged shut");
+    }
+
+    #[test]
+    fn the_panel_resizes_when_maximized_too() {
+        let mut rig = Rig::new();
+        rig.app.panel_maximized = true;
+        for _ in 0..3 {
+            rig.step(vec![]);
+        }
+        // Maximized: its top is a little below the editor's tab bar.
+        let y = rig.size.y - STATUS_H - (rig.size.y - TITLE_H - STATUS_H - TAB_H - 60.0);
+        rig.drag(egui::pos2(700.0, y), egui::pos2(700.0, y + 300.0));
+        assert!(!rig.app.panel_maximized, "leaves maximized");
+        let h = rig.app.layout.panel_height;
+        assert!(
+            h > PANEL_MIN && h < 500.0,
+            "height after dragging down: {h}"
+        );
+    }
+
+    #[test]
+    fn ctrl_oe_opens_and_closes_the_command_line() {
+        let mut rig = Rig::new();
+        // Ctrl+Ö on a German keyboard arrives as the key at the place of `;`.
+        let ctrl_oe = || {
+            vec![egui::Event::Key {
+                key: Key::Semicolon,
+                physical_key: Some(Key::Semicolon),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }]
+        };
+        rig.app.panel_open = false;
+        rig.step(vec![]);
+        rig.step(ctrl_oe());
+        assert!(rig.app.panel_open, "opened");
+        assert_eq!(rig.app.panel_tab, PanelTab::Terminal);
+        // The cursor is in the command line after a frame; pressing again hides it.
+        for _ in 0..3 {
+            rig.step(vec![]);
+        }
+        rig.step(ctrl_oe());
+        assert!(!rig.app.panel_open, "closed again");
     }
 }

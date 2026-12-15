@@ -666,7 +666,7 @@ fn empty_state(painter: &egui::Painter, rect: Rect) {
         ("Open Files", "Ctrl+O"),
         ("Fetch by ID", "Ctrl+F"),
         ("Command Palette", "Ctrl+Shift+P"),
-        ("Command Line", "Ctrl+`"),
+        ("Command Line", "Ctrl+` or Ctrl+Ö"),
     ];
     for (i, (what, keys)) in rows.iter().enumerate() {
         let y = top + 34.0 + i as f32 * 22.0;

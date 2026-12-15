@@ -102,6 +102,7 @@ short region are panel tabs).
 
 Regions and sizes:
 
+- **The bottom panel has its own sash** (`panel_sash`): egui's resize handle never reacted on a bottom (or top) panel here, found by driving the real layout headlessly (`app::tests::Rig` injects pointer events into `FlexviewApp::ui`; the side bar edge was the control). The panel is `exact_size(layout.panel_height)`, the sash drags that value, also out of maximized, double-click resets, dragging to the bottom hides it. The other regions below still use egui's handle.
 - **Panels are egui `Panel::show_collapsible`**: drag an edge to resize,
   drag it past the minimum to collapse, drag a collapsed edge (or
   double-click it) to bring the region back; the edge turns accent blue

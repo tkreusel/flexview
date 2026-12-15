@@ -119,7 +119,7 @@ pub const ACTIONS: &[(&str, &str, AppAction)] = &[
     ("View: Toggle Panel", "Ctrl+J", AppAction::TogglePanel),
     (
         "View: Focus Command Line",
-        "Ctrl+`",
+        "Ctrl+` or Ctrl+Ö",
         AppAction::FocusCommandLine,
     ),
     ("View: Show Sequence Viewer", "", AppAction::ShowSequence),
