@@ -2432,6 +2432,28 @@ impl FlexviewApp {
     }
 }
 
+/// A panel that is simply not drawn while hidden: the regions slide by the
+/// sash themselves (egui's slide animation looked broken with our sizes).
+trait ShowIf {
+    fn show_if<R>(
+        self,
+        open: bool,
+        ui: &mut egui::Ui,
+        add: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<R>>;
+}
+
+impl ShowIf for egui::Panel {
+    fn show_if<R>(
+        self,
+        open: bool,
+        ui: &mut egui::Ui,
+        add: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<R>> {
+        open.then(|| self.show(ui, add))
+    }
+}
+
 /// Which side of the window a resizable region is attached to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Edge {
@@ -2492,10 +2514,22 @@ fn region_sash(ui: &mut egui::Ui, s: &RegionSash) -> Sashed {
                 egui::Rect::from_x_y_ranges(x - 5.0..=x + 4.0, a.y_range()),
             )
         }
-        (Edge::Right, false) => (
-            a.right(),
-            egui::Rect::from_x_y_ranges(a.right() - 12.0..=a.right(), a.y_range()),
-        ),
+        (Edge::Right, false) => {
+            // A window that is not maximized resizes by its outermost few
+            // points: keep clear of them.
+            let inset = if ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false)) {
+                0.0
+            } else {
+                6.0
+            };
+            (
+                a.right() - inset,
+                egui::Rect::from_x_y_ranges(
+                    a.right() - inset - 12.0..=a.right() - inset,
+                    a.y_range(),
+                ),
+            )
+        }
         (Edge::Bottom, true) => {
             let y = a.bottom() - s.size;
             (
@@ -2685,20 +2719,19 @@ impl eframe::App for FlexviewApp {
         // (`exact_size`) and dragged by `region_sash`, which also pulls a
         // hidden one out from its edge, as VS Code does.
         let avail = ui.available_rect_before_wrap();
-        let mut open = self.sidebar_open;
+        let open = self.sidebar_open;
         let max_w = (avail.width() - VIEW_MIN_W).max(SIDEBAR_MIN);
         let width = self.layout.sidebar_width.clamp(SIDEBAR_MIN, max_w);
         egui::Panel::left(("sidebar", epoch))
             .resizable(false)
             .exact_size(width)
             .frame(Frame::new().fill(PANEL))
-            .show_collapsible(ui, &mut open, |ui| {
+            .show_if(open, ui, |ui| {
                 theme::content_style(ui);
                 // The region keeps its size, whatever its content.
                 ui.take_available_space();
                 self.sidebar(ui, &mut out);
             });
-        self.sidebar_open = open;
         match region_sash(
             ui,
             &RegionSash {
@@ -2726,14 +2759,14 @@ impl eframe::App for FlexviewApp {
         }
 
         let avail = ui.available_rect_before_wrap();
-        let mut open = self.show_inspector;
+        let open = self.show_inspector;
         let max_w = (avail.width() - VIEW_MIN_W).max(INSPECTOR_MIN);
         let width = self.layout.inspector_width.clamp(INSPECTOR_MIN, max_w);
         egui::Panel::right(("inspector", epoch))
             .resizable(false)
             .exact_size(width)
             .frame(Frame::new().fill(PANEL))
-            .show_collapsible(ui, &mut open, |ui| {
+            .show_if(open, ui, |ui| {
                 theme::content_style(ui);
                 // The region keeps its size, whatever its content.
                 ui.take_available_space();
@@ -2763,7 +2796,6 @@ impl eframe::App for FlexviewApp {
                         out.extend(self.inspector.show(ui, &mut self.session));
                     });
             });
-        self.show_inspector = open;
         match region_sash(
             ui,
             &RegionSash {
@@ -2791,7 +2823,7 @@ impl eframe::App for FlexviewApp {
         }
 
         let avail = ui.available_rect_before_wrap();
-        let mut open = self.panel_open;
+        let open = self.panel_open;
         let max_h = (avail.height() - TAB_H - VIEW_MIN_H).max(PANEL_MIN);
         let maximized = self.panel_maximized;
         let height = if maximized {
@@ -2803,13 +2835,12 @@ impl eframe::App for FlexviewApp {
             .resizable(false)
             .exact_size(height)
             .frame(Frame::new().fill(PANEL))
-            .show_collapsible(ui, &mut open, |ui| {
+            .show_if(open, ui, |ui| {
                 theme::content_style(ui);
                 // The region keeps its size, whatever its content.
                 ui.take_available_space();
                 self.bottom_panel(ui, &ctx, &mut out);
             });
-        self.panel_open = open;
         if shown.is_none() {
             self.terminal_rect = None;
         }
