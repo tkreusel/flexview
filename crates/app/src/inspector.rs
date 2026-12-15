@@ -36,7 +36,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Display, Tab::Look, Tab::Arrange, Tab::Analyze];
+    pub(crate) const ALL: [Tab; 4] = [Tab::Display, Tab::Look, Tab::Arrange, Tab::Analyze];
     pub fn parse(s: &str) -> Option<Tab> {
         Tab::ALL
             .into_iter()
@@ -248,6 +248,9 @@ impl Inspector {
     /// changing `session.scene.graphics` directly.
     pub fn show(&mut self, ui: &mut egui::Ui, session: &mut Session) -> Vec<String> {
         let mut out = Vec::new();
+        // Sliders give way when the panel is narrow (the label column and the
+        // value box stay), so the content never needs more than the panel has.
+        ui.spacing_mut().slider_width = (ui.available_width() - 200.0).clamp(60.0, 120.0);
         self.tab_bar(ui);
         let mut graphics = session.scene.graphics;
         egui::ScrollArea::vertical()

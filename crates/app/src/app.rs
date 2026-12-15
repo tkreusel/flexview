@@ -79,8 +79,13 @@ pub(crate) const PREV_VIEWER_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Tab);
 const CMD_ID: &str = "command_line";
 
-const SIDEBAR_MIN: f32 = 130.0;
-const INSPECTOR_MIN: f32 = 190.0;
+/// Narrowest side bar / inspector: what their content needs (a narrower panel
+/// pushes the content out of it). Dragging further hides them (below the
+/// `*_CLOSE_BELOW` width), so the region sticks at its minimum first.
+const SIDEBAR_MIN: f32 = 170.0;
+const SIDEBAR_CLOSE_BELOW: f32 = 80.0;
+const INSPECTOR_MIN: f32 = 270.0;
+const INSPECTOR_CLOSE_BELOW: f32 = 110.0;
 /// Least height of the bottom panel: its tab row and the command line fit.
 const PANEL_MIN: f32 = 100.0;
 /// Dragging the panel's edge below this height hides it.
@@ -2742,7 +2747,7 @@ impl eframe::App for FlexviewApp {
                 size: width,
                 min: SIDEBAR_MIN,
                 max: max_w,
-                close_below: SIDEBAR_MIN * 0.6,
+                close_below: SIDEBAR_CLOSE_BELOW,
             },
         ) {
             Sashed::Nothing => {}
@@ -2793,7 +2798,14 @@ impl eframe::App for FlexviewApp {
                 Frame::new()
                     .inner_margin(Margin::symmetric(10, 0))
                     .show(ui, |ui| {
-                        out.extend(self.inspector.show(ui, &mut self.session));
+                        // Content wider than the panel scrolls instead of pushing the
+                        // panel out of the window (egui shifts an overflowing panel).
+                        egui::ScrollArea::horizontal()
+                            .id_salt("inspector_h")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                out.extend(self.inspector.show(ui, &mut self.session));
+                            });
                     });
             });
         match region_sash(
@@ -2806,7 +2818,7 @@ impl eframe::App for FlexviewApp {
                 size: width,
                 min: INSPECTOR_MIN,
                 max: max_w,
-                close_below: INSPECTOR_MIN * 0.6,
+                close_below: INSPECTOR_CLOSE_BELOW,
             },
         ) {
             Sashed::Nothing => {}
@@ -3253,5 +3265,34 @@ mod tests {
         assert!(rig.app.show_inspector, "pulled out");
         let w = rig.app.layout.inspector_width;
         assert!((w - 324.0).abs() < 12.0, "grew with the pointer: {w}");
+    }
+
+    #[test]
+    fn narrowing_the_inspector_never_pushes_it_out_of_the_window() {
+        for tab in crate::inspector::Tab::ALL {
+            narrow_inspector(tab);
+        }
+    }
+
+    fn narrow_inspector(tab: crate::inspector::Tab) {
+        let mut rig = Rig::new();
+        rig.app.inspector.tab = tab;
+        let w0 = rig.app.layout.inspector_width;
+        let from = egui::pos2(rig.size.x - w0, 300.0);
+        rig.step(vec![egui::Event::PointerMoved(from)]);
+        rig.step(vec![egui::Event::PointerMoved(from)]);
+        rig.step(vec![Rig::button(from, true)]);
+        for i in 1..=40 {
+            let p = from + egui::vec2(i as f32 * 8.0, 0.0);
+            rig.step(vec![egui::Event::PointerMoved(p)]);
+            if rig.app.show_inspector {
+                let right = rig.app.viewports[0].rect.right();
+                assert!(
+                    right <= rig.size.x - INSPECTOR_MIN + 1.0,
+                    "step {i}: the view reaches x={right}, into the inspector"
+                );
+            }
+        }
+        assert!(!rig.app.show_inspector, "dragged far enough: hidden");
     }
 }
