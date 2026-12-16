@@ -2004,7 +2004,7 @@ impl FlexviewApp {
                                         .on_hover_text("Click to copy to the command line")
                                         .clicked()
                                     {
-                                        rerun = Some(text.to_string());
+                                        rerun = Some(text.clone());
                                     }
                                 }
                                 Level::Info => {

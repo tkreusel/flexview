@@ -424,3 +424,21 @@ the default layout uses, so fixes to them apply to both, and only the old
 toolbar was ported. The price is that the classic layout shows one viewer at
 a time (no tab strip). The window frame is toggled at run time
 (`ViewportCommand::Decorations`), so no restart is needed.
+
+## One neighbor grid for every spatial query
+
+Code review (2026-12-16). SASA, contact/clash search and zone specifiers each
+built a private `HashMap<[i32;3], Vec<_>>` grid, 27 hash lookups per query,
+next to the counting-sort `core/src/grid.rs` that bonds and DSSP already used.
+All three now use `Grid` (new `any_near` for early-exit queries). Results are
+unchanged: a query only needs a superset of the 27 surrounding cells, and the
+callers filter by exact distance. Contact pairs may come out in a different
+order within one atom; the final sort is by overlap, so only exact ties can
+swap places.
+
+Reviewed and left alone on purpose: the classic layout (a supported legacy
+mode, see above), `expect` calls on model ids that were just resolved or
+added (invariants, not input handling), `Vec::remove(0)` on the bounded undo,
+closed-tab and column caches (tens of entries), and the 50 ms wait for the
+Python stderr reader in `python/mod.rs` (`died`): joining the reader instead
+could hang if a grandchild process keeps the pipe open.

@@ -17,6 +17,7 @@ use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::element::Element;
+use crate::grid::Grid;
 use crate::residue::ResidueKind;
 use crate::scene::{ModelId, Scene};
 use crate::selection::Selection;
@@ -133,8 +134,7 @@ fn bonded_within(t: &Topology, a: u32, depth: usize) -> HashSet<u32> {
 struct Search<'a> {
     scene: &'a Scene,
     atoms: Vec<Atom>,
-    grid: HashMap<[i32; 3], Vec<u32>>,
-    cell: f32,
+    grid: Grid,
     topo: HashMap<ModelId, Topology>,
 }
 
@@ -165,15 +165,12 @@ impl<'a> Search<'a> {
             }
             topo.insert(m.id, topology(st));
         }
-        let mut grid: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
-        for (i, a) in atoms.iter().enumerate() {
-            grid.entry(key(a.p, cell)).or_default().push(i as u32);
-        }
+        let points: Vec<Vec3> = atoms.iter().map(|a| a.p).collect();
+        let grid = Grid::new(&points, cell);
         Search {
             scene,
             atoms,
             grid,
-            cell,
             topo,
         }
     }
@@ -194,66 +191,49 @@ impl<'a> Search<'a> {
                 let st_a = self.structure(a.r.0);
                 let ta = &self.topo[&a.r.0];
                 let near_bonds = bonded_within(ta, a.r.1, separation);
-                let [x, y, z] = key(a.p, self.cell);
                 let mut out = Vec::new();
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            let Some(list) = self.grid.get(&[x + dx, y + dy, z + dz]) else {
-                                continue;
-                            };
-                            for &j in list {
-                                let j = j as usize;
-                                if j == i {
-                                    continue;
-                                }
-                                let b = &self.atoms[j];
-                                // Each test–test pair once.
-                                if b.test && j < i {
-                                    continue;
-                                }
-                                let ok = match &opts.restrict {
-                                    Restrict::Any => true,
-                                    Restrict::Cross => !b.test,
-                                    Restrict::Both => b.test,
-                                    Restrict::Other(_) => b.other,
-                                };
-                                if !ok {
-                                    continue;
-                                }
-                                let d2 = a.p.distance_squared(b.p);
-                                if d2 > reach2 {
-                                    continue;
-                                }
-                                if a.r.0 == b.r.0 {
-                                    let (ia, ib) = (a.r.1 as usize, b.r.1 as usize);
-                                    if !opts.intra_res
-                                        && st_a.atoms.residue[ia] == st_a.atoms.residue[ib]
-                                    {
-                                        continue;
-                                    }
-                                    if !opts.intra_mol && ta.molecule[ia] == ta.molecule[ib] {
-                                        continue;
-                                    }
-                                    if near_bonds.contains(&b.r.1) {
-                                        continue;
-                                    }
-                                } else if !opts.inter_model {
-                                    continue;
-                                }
-                                out.push((i as u32, j as u32, d2.sqrt()));
-                            }
-                        }
+                self.grid.for_near(a.p, |j| {
+                    if j == i {
+                        return;
                     }
-                }
+                    let b = &self.atoms[j];
+                    // Each test–test pair once.
+                    if b.test && j < i {
+                        return;
+                    }
+                    let ok = match &opts.restrict {
+                        Restrict::Any => true,
+                        Restrict::Cross => !b.test,
+                        Restrict::Both => b.test,
+                        Restrict::Other(_) => b.other,
+                    };
+                    if !ok {
+                        return;
+                    }
+                    let d2 = a.p.distance_squared(b.p);
+                    if d2 > reach2 {
+                        return;
+                    }
+                    if a.r.0 == b.r.0 {
+                        let (ia, ib) = (a.r.1 as usize, b.r.1 as usize);
+                        if !opts.intra_res && st_a.atoms.residue[ia] == st_a.atoms.residue[ib] {
+                            return;
+                        }
+                        if !opts.intra_mol && ta.molecule[ia] == ta.molecule[ib] {
+                            return;
+                        }
+                        if near_bonds.contains(&b.r.1) {
+                            return;
+                        }
+                    } else if !opts.inter_model {
+                        return;
+                    }
+                    out.push((i as u32, j as u32, d2.sqrt()));
+                });
                 out
             })
             .collect()
     }
-}
-
-fn key(p: Vec3, cell: f32) -> [i32; 3] {
-    (p / cell).floor().as_ivec3().to_array()
 }
 
 fn vdw(st: &Structure, a: u32) -> f32 {

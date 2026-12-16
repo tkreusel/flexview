@@ -182,7 +182,9 @@ built-in CCD templates (Kekulé orders), independent of geometry; hydrogens
 attach to the nearest heavy atom of their residue; everything else
 (inter-residue links, ligands, unknown names) by covalent radii + 0.4 Å;
 PDB CONECT bonds are added. The distance pass uses the shared uniform grid
-(`core/src/grid.rs`, counting sort, no hashing) in parallel.
+(`core/src/grid.rs`, counting sort, no hashing) in parallel. The same grid
+serves SASA (`sasa.rs`), contacts and clashes (`contacts.rs`) and zone
+specifiers (`atomspec.rs`); new neighbor searches should use it too.
 
 ## Secondary structure (`core/src/dssp.rs`)
 

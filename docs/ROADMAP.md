@@ -227,7 +227,7 @@ what is visible, not with triangle count). See DECISIONS.md.
 
 ## M6: analysis and display conveniences (from the ChimeraX/Mol* comparison) ✅ done 2026-11-05
 
-- [x] Zone specifiers `@<5`, `:<5`, `#<5`, `>` (spatial hash per evaluation)
+- [x] Zone specifiers `@<5`, `:<5`, `#<5`, `>` (shared uniform grid per evaluation)
 - [x] Measurements: `distance`, `angle`, `torsion`; `contacts`, `clashes`,
       `hbonds` as dashed pseudobonds (window, PNG and SVG with occlusion)
 - [x] `measure sasa`, `measure buriedarea`, `interfaces` (Shrake–Rupley)

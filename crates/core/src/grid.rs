@@ -71,9 +71,9 @@ impl Grid {
         }
     }
 
-    /// Calls `f(j)` for every point in the 27 cells around `p` (a superset
-    /// of the points within `min_cell` of `p`).
-    pub fn for_near(&self, p: Vec3, mut f: impl FnMut(usize)) {
+    /// Whether `f(j)` holds for any point in the 27 cells around `p`
+    /// (stops at the first hit).
+    pub fn any_near(&self, p: Vec3, mut f: impl FnMut(usize) -> bool) -> bool {
         let c = ((p - self.origin) / self.cell).floor();
         let c = [c.x as isize, c.y as isize, c.z as isize];
         for dz in -1..=1 {
@@ -92,14 +92,24 @@ impl Grid {
                 if x1 < x0 as isize {
                     continue;
                 }
-                // Cells x0..=x1 of this row are contiguous in `items`.
                 let from = self.start[row + x0] as usize;
                 let to = self.start[row + x1 as usize + 1] as usize;
-                for &j in &self.items[from..to] {
-                    f(j as usize);
+                // Cells x0..=x1 of this row are contiguous in `items`.
+                if self.items[from..to].iter().any(|&j| f(j as usize)) {
+                    return true;
                 }
             }
         }
+        false
+    }
+
+    /// Calls `f(j)` for every point in the 27 cells around `p` (a superset
+    /// of the points within `min_cell` of `p`).
+    pub fn for_near(&self, p: Vec3, mut f: impl FnMut(usize)) {
+        self.any_near(p, |j| {
+            f(j);
+            false
+        });
     }
 }
 

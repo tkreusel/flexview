@@ -15,8 +15,6 @@
 //! Chain IDs are case-sensitive; residue and atom names are not and accept
 //! `*` / `?` wildcards. See docs/COMMANDS.md for what is not supported yet.
 
-use std::collections::HashMap;
-
 use thiserror::Error;
 
 use crate::element::Element;
@@ -801,46 +799,27 @@ impl ZoneCache {
     }
 }
 
-/// Points hashed into cells of the zone distance: a query looks at 27 cells.
+/// Points in a uniform grid with cells of the zone distance: a query looks
+/// at 27 cells.
 pub struct ZoneGrid {
-    cell: f32,
+    points: Vec<glam::Vec3>,
     distance2: f32,
-    cells: HashMap<[i32; 3], Vec<glam::Vec3>>,
+    grid: crate::grid::Grid,
 }
 
 impl ZoneGrid {
     pub fn new(points: &[glam::Vec3], distance: f32) -> ZoneGrid {
-        let cell = distance.max(0.5);
-        let mut cells: HashMap<[i32; 3], Vec<glam::Vec3>> = HashMap::new();
-        for &p in points {
-            cells.entry(Self::key(p, cell)).or_default().push(p);
-        }
         ZoneGrid {
-            cell,
+            grid: crate::grid::Grid::new(points, distance.max(0.5)),
+            points: points.to_vec(),
             distance2: distance * distance,
-            cells,
         }
-    }
-
-    fn key(p: glam::Vec3, cell: f32) -> [i32; 3] {
-        (p / cell).floor().as_ivec3().to_array()
     }
 
     /// Any point closer than the distance (strictly) to `p`.
     pub fn near(&self, p: glam::Vec3) -> bool {
-        let [x, y, z] = Self::key(p, self.cell);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(list) = self.cells.get(&[x + dx, y + dy, z + dz]) {
-                        if list.iter().any(|q| q.distance_squared(p) < self.distance2) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        false
+        self.grid
+            .any_near(p, |j| self.points[j].distance_squared(p) < self.distance2)
     }
 }
 

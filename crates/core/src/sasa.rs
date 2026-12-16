@@ -3,12 +3,12 @@
 //!
 //! Each atom's sphere (van der Waals radius + probe) gets 256 test points
 //! on a golden spiral; a point counts if no neighbor sphere covers it.
-//! Atoms run in parallel; neighbors come from a spatial hash.
-
-use std::collections::HashMap;
+//! Atoms run in parallel; neighbors come from a uniform grid.
 
 use glam::Vec3;
 use rayon::prelude::*;
+
+use crate::grid::Grid;
 
 const POINTS: usize = 256;
 
@@ -31,32 +31,20 @@ pub fn sphere_areas(centers: &[Vec3], radii: &[f32]) -> Vec<f32> {
         return Vec::new();
     }
     let rmax = radii.iter().cloned().fold(0.0, f32::max);
-    let cell = (2.0 * rmax).max(1.0);
-    let key = |p: Vec3| (p / cell).floor().as_ivec3().to_array();
-    let mut grid: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
-    for (i, &c) in centers.iter().enumerate() {
-        grid.entry(key(c)).or_default().push(i as u32);
-    }
+    // Cells of 2*rmax: every sphere that can touch this one is within reach.
+    let grid = Grid::new(centers, (2.0 * rmax).max(1.0));
     let sphere = unit_sphere();
     (0..centers.len())
         .into_par_iter()
         .map(|i| {
             let (c, r) = (centers[i], radii[i]);
-            let [x, y, z] = key(c);
             let mut near: Vec<(Vec3, f32)> = Vec::new();
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        for &j in grid.get(&[x + dx, y + dy, z + dz]).into_iter().flatten() {
-                            let j = j as usize;
-                            let rj = radii[j];
-                            if j != i && c.distance_squared(centers[j]) < (r + rj) * (r + rj) {
-                                near.push((centers[j], rj * rj));
-                            }
-                        }
-                    }
+            grid.for_near(c, |j| {
+                let rj = radii[j];
+                if j != i && c.distance_squared(centers[j]) < (r + rj) * (r + rj) {
+                    near.push((centers[j], rj * rj));
                 }
-            }
+            });
             // Last blocker first: neighboring points are often covered by
             // the same sphere.
             let mut last = 0usize;
