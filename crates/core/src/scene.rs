@@ -144,7 +144,7 @@ impl Default for Quality {
 impl Default for Graphics {
     fn default() -> Self {
         Graphics {
-            background: [0, 0, 0, 255],
+            background: [255, 255, 255, 255],
             // ChimeraX starts with silhouettes off; flexview turns them on
             // (docs/COMMANDS.md).
             silhouettes: true,

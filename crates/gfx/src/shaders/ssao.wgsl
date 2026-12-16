@@ -21,7 +21,7 @@ struct Ssao {
 @group(0) @binding(1) var depth_tex: DEPTH_TEX;
 @group(0) @binding(2) var half_depth: texture_2d<f32>;
 
-const SAMPLE_COUNT: i32 = 12;
+const SAMPLE_COUNT: i32 = 16;
 /// View depth written for background pixels.
 const BACKGROUND: f32 = 1e9;
 
@@ -75,13 +75,26 @@ fn fs_main(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let pos = view_pos(q, z);
 
-    // Normal from the neighbors on the side with the smaller depth step.
+    // Normal from the neighbors: central differences where the surface is
+    // smooth (no faceting noise), the side with the smaller depth step at
+    // edges and creases. `ps` is the size of a half-resolution texel in Å.
     let pr = pos_at(q + vec2<i32>(1, 0));
     let pl = pos_at(q - vec2<i32>(1, 0));
     let pu = pos_at(q - vec2<i32>(0, 1));
     let pd = pos_at(q + vec2<i32>(0, 1));
-    let dx = select(pos - pl, pr - pos, abs(pr.z - pos.z) < abs(pos.z - pl.z));
-    let dy = select(pos - pd, pu - pos, abs(pu.z - pos.z) < abs(pos.z - pd.z));
+    let ps = 4.0 * z / (ssao.proj[1][1] * ssao.size.y);
+    let smooth_x = abs((pr.z - pos.z) - (pos.z - pl.z))
+        < 0.5 * min(abs(pr.z - pos.z), abs(pos.z - pl.z)) + 0.25 * ps;
+    let smooth_y = abs((pu.z - pos.z) - (pos.z - pd.z))
+        < 0.5 * min(abs(pu.z - pos.z), abs(pos.z - pd.z)) + 0.25 * ps;
+    var dx = select(pos - pl, pr - pos, abs(pr.z - pos.z) < abs(pos.z - pl.z));
+    var dy = select(pos - pd, pu - pos, abs(pu.z - pos.z) < abs(pos.z - pd.z));
+    if smooth_x {
+        dx = (pr - pl) * 0.5;
+    }
+    if smooth_y {
+        dy = (pu - pd) * 0.5;
+    }
     var n = normalize(cross(dx, dy));
     if dot(n, pos) > 0.0 {
         n = -n;
@@ -133,7 +146,8 @@ fn fs_main(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             occlusion += smoothstep(0.0, 1.0, radius / abs(z - scene_z));
         }
     }
-    // Squared for contrast: open surfaces stay bright, pockets get dark.
+    // Slightly more than linear: open surfaces stay bright, pockets get
+    // dark, without the harsh contrast that makes noise visible.
     let open = 1.0 - occlusion / f32(SAMPLE_COUNT);
-    return vec4<f32>(open * open, z, 0.0, 0.0);
+    return vec4<f32>(pow(open, 1.6), z, 0.0, 0.0);
 }

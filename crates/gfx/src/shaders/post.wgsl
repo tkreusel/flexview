@@ -67,10 +67,17 @@ fn fs_main(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let tolerance = 2.0 + 0.03 * z;
         var sum = 0.0;
         var weight = 0.0;
+        // Position of this pixel in half-resolution texel units.
+        let at = (vec2<f32>(p) + 0.5) * 0.5 - 0.5;
         for (var dy = -1; dy <= 2; dy++) {
             for (var dx = -1; dx <= 2; dx++) {
-                let t = textureLoad(ao_tex, clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), ao_size - 1), 0).rg;
-                let w = max(1.0 - abs(t.y - z) / tolerance, 0.0);
+                let q = base + vec2<i32>(dx, dy);
+                let t = textureLoad(ao_tex, clamp(q, vec2<i32>(0), ao_size - 1), 0).rg;
+                // Smooth (tent) falloff over the 4×4 window instead of a
+                // box: no blocky half-resolution look.
+                let off = abs(vec2<f32>(q) - at);
+                let spatial = max(1.0 - off.x / 2.2, 0.0) * max(1.0 - off.y / 2.2, 0.0);
+                let w = spatial * max(1.0 - abs(t.y - z) / tolerance, 0.0);
                 sum += t.x * w;
                 weight += w;
             }

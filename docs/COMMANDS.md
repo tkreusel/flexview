@@ -263,7 +263,7 @@ structures with several polymer chains are colored by chain.
 
 ## Look of the view
 
-- `set bgColor color`: background color (also the depth-cue fade color).
+- `set bgColor color`: background color (also the depth-cue fade color). **Δ** flexview starts with a white background (ChimeraX: black).
 - `graphics silhouettes [true|false] [width 1] [color black] [depthJump 0.03]`:
   dark outlines where depth jumps by more than `depthJump` of the scene
   depth. Without arguments, logs the current settings. **Δ** On by default

@@ -402,3 +402,13 @@ sharing one, so each viewer keeps its own aspect ratio and unlinking leaves both
 where they are. Splitting makes an empty viewer rather than a copy, because a
 scene cannot be cloned cheaply and what one wants to compare is usually
 different files.
+
+## White default background, smoother ambient occlusion
+
+The viewer starts on a white background, which is what most people use for
+structures; `set bgColor black` or the Interactive preset switch back. The
+half-resolution SSAO looked grainy on ribbons, so it now reconstructs normals
+with central differences on smooth surfaces (edges still use the smaller-step
+side), takes 16 instead of 12 samples, applies a gentler contrast curve
+(pow 1.6 instead of squaring) and upsamples with a tent filter instead of a
+box. Cost is a few percent of frame time on the half-resolution pass.
