@@ -284,10 +284,37 @@ impl Viewport {
 fn handle_navigation(ui: &egui::Ui, response: &egui::Response, rect: Rect, scene: &mut Scene) {
     if response.dragged_by(PointerButton::Primary) {
         let d = response.drag_delta();
-        let angle = d.length() * ROTATE_SPEED;
+        let mut angle = d.length() * ROTATE_SPEED;
+        // As in ChimeraX: a drag that starts within 10% of the window edge
+        // (or with Ctrl held) rolls about the screen normal instead; decided
+        // once at the start of the drag.
+        let roll_id = response.id.with("roll");
+        if response.drag_started() {
+            let edge = response.interact_pointer_pos().is_some_and(|p| {
+                let (fx, fy) = (
+                    (p.x - rect.min.x) / rect.width(),
+                    (p.y - rect.min.y) / rect.height(),
+                );
+                fx <= 0.1 || fx >= 0.9 || fy <= 0.1 || fy >= 0.9
+            });
+            ui.memory_mut(|m| m.data.insert_temp(roll_id, edge));
+        }
+        let roll = ui.input(|i| i.modifiers.ctrl)
+            || ui
+                .memory(|m| m.data.get_temp::<bool>(roll_id))
+                .unwrap_or(false);
         if angle > 0.0 {
             // Screen y points down; see Camera::rotate for the axis convention.
-            let axis = Vec3::new(d.y, d.x, 0.0);
+            let mut axis = Vec3::new(d.y, d.x, 0.0);
+            if roll {
+                axis = Vec3::Z;
+                if let Some(p) = response.interact_pointer_pos() {
+                    let (ex, ey) = (p.x - rect.center().x, p.y - rect.center().y);
+                    if -d.y * ex + d.x * ey < 0.0 {
+                        angle = -angle;
+                    }
+                }
+            }
             if scene.independent_rotation {
                 rotate_models_independently(scene, axis, angle);
             } else {

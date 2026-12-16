@@ -301,7 +301,7 @@ structures with several polymer chains are colored by chain.
 
 ## Mouse
 
-Left-drag rotates (each model about its own center after `tile`), right- or
+Left-drag rotates (starting within 10% of the window edge, or with Ctrl held, it rolls about the screen normal as in ChimeraX) (each model about its own center after `tile`), right- or
 middle-drag moves, scroll zooms. Hovering shows `#1/A LYS 23 CA` (atom) or
 `#1/A LYS 23` (ribbon residue) with the B-factor/pLDDT. Ctrl-click selects
 the atom or residue (runs `select …`), Ctrl-Shift-click adds to the
