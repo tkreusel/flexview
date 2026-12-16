@@ -79,14 +79,19 @@ pub(crate) const PRESETS: &[(&str, &str, &str)] = &[
     ),
     ("pLDDT", "plddt", "Color by pLDDT (AlphaFold palette)"),
     (
-        "Publication 1",
-        "publication 1",
-        "White background, silhouettes, no depth cue",
+        "Journal",
+        "journal figure",
+        "Publication: quiet, neutral, thin outlines, soft shading",
     ),
     (
-        "Publication 2",
-        "publication 2",
-        "White background, depth cue, no silhouettes",
+        "Illustration",
+        "flat illustration",
+        "Publication: flat shade bands, thick outlines, chunky ribbons (slides, posters)",
+    ),
+    (
+        "Complex",
+        "interface complex",
+        "Publication: chain A as translucent surface, other chains as cartoon, interface as sticks",
     ),
     (
         "Interactive",

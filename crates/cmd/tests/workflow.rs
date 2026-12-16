@@ -502,8 +502,15 @@ fn aliases_and_presets() {
     assert!(s.aliases.is_empty());
 
     // Built-in presets by unique part of the name, user presets from files.
-    run(&mut s, "preset publication 1").unwrap();
+    run(&mut s, "preset journal").unwrap();
     assert!(s.scene.graphics.silhouettes && s.scene.graphics.background == [255, 255, 255, 255]);
+    run(&mut s, "preset flat illustration").unwrap();
+    assert_eq!(s.scene.graphics.lighting.toon_bands, 3);
+    assert!(!s.scene.graphics.lighting.ambient_occlusion);
+    run(&mut s, "preset interface complex").unwrap();
+    assert!(s.scene.graphics.lighting.shadows);
+    assert!(s.scene.graphics.silhouettes);
+    run(&mut s, "preset journal").unwrap(); // back: surfaces hidden again
     run(&mut s, "preset sticks").unwrap();
     assert!(
         !s.scene.models()[0]
@@ -513,7 +520,7 @@ fn aliases_and_presets() {
             .iter()
             .any(|&r| r)
     );
-    assert!(run(&mut s, "preset publication").is_err()); // ambiguous
+    assert!(run(&mut s, "preset i").is_err()); // ambiguous (illustration, interactive, ...)
     assert!(run(&mut s, "preset nope").is_err());
     let home = std::env::temp_dir().join(format!("flexview-home-{}", std::process::id()));
     std::fs::create_dir_all(home.join("presets")).unwrap();
@@ -1635,7 +1642,9 @@ fn gui_command_forms() {
         "graphics quality ribbonDivisions auto",
         "graphics quality antialias 1",
         "set bgColor #282c34",
-        "preset publication 1",
+        "preset journal figure",
+        "preset flat illustration",
+        "preset interface complex",
         "preset space-filling",
         // Panels.
         // Attributes, key, reset, series (later GUI additions).
@@ -2163,7 +2172,9 @@ fn presets_skip_empty_steps() {
         "sticks",
         "space-filling",
         "plddt",
-        "publication 1",
+        "journal figure",
+        "flat illustration",
+        "interface complex",
     ] {
         run(&mut s, &format!("preset {p}")).unwrap_or_else(|e| panic!("preset {p}: {e}"));
     }

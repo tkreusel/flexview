@@ -131,12 +131,24 @@ const PRESETS: &[(&str, &str)] = &[
         "~cartoon; show; hide solvent; style sphere; color bychain",
     ),
     (
-        "publication 1 (silhouettes)",
-        "set bgColor white; graphics silhouettes true; lighting depthCue false",
+        // Quiet and neutral for multi-panel journal figures: thin dark
+        // outlines, soft shading, no depth fade, ligands as sticks.
+        "journal figure",
+        "~surface; hide atoms; cartoon; show ligand | ions; style ligand stick; style ions ball;          cartoon style width 2.4 thickness 0.5; set bgColor white; lighting default;          lighting depthCue false; material dull; graphics silhouettes true width 1.5          color #1c1c1c; color bychain; color byhetero ligand | ions",
     ),
     (
-        "publication 2 (depth-cued)",
-        "set bgColor white; graphics silhouettes false; lighting depthCue true",
+        // Bold and graphic for slides and posters: flat shade bands, thick
+        // black outlines, chunky ribbons.
+        "flat illustration",
+        "~surface; hide atoms; cartoon; show ligand | ions; style ligand stick; style ions ball;          cartoon style width 3 thickness 0.9; set bgColor white; lighting toon; lighting multiShadow 0; lighting depthCue false; material dull; graphics silhouettes true width 3          color black; color bychain; color byhetero ligand | ions",
+    ),
+    (
+        // The binder-design figure: chain A (the target) as a pale
+        // translucent surface with a tinted footprint where the other chains
+        // sit, those chains as bold cartoons with their contact side chains
+        // as sticks, shadows for depth.
+        "interface complex",
+        "~surface; hide atoms; cartoon; hide solvent; cartoon style width 2.6 thickness 0.6;          set bgColor white; lighting default; lighting shadows true; lighting depthCue false;          material default; graphics silhouettes true width 1.5 color #202020;          color bychain; color /A #d9dce2; color ~/A #ee5a8a;          color /A & (~/A :<4.5) #86a0d6; surface /A transparency 0.55;          show ~/A & (/A :<4.5) & sidechain atoms; style stick; color byhetero;          show ligand | ions; hide solvent; style ions ball",
     ),
     (
         "interactive",

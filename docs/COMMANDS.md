@@ -757,11 +757,25 @@ a helper process (the conda env `flexview` by default), not inside.
   of them; a `$[ … $]` section is used only if its arguments are given.
   `alias name` shows a definition, `alias list` all, `alias delete name|all`
   removes. Aliases can use other aliases (up to 16 deep).
-- `preset name`, `preset list`: built-in looks (`cartoon`, `sticks`,
-  `space-filling`, `publication 1 (silhouettes)`, `publication 2
-  (depth-cued)`, `interactive`, `plddt`), matched by a unique part of the
-  name, case-insensitive; user presets are `~/.flexview/presets/<name>.cxc`
-  (exact name) and come first. **Δ** ChimeraX's preset set differs.
+- `preset name`, `preset list`: built-in looks, matched by a unique part of
+  the name, case-insensitive; user presets are `~/.flexview/presets/<name>.cxc`
+  (exact name) and come first. Representation: `cartoon`, `sticks`,
+  `space-filling`, `plddt`. Three publication looks, each a complete set of
+  commands (background, lighting, material, outlines, cartoon shape, colors),
+  so the result does not depend on what was set before:
+  - `journal figure`: white, default lighting with occlusion, dull material,
+    thin dark outlines (1.5), ribbons 2.4 × 0.5, colored by chain, ligands as
+    sticks. Quiet and neutral, for multi-panel figures.
+  - `flat illustration`: `lighting toon` (3 flat shade bands, no occlusion, no
+    highlights), thick black outlines (3), chunky ribbons 3 × 0.9. Reads as
+    a drawing: slides, posters, graphical abstracts.
+  - `interface complex`: for binder/target complexes. Chain A is the
+    target: a pale translucent surface with a blue footprint where the other
+    chains sit; the other chains are pink cartoons with the side chains
+    within 4.5 Å of the target as sticks; shadows for depth. A single-chain
+    structure just gets the surface plus cartoon.
+  `interactive` (black, silhouettes, depth cue) is the on-screen look.
+  **Δ** ChimeraX's preset set differs.
 - Startup: `~/.flexview/startup.cxc` runs before the files and `--cmd` of
   the command line (window and `--nogui`); `--nostartup` skips it.
   `$FLEXVIEW_HOME` replaces `~/.flexview`.
