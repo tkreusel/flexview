@@ -410,5 +410,5 @@ structures; `set bgColor black` or the Interactive preset switch back. The
 half-resolution SSAO looked grainy on ribbons, so it now reconstructs normals
 with central differences on smooth surfaces (edges still use the smaller-step
 side), takes 16 instead of 12 samples, applies a gentler contrast curve
-(pow 1.6 instead of squaring) and upsamples with a tent filter instead of a
-box. Cost is a few percent of frame time on the half-resolution pass.
+(pow 1.6 instead of squaring). The upsample keeps equal spatial weights: a
+tent filter was tried and showed the 4x4 sample pattern as a grid. Cost is a few percent of frame time.
