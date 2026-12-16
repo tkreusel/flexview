@@ -29,6 +29,9 @@ pub struct Layout {
     pub recent: Vec<String>,
     pub expanded: Vec<String>,
     pub show_all_files: bool,
+    /// The classic (legacy) arrangement: toolbar on top, models list left,
+    /// inspector right, log below, no activity bar or viewer tabs.
+    pub classic: bool,
 }
 
 impl Default for Layout {
@@ -50,6 +53,7 @@ impl Default for Layout {
             recent: Vec::new(),
             expanded: Vec::new(),
             show_all_files: false,
+            classic: false,
         }
     }
 }
@@ -110,6 +114,7 @@ impl Layout {
             recent: strings(&v["recent"]),
             expanded: strings(&v["expanded"]),
             show_all_files: flag("show_all_files", d.show_all_files),
+            classic: flag("classic", d.classic),
         }
     }
 
@@ -132,6 +137,7 @@ impl Layout {
             "recent": self.recent,
             "expanded": self.expanded,
             "show_all_files": self.show_all_files,
+            "classic": self.classic,
         })
         .to_string()
     }
@@ -163,6 +169,7 @@ mod tests {
             recent: vec!["C:\\a".into(), "C:\\b".into()],
             expanded: vec!["C:\\designs\\run 1\\sub".into()],
             show_all_files: true,
+            classic: true,
             ..Layout::default()
         };
         l.save(&dir);

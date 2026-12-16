@@ -618,6 +618,15 @@ not opening or closing models, or the camera",
         ui.checkbox(&mut self.show_volume, "Volume viewer");
         ui.checkbox(&mut self.show_clusters, "Cluster RMSD map");
         ui.separator();
+        let mut classic = self.layout_is_classic();
+        if ui
+            .checkbox(&mut classic, "Classic layout (legacy)")
+            .on_hover_text("The earlier arrangement: toolbar on top, model list left, inspector right, log below. ui layout classic|default")
+            .changed()
+        {
+            ui.close();
+            out.push(format!("ui layout {}", if classic { "classic" } else { "default" }));
+        }
         if ui
             .button("Reset layout")
             .on_hover_text("Default region sizes: side bar, panel and inspector")

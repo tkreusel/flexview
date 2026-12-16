@@ -84,6 +84,23 @@ pub fn num(v: f32) -> String {
     }
 }
 
+/// Thin vertical rule between toolbar groups.
+pub fn vrule(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(11.0, 18.0), Sense::hover());
+    ui.painter()
+        .vline(r.center().x, r.y_range(), Stroke::new(1.0, theme::DIVIDER));
+}
+
+/// Toolbar toggle: framed while on.
+pub fn tool_toggle(ui: &mut egui::Ui, on: bool, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).size(12.5))
+            .selected(on)
+            .frame_when_inactive(on)
+            .min_size(Vec2::new(0.0, 24.0)),
+    )
+}
+
 /// Flat toolbar button: no frame until hovered.
 pub fn tool_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.add(

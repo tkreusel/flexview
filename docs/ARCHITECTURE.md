@@ -63,7 +63,10 @@ camera or model positions directly; everything else is a command.
 
 ## App UI (`crates/app`)
 
-Layout (branch `vscode-layout`, modeled on VS Code's "Dark Modern"):
+Layout (the default; modeled on VS Code's "Dark Modern". `app/classic.rs` holds the
+legacy arrangement, chosen by `Layout::classic` in ui-dock.json or
+`ui layout classic|default`: it reuses the model list, inspector, terminal and
+status bar and differs only in how they are placed, plus the old toolbar):
 
 ```
 ┌ title bar: menus · search box (Ctrl+P / Ctrl+Shift+P) · layout toggles ┐

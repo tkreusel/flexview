@@ -23,6 +23,8 @@ use eframe::egui::{
 use flexview_cmd::{COMMANDS, Effect, Level, Session, Tool, run_logged};
 use flexview_gfx::Renderer;
 
+mod classic;
+
 use crate::dialogs::{CommandReference, DialogAction, ExportDialog, FetchDialog, WatchDialog};
 use crate::explorer::{self, Explorer};
 use crate::icons::{self, Icon};
@@ -246,6 +248,9 @@ pub struct FlexviewApp {
     title_for: Option<PathBuf>,
     /// Where the terminal was drawn last frame (Ctrl+C there copies text).
     terminal_rect: Option<egui::Rect>,
+    /// Last window frame state sent (system frame in the classic layout);
+    /// the window is created without one (main.rs).
+    decorations_sent: Option<bool>,
 }
 
 impl FlexviewApp {
@@ -378,11 +383,18 @@ impl FlexviewApp {
             last_cwd,
             title_for: None,
             terminal_rect: None,
+            decorations_sent: Some(false),
         }
     }
 
     pub(crate) fn execute(&mut self, text: &str) {
         run_logged(&mut self.session, text);
+    }
+
+    /// Run a command and say whether it failed (for tests).
+    #[cfg(test)]
+    fn execute_err(&mut self, text: &str) -> bool {
+        flexview_cmd::run(&mut self.session, text).is_err()
     }
 
     // ------------------------------------------------------ Region state
@@ -462,10 +474,16 @@ impl FlexviewApp {
     }
 
     fn plot_visible(&self) -> bool {
+        if self.layout.classic {
+            return self.show_plot;
+        }
         self.panel_open && self.panel_tab == PanelTab::Plot
     }
 
     fn sequence_visible(&self) -> bool {
+        if self.layout.classic {
+            return self.show_sequence;
+        }
         self.panel_open && self.panel_tab == PanelTab::Sequence
     }
 
@@ -520,6 +538,7 @@ impl FlexviewApp {
                     self.score_plot.set_axes(residues, x, y);
                     self.show_tab(PanelTab::Plot);
                 }
+                Effect::ClassicLayout(on) => self.layout.classic = on,
                 Effect::Viewer(op) => {
                     use flexview_cmd::ViewerOp;
                     match op {
@@ -2631,7 +2650,8 @@ impl eframe::App for FlexviewApp {
         self.shortcuts(&ctx, &mut out);
         // A press in the other side-by-side group focuses it, before anything is
         // drawn, so what the press does acts on that viewer.
-        if self.tabs.groups() > 1 && ctx.input(|i| i.pointer.any_pressed()) {
+        if !self.layout.classic && self.tabs.groups() > 1 && ctx.input(|i| i.pointer.any_pressed())
+        {
             if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
                 if let Some(g) = (0..2).find(|&g| self.group_rects[g].contains(p)) {
                     if g != self.tabs.focused {
@@ -2695,205 +2715,217 @@ impl eframe::App for FlexviewApp {
         theme::sash_style(ui);
         let epoch = self.layout_epoch;
 
-        egui::Panel::top("title_bar")
-            .frame(Frame::new().fill(PANEL))
-            .exact_size(TITLE_H)
-            .show(ui, |ui| {
-                theme::content_style(ui);
-                self.title_bar(ui, &mut out);
-            });
-        egui::Panel::bottom("status")
-            .frame(Frame::new().fill(PANEL))
-            .exact_size(STATUS_H)
-            .show(ui, |ui| {
-                theme::content_style(ui);
-                self.status_bar(ui, &mut out);
-            });
-        egui::Panel::left("activity_bar")
-            .frame(Frame::new().fill(PANEL))
-            .resizable(false)
-            .exact_size(48.0)
-            .show(ui, |ui| {
-                theme::content_style(ui);
-                self.activity_bar(ui);
-            });
-
-        let defaults = crate::layout::Layout::default();
-
-        // The side bar, inspector and command line panel are sized by us
-        // (`exact_size`) and dragged by `region_sash`, which also pulls a
-        // hidden one out from its edge, as VS Code does.
-        let avail = ui.available_rect_before_wrap();
-        let open = self.sidebar_open;
-        let max_w = (avail.width() - VIEW_MIN_W).max(SIDEBAR_MIN);
-        let width = self.layout.sidebar_width.clamp(SIDEBAR_MIN, max_w);
-        egui::Panel::left(("sidebar", epoch))
-            .resizable(false)
-            .exact_size(width)
-            .frame(Frame::new().fill(PANEL))
-            .show_if(open, ui, |ui| {
-                theme::content_style(ui);
-                // The region keeps its size, whatever its content.
-                ui.take_available_space();
-                self.sidebar(ui, &mut out);
-            });
-        match region_sash(
-            ui,
-            &RegionSash {
-                id: "sidebar",
-                edge: Edge::Left,
-                avail,
-                open,
-                size: width,
-                min: SIDEBAR_MIN,
-                max: max_w,
-                close_below: SIDEBAR_CLOSE_BELOW,
-            },
-        ) {
-            Sashed::Nothing => {}
-            Sashed::Size(w) => self.layout.sidebar_width = w,
-            Sashed::Open(w) => {
-                self.layout.sidebar_width = w;
-                self.sidebar_open = true;
-            }
-            Sashed::Close => self.sidebar_open = false,
-            Sashed::Reset => {
-                self.layout.sidebar_width = defaults.sidebar_width;
-                self.sidebar_open = true;
-            }
+        // The system window frame belongs to the classic layout; the default
+        // one draws its own title bar.
+        let classic = self.layout.classic;
+        if self.decorations_sent != Some(classic) {
+            self.decorations_sent = Some(classic);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(classic));
         }
-
-        let avail = ui.available_rect_before_wrap();
-        let open = self.show_inspector;
-        let max_w = (avail.width() - VIEW_MIN_W).max(INSPECTOR_MIN);
-        let width = self.layout.inspector_width.clamp(INSPECTOR_MIN, max_w);
-        egui::Panel::right(("inspector", epoch))
-            .resizable(false)
-            .exact_size(width)
-            .frame(Frame::new().fill(PANEL))
-            .show_if(open, ui, |ui| {
-                theme::content_style(ui);
-                // The region keeps its size, whatever its content.
-                ui.take_available_space();
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), TAB_H), Sense::hover());
-                let title_rect = ui.painter().text(
-                    egui::pos2(rect.left() + 20.0, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    "INSPECTOR",
-                    FontId::new(11.0, theme::strong_family()),
-                    TEXT_WEAK,
-                );
-                if self.tabs.groups() > 1 {
-                    // Two viewers are open: say which one the controls act on.
-                    let name = self.tabs.focused_title(&self.session);
-                    ui.painter().with_clip_rect(rect).text(
-                        egui::pos2(title_rect.right() + 8.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        format!("· {name}"),
-                        FontId::proportional(12.0),
-                        TEXT_FAINT,
-                    );
-                }
-                Frame::new()
-                    .inner_margin(Margin::symmetric(10, 0))
-                    .show(ui, |ui| {
-                        // Content wider than the panel scrolls instead of pushing the
-                        // panel out of the window (egui shifts an overflowing panel).
-                        egui::ScrollArea::horizontal()
-                            .id_salt("inspector_h")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                out.extend(self.inspector.show(ui, &mut self.session));
-                            });
-                    });
-            });
-        match region_sash(
-            ui,
-            &RegionSash {
-                id: "inspector",
-                edge: Edge::Right,
-                avail,
-                open,
-                size: width,
-                min: INSPECTOR_MIN,
-                max: max_w,
-                close_below: INSPECTOR_CLOSE_BELOW,
-            },
-        ) {
-            Sashed::Nothing => {}
-            Sashed::Size(w) => self.layout.inspector_width = w,
-            Sashed::Open(w) => {
-                self.layout.inspector_width = w;
-                self.show_inspector = true;
-            }
-            Sashed::Close => self.show_inspector = false,
-            Sashed::Reset => {
-                self.layout.inspector_width = defaults.inspector_width;
-                self.show_inspector = true;
-            }
-        }
-
-        let avail = ui.available_rect_before_wrap();
-        let open = self.panel_open;
-        let max_h = (avail.height() - TAB_H - VIEW_MIN_H).max(PANEL_MIN);
-        let maximized = self.panel_maximized;
-        let height = if maximized {
-            (avail.height() - TAB_H - 60.0).max(PANEL_MIN)
+        if classic {
+            self.classic_panels(ui, &mut out);
         } else {
-            self.layout.panel_height.clamp(PANEL_MIN, max_h)
-        };
-        let shown = egui::Panel::bottom(("panel", epoch))
-            .resizable(false)
-            .exact_size(height)
-            .frame(Frame::new().fill(PANEL))
-            .show_if(open, ui, |ui| {
-                theme::content_style(ui);
-                // The region keeps its size, whatever its content.
-                ui.take_available_space();
-                self.bottom_panel(ui, &ctx, &mut out);
-            });
-        if shown.is_none() {
-            self.terminal_rect = None;
-        }
-        match region_sash(
-            ui,
-            &RegionSash {
-                id: "panel",
-                edge: Edge::Bottom,
-                avail,
-                open,
-                size: height,
-                min: PANEL_MIN,
-                max: max_h,
-                close_below: PANEL_CLOSE_BELOW,
-            },
-        ) {
-            Sashed::Nothing => {}
-            Sashed::Size(h) => {
-                self.layout.panel_height = h;
-                self.panel_maximized = false;
-            }
-            Sashed::Open(h) => {
-                self.layout.panel_height = h;
-                self.panel_open = true;
-                self.panel_maximized = false;
-            }
-            Sashed::Close => {
-                self.panel_open = false;
-                self.panel_maximized = false;
-            }
-            Sashed::Reset => {
-                self.layout.panel_height = defaults.panel_height;
-                self.panel_open = true;
-                self.panel_maximized = false;
-            }
-        }
-        if !self.sequence_visible() {
-            self.sequence.hovered = None;
-            self.sequence.preview = None;
-        }
+            egui::Panel::top("title_bar")
+                .frame(Frame::new().fill(PANEL))
+                .exact_size(TITLE_H)
+                .show(ui, |ui| {
+                    theme::content_style(ui);
+                    self.title_bar(ui, &mut out);
+                });
+            egui::Panel::bottom("status")
+                .frame(Frame::new().fill(PANEL))
+                .exact_size(STATUS_H)
+                .show(ui, |ui| {
+                    theme::content_style(ui);
+                    self.status_bar(ui, &mut out);
+                });
+            egui::Panel::left("activity_bar")
+                .frame(Frame::new().fill(PANEL))
+                .resizable(false)
+                .exact_size(48.0)
+                .show(ui, |ui| {
+                    theme::content_style(ui);
+                    self.activity_bar(ui);
+                });
 
+            let defaults = crate::layout::Layout::default();
+
+            // The side bar, inspector and command line panel are sized by us
+            // (`exact_size`) and dragged by `region_sash`, which also pulls a
+            // hidden one out from its edge, as VS Code does.
+            let avail = ui.available_rect_before_wrap();
+            let open = self.sidebar_open;
+            let max_w = (avail.width() - VIEW_MIN_W).max(SIDEBAR_MIN);
+            let width = self.layout.sidebar_width.clamp(SIDEBAR_MIN, max_w);
+            egui::Panel::left(("sidebar", epoch))
+                .resizable(false)
+                .exact_size(width)
+                .frame(Frame::new().fill(PANEL))
+                .show_if(open, ui, |ui| {
+                    theme::content_style(ui);
+                    // The region keeps its size, whatever its content.
+                    ui.take_available_space();
+                    self.sidebar(ui, &mut out);
+                });
+            match region_sash(
+                ui,
+                &RegionSash {
+                    id: "sidebar",
+                    edge: Edge::Left,
+                    avail,
+                    open,
+                    size: width,
+                    min: SIDEBAR_MIN,
+                    max: max_w,
+                    close_below: SIDEBAR_CLOSE_BELOW,
+                },
+            ) {
+                Sashed::Nothing => {}
+                Sashed::Size(w) => self.layout.sidebar_width = w,
+                Sashed::Open(w) => {
+                    self.layout.sidebar_width = w;
+                    self.sidebar_open = true;
+                }
+                Sashed::Close => self.sidebar_open = false,
+                Sashed::Reset => {
+                    self.layout.sidebar_width = defaults.sidebar_width;
+                    self.sidebar_open = true;
+                }
+            }
+
+            let avail = ui.available_rect_before_wrap();
+            let open = self.show_inspector;
+            let max_w = (avail.width() - VIEW_MIN_W).max(INSPECTOR_MIN);
+            let width = self.layout.inspector_width.clamp(INSPECTOR_MIN, max_w);
+            egui::Panel::right(("inspector", epoch))
+                .resizable(false)
+                .exact_size(width)
+                .frame(Frame::new().fill(PANEL))
+                .show_if(open, ui, |ui| {
+                    theme::content_style(ui);
+                    // The region keeps its size, whatever its content.
+                    ui.take_available_space();
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), TAB_H),
+                        Sense::hover(),
+                    );
+                    let title_rect = ui.painter().text(
+                        egui::pos2(rect.left() + 20.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        "INSPECTOR",
+                        FontId::new(11.0, theme::strong_family()),
+                        TEXT_WEAK,
+                    );
+                    if self.tabs.groups() > 1 {
+                        // Two viewers are open: say which one the controls act on.
+                        let name = self.tabs.focused_title(&self.session);
+                        ui.painter().with_clip_rect(rect).text(
+                            egui::pos2(title_rect.right() + 8.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            format!("· {name}"),
+                            FontId::proportional(12.0),
+                            TEXT_FAINT,
+                        );
+                    }
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(10, 0))
+                        .show(ui, |ui| {
+                            // Content wider than the panel scrolls instead of pushing the
+                            // panel out of the window (egui shifts an overflowing panel).
+                            egui::ScrollArea::horizontal()
+                                .id_salt("inspector_h")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    out.extend(self.inspector.show(ui, &mut self.session));
+                                });
+                        });
+                });
+            match region_sash(
+                ui,
+                &RegionSash {
+                    id: "inspector",
+                    edge: Edge::Right,
+                    avail,
+                    open,
+                    size: width,
+                    min: INSPECTOR_MIN,
+                    max: max_w,
+                    close_below: INSPECTOR_CLOSE_BELOW,
+                },
+            ) {
+                Sashed::Nothing => {}
+                Sashed::Size(w) => self.layout.inspector_width = w,
+                Sashed::Open(w) => {
+                    self.layout.inspector_width = w;
+                    self.show_inspector = true;
+                }
+                Sashed::Close => self.show_inspector = false,
+                Sashed::Reset => {
+                    self.layout.inspector_width = defaults.inspector_width;
+                    self.show_inspector = true;
+                }
+            }
+
+            let avail = ui.available_rect_before_wrap();
+            let open = self.panel_open;
+            let max_h = (avail.height() - TAB_H - VIEW_MIN_H).max(PANEL_MIN);
+            let maximized = self.panel_maximized;
+            let height = if maximized {
+                (avail.height() - TAB_H - 60.0).max(PANEL_MIN)
+            } else {
+                self.layout.panel_height.clamp(PANEL_MIN, max_h)
+            };
+            let shown = egui::Panel::bottom(("panel", epoch))
+                .resizable(false)
+                .exact_size(height)
+                .frame(Frame::new().fill(PANEL))
+                .show_if(open, ui, |ui| {
+                    theme::content_style(ui);
+                    // The region keeps its size, whatever its content.
+                    ui.take_available_space();
+                    self.bottom_panel(ui, &ctx, &mut out);
+                });
+            if shown.is_none() {
+                self.terminal_rect = None;
+            }
+            match region_sash(
+                ui,
+                &RegionSash {
+                    id: "panel",
+                    edge: Edge::Bottom,
+                    avail,
+                    open,
+                    size: height,
+                    min: PANEL_MIN,
+                    max: max_h,
+                    close_below: PANEL_CLOSE_BELOW,
+                },
+            ) {
+                Sashed::Nothing => {}
+                Sashed::Size(h) => {
+                    self.layout.panel_height = h;
+                    self.panel_maximized = false;
+                }
+                Sashed::Open(h) => {
+                    self.layout.panel_height = h;
+                    self.panel_open = true;
+                    self.panel_maximized = false;
+                }
+                Sashed::Close => {
+                    self.panel_open = false;
+                    self.panel_maximized = false;
+                }
+                Sashed::Reset => {
+                    self.layout.panel_height = defaults.panel_height;
+                    self.panel_open = true;
+                    self.panel_maximized = false;
+                }
+            }
+            if !self.sequence_visible() {
+                self.sequence.hovered = None;
+                self.sequence.preview = None;
+            }
+        }
         if self.show_pae {
             let mut open = true;
             let mut commands = Vec::new();
@@ -2997,7 +3029,9 @@ impl eframe::App for FlexviewApp {
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             theme::content_style(ui);
-            if self.tabs.groups() < 2 {
+            if classic {
+                self.classic_central(ui, frame, &mut out);
+            } else if self.tabs.groups() < 2 {
                 self.group_ui(ui, 0, frame, &mut out);
             } else {
                 // Two groups side by side with a draggable edge between them.
@@ -3034,7 +3068,9 @@ impl eframe::App for FlexviewApp {
             }
             ctx.request_repaint();
         }
-        self.window_edges(&ctx);
+        if !classic {
+            self.window_edges(&ctx);
+        }
         self.handle_effects(&ctx);
         self.keep_layout();
     }
@@ -3124,6 +3160,51 @@ mod tests {
         fn panel_edge(&self) -> f32 {
             self.size.y - STATUS_H - self.app.layout.panel_height
         }
+    }
+
+    /// The classic layout draws, runs a command from its toolbar, opens
+    /// and hides its regions, and leaves again; the choice is kept.
+    #[test]
+    fn classic_layout_switches_and_persists() {
+        let mut rig = Rig::new();
+        assert!(!rig.app.layout.classic);
+        rig.app.execute("ui layout classic");
+        rig.app.handle_effects(&rig.ctx.clone());
+        for _ in 0..5 {
+            rig.step(vec![]);
+        }
+        assert!(rig.app.layout.classic);
+        assert_eq!(rig.app.decorations_sent, Some(true));
+        // Regions of the classic arrangement come and go.
+        rig.app.show_sequence = true;
+        rig.app.show_inspector = false;
+        rig.app.panel_open = false;
+        rig.app.sidebar_open = true;
+        for _ in 0..3 {
+            rig.step(vec![]);
+        }
+        rig.app.show_inspector = true;
+        rig.app.panel_open = true;
+        for _ in 0..3 {
+            rig.step(vec![]);
+        }
+        // A viewer tab command still works while the tabs are hidden.
+        rig.app.execute("ui viewer new");
+        rig.app.handle_effects(&rig.ctx.clone());
+        for _ in 0..3 {
+            rig.step(vec![]);
+        }
+        rig.app.sync_layout();
+        let json = rig.app.layout.to_json();
+        assert!(json.contains("\"classic\":true"));
+        assert!(rig.app.execute_err("ui layout nonsense"));
+        rig.app.execute("ui layout default");
+        rig.app.handle_effects(&rig.ctx.clone());
+        for _ in 0..5 {
+            rig.step(vec![]);
+        }
+        assert!(!rig.app.layout.classic);
+        assert_eq!(rig.app.decorations_sent, Some(false));
     }
 
     #[test]

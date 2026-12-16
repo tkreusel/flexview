@@ -412,3 +412,15 @@ with central differences on smooth surfaces (edges still use the smaller-step
 side), takes 16 instead of 12 samples, applies a gentler contrast curve
 (pow 1.6 instead of squaring). The upsample keeps equal spatial weights: a
 tent filter was tried and showed the 4x4 sample pattern as a grid. Cost is a few percent of frame time.
+
+## The VS Code layout is the default; the old one stays as a legacy mode
+
+The branch `vscode-layout` became the main line. The earlier window (toolbar
+row, model list left, inspector right, log below, system frame) is kept as
+`app/classic.rs`, switched by `ui layout classic|default` / View ▸ Classic
+layout and remembered in ui-dock.json. It is not a copy of the old code: it
+places the same panels (model list, inspector, terminal, status bar, viewer)
+the default layout uses, so fixes to them apply to both, and only the old
+toolbar was ported. The price is that the classic layout shows one viewer at
+a time (no tab strip). The window frame is toggled at run time
+(`ViewportCommand::Decorations`), so no restart is needed.

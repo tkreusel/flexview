@@ -78,6 +78,16 @@ pub fn ui(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         s.effects.push(Effect::ModelTable(table));
         return Ok(());
     }
+    if a.eat("layout") {
+        let classic = match a.take().as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("classic" | "legacy" | "old") => true,
+            Some("default" | "modern" | "vscode" | "new") => false,
+            _ => return Err(CmdError::Usage("expected classic or default".into())),
+        };
+        a.finish()?;
+        s.effects.push(Effect::ClassicLayout(classic));
+        return Ok(());
+    }
     if a.eat("viewer") {
         use crate::ViewerOp;
         let op = match a.take().as_deref() {

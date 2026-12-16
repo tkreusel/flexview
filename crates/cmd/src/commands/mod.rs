@@ -517,7 +517,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(
         "ui",
         &[],
-        "ui tool show|hide models|log|sequence|pae|volume|inspector|commands|plot|clusters | ui models table|cards | ui viewer new|close|reopen|next|previous|split|unsplit|side|link on|off|goto N",
+        "ui tool show|hide models|log|sequence|pae|volume|inspector|commands|plot|clusters | ui models table|cards | ui viewer new|close|reopen|next|previous|split|unsplit|side|link on|off|goto N | ui layout classic|default",
         "show or hide panels, switch or open viewer tabs",
         misc::ui,
     ),

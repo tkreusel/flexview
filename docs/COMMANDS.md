@@ -467,6 +467,15 @@ columns, and are kept in sessions.
   viewer tabs and the side-by-side split (below);
   these take effect when the command line has finished, so open files into
   a new viewer with a second command (`ui viewer new` then `open …`).
+- `ui layout classic|default`: the window arrangement. `default` is the VS
+  Code layout (title bar, activity bar, Explorer, viewer tabs, command line
+  panel). `classic` is the earlier one, kept as a legacy mode: system window
+  frame, a toolbar under the menus, the model list on the left, the
+  inspector on the right, the log with the command line below and the
+  sequence viewer above the view, one viewer without tabs (extra viewers
+  stay open but their tab strip is not shown; `ui viewer next` still
+  switches). View ▸ Classic layout (legacy) does the same. Kept in
+  `~/.flexview/ui-dock.json`; takes effect at once.
 - `ui tool show|hide models|log|sequence|plot|pae|volume|clusters|inspector|commands`:
   show or hide panels: `models` is the side bar view of the model list
   (the Explorer is the other view), `log` the bottom panel with the command

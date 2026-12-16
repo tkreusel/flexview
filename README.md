@@ -96,8 +96,10 @@ Milestones M0–M9 are done (details in [docs/ROADMAP.md](docs/ROADMAP.md)):
   byattribute`), atom specs with insertion codes and `##` model attributes
 - sessions, undo/redo, aliases, presets, startup script, `for` loops,
   Python one-liners, scripts and plugins ([docs/PYTHON.md](docs/PYTHON.md))
-- window in the layout of VS Code (branch `vscode-layout`): project
-  Explorer, activity bar, panel with the command line, inspector on the
-  right, Quick Open and command palette, resizable and collapsible regions
+- window in the layout of VS Code (the default): project Explorer, activity
+  bar, panel with the command line, inspector on the right, Quick Open and
+  command palette, resizable and collapsible regions; the earlier layout
+  (toolbar on top, model list left) is a legacy mode: View ▸ Classic layout
+  or `ui layout classic`
 
 Renderer benchmark: `cargo run --release -p flexview --example bench`.

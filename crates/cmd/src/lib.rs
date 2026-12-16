@@ -172,6 +172,8 @@ pub enum Effect {
     ModelTable(bool),
     /// Viewer tabs (`ui viewer new|close|…`), applied after the command line ends.
     Viewer(ViewerOp),
+    /// Window layout: `true` is the classic (legacy) one, `false` the default.
+    ClassicLayout(bool),
     /// Show the PAE plot of a model (`alphafold pae`).
     PaePlot(flexview_core::ModelId),
     /// Show the score plot with these axes (`plot x y`).
