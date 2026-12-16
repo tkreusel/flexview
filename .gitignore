@@ -1,3 +1,20 @@
+# Build output
 /target
+
+# Images made while working (figures, screenshots, render tests). Pictures
+# that belong to the docs live under docs/.
 *.png
 !docs/**/*.png
+/figs/
+/test.svg
+/*.svg
+!/assets/**/*.svg
+!/assets/**/*.png
+
+# Editor and OS leftovers
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

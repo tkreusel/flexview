@@ -5,6 +5,95 @@ language. You open a folder of designs, superpose them, tile them and color
 them by pLDDT/B-factor, all from the command line in the window or from
 scripts.
 
+## Install and set up
+
+flexview is built from source; there is no installer yet. Everything below is
+done once, except the last steps. It is developed and tested on Windows
+10/11; Linux and macOS have not been tried.
+
+**1. What you need**
+
+- A computer with a graphics driver that supports Vulkan or DirectX 12 (any
+  recent laptop or desktop GPU, integrated ones included).
+- **Rust**: install it from <https://rustup.rs> (accept the defaults). Version
+  1.85 or newer.
+- **C++ build tools** (Windows only): install *Visual Studio Build Tools* from
+  <https://visualstudio.microsoft.com/downloads/> and tick "Desktop development
+  with C++". Rust needs this to link the program.
+- **Git**, to download the code (or just copy the folder).
+- *Optional*: [Miniconda](https://docs.conda.io/en/latest/miniconda.html), only
+  for the `py` and `runscript` commands (step 5).
+
+**2. Get the code**
+
+```bash
+git clone <address of this repository> flexview
+cd flexview
+```
+
+**3. Build**
+
+```bash
+cargo build --release
+```
+
+The first build downloads and compiles the dependencies and takes several
+minutes; later builds take seconds. The program is then
+`target\release\flexview.exe`.
+
+**4. Start it**
+
+Double-click `flexview.exe`, or run it from a terminal, optionally with files:
+
+```bash
+target\release\flexview.exe designs\*.pdb
+```
+
+To start it from anywhere, make a shortcut to the exe or add the folder
+`target\release` to your PATH. To check that everything works without a window:
+
+```bash
+target\release\flexview.exe --nogui testdata/1a0m.pdb --cmd "info models"
+```
+
+(`cargo test --workspace` runs the full test suite; no window or GPU needed.)
+
+**5. Optional: Python**
+
+For `py`, `runscript` and Python plugins, create an environment once:
+
+```bash
+conda create -n flexview python numpy
+```
+
+flexview finds it by itself; type `python` in the command line to see which
+interpreter it uses. More in [docs/PYTHON.md](docs/PYTHON.md).
+
+**6. Updating**
+
+```bash
+git pull
+cargo build --release
+```
+
+Close flexview first: Windows will not let the build replace a running exe.
+
+**Where things are kept.** Settings, window layout, command history, your own
+presets and the download cache live in `~/.flexview` (on Windows
+`C:\Users\<you>\.flexview`). Put commands you want at every start in
+`~/.flexview/startup.cxc`. Set the environment variable `FLEXVIEW_HOME` to use
+another folder.
+
+**If something goes wrong**
+
+- *The build stops with a `link.exe` / "linker" error*: the C++ build tools
+  from step 1 are missing or incomplete; run the Visual Studio Installer and
+  check "Desktop development with C++".
+- *"No GPU renderer" in the log, or a black window*: update the graphics
+  driver. Without a GPU, `--nogui` still works.
+- *`cargo` is not found*: open a new terminal after installing Rust, or add
+  `%USERPROFILE%\.cargo\bin` to your PATH.
+
 ## Run
 
 ```bash
@@ -103,3 +192,7 @@ Milestones M0–M9 are done (details in [docs/ROADMAP.md](docs/ROADMAP.md)):
   or `ui layout classic`
 
 Renderer benchmark: `cargo run --release -p flexview --example bench`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Copyright (c) 2026 Tobias Kreusel.
