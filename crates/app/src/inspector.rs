@@ -91,7 +91,7 @@ pub(crate) const PRESETS: &[(&str, &str, &str)] = &[
     (
         "Complex",
         "interface complex",
-        "Publication: chain A as translucent surface, other chains as cartoon, interface as sticks",
+        "Publication: target chains (field below) as translucent surface, the rest as cartoon, interface as sticks",
     ),
     (
         "Interactive",
@@ -138,6 +138,8 @@ pub struct Inspector {
     resolution: f32,
     // Look
     custom_bg: Color32,
+    /// Chain IDs of the target for the Complex preset ("A", "A,B").
+    complex_target: String,
     user_presets: Option<(Instant, Vec<String>)>,
     // Arrange
     reference: Option<ModelId>,
@@ -200,6 +202,7 @@ impl Default for Inspector {
             gaussian: false,
             resolution: 4.0,
             custom_bg: Color32::from_rgb(40, 44, 52),
+            complex_target: "A".into(),
             user_presets: None,
             reference: None,
             moving: Moving::All,
@@ -943,11 +946,28 @@ impl Inspector {
                             .on_hover_text(format!("{tip}\npreset {name}"))
                             .clicked()
                         {
-                            out.push(format!("preset {name}"));
+                            if *name == "interface complex" {
+                                let t = self.complex_target.trim();
+                                let t = if t.is_empty() { "A" } else { t };
+                                out.push(format!("preset {name} target {t}"));
+                            } else {
+                                out.push(format!("preset {name}"));
+                            }
                         }
                     }
                 });
             }
+            ui.horizontal(|ui| {
+                ui.label("Complex target chains");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.complex_target)
+                        .desired_width(52.0)
+                        .hint_text("A,B"),
+                )
+                .on_hover_text(
+                    "Chain IDs of the target for the Complex preset, separated by commas                      (the other chains are the binder)",
+                );
+            });
             if !user.is_empty() {
                 ui.label(theme::section_label("Your presets (~/.flexview/presets)"));
                 for row in user.chunks(3) {

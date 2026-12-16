@@ -190,6 +190,8 @@ pub enum Keyword {
     Solvent,
     Ions,
     Backbone,
+    /// Side chain atoms only, without the alpha carbon that anchors them.
+    SideOnly,
     Sidechain,
     Helix,
     Strand,
@@ -206,8 +208,9 @@ impl Keyword {
             "ligand" => Keyword::Ligand,
             "solvent" => Keyword::Solvent,
             "ions" => Keyword::Ions,
-            "backbone" => Keyword::Backbone,
-            "sidechain" => Keyword::Sidechain,
+            "backbone" | "bb" | "mainchain" | "mc" => Keyword::Backbone,
+            "sidechain" | "sc" => Keyword::Sidechain,
+            "sideonly" => Keyword::SideOnly,
             "helix" => Keyword::Helix,
             "strand" => Keyword::Strand,
             "coil" => Keyword::Coil,
@@ -999,7 +1002,16 @@ fn keyword_mask(k: Keyword, scene: &Scene, m: &Model) -> Vec<bool> {
                 Keyword::Ions => kind == ResidueKind::Other && s.residues.atoms(r).len() == 1,
                 Keyword::Ligand => kind == ResidueKind::Other && s.residues.atoms(r).len() > 1,
                 Keyword::Backbone => kind == ResidueKind::Protein && is_protein_backbone_atom(name),
+                // As in ChimeraX, the side chain includes the atom that
+                // anchors it (CA; Pro's N closes the ring), so a drawn side
+                // chain connects to the cartoon.
                 Keyword::Sidechain => {
+                    kind == ResidueKind::Protein
+                        && (!is_protein_backbone_atom(name)
+                            || name == "CA"
+                            || (name == "N" && s.residues.name[r].as_str() == "PRO"))
+                }
+                Keyword::SideOnly => {
                     kind == ResidueKind::Protein && !is_protein_backbone_atom(name)
                 }
                 Keyword::Helix => s.residues.ss[r] == SecStruct::Helix,

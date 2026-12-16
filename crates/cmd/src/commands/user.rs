@@ -148,7 +148,7 @@ const PRESETS: &[(&str, &str)] = &[
         // sit, those chains as bold cartoons with their contact side chains
         // as sticks, shadows for depth.
         "interface complex",
-        "~surface; hide atoms; cartoon; hide solvent; cartoon style width 2.6 thickness 0.6;          set bgColor white; lighting default; lighting shadows true; lighting depthCue false;          material default; graphics silhouettes true width 1.5 color #202020;          color bychain; color /A #d9dce2; color ~/A #ee5a8a;          color /A & (~/A :<4.5) #86a0d6; surface /A transparency 0.55;          show ~/A & (/A :<4.5) & sidechain atoms; style stick; color byhetero;          show ligand | ions; hide solvent; style ions ball",
+        "~surface; hide atoms; cartoon; hide solvent; cartoon style width 2.6 thickness 0.6;          set bgColor white; lighting default; lighting shadows true; lighting depthCue false;          material default; graphics silhouettes true width 1.5 color #202020;          color bychain; color /$T #d9dce2; color ~/$T #ee5a8a;          color /$T & (~/$T :<4.5) #86a0d6; surface /$T transparency 0.55;          show ~/$T & (/$T :<4.5) & sidechain atoms; style stick; color byhetero;          show ligand | ions; hide solvent; style ions ball",
     ),
     (
         "interactive",
@@ -174,7 +174,22 @@ fn user_presets(s: &Session) -> Vec<(String, std::path::PathBuf)> {
 /// `preset name` (case-insensitive; a unique part of the name is enough),
 /// `preset list`. User presets in `~/.flexview/presets/*.cxc` come first.
 pub fn preset(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
-    let query = a.rest().join(" ").to_ascii_lowercase();
+    let mut words = a.rest();
+    // `target A,B`: chains of the target in presets that have one (`$T`).
+    let mut target = "A".to_string();
+    if let Some(i) = words.iter().position(|w| w.eq_ignore_ascii_case("target")) {
+        let value = words.get(i + 1).cloned().ok_or_else(|| {
+            CmdError::Usage("target needs chain IDs, e.g. preset complex target A,B".into())
+        })?;
+        if value.is_empty() || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == ',') {
+            return Err(CmdError::Usage(format!(
+                "target chains: IDs separated by commas, e.g. A,B (got \"{value}\")"
+            )));
+        }
+        target = value;
+        words.drain(i..=i + 1);
+    }
+    let query = words.join(" ").to_ascii_lowercase();
     let user = user_presets(s);
     if query.is_empty() || query == "list" {
         let mut names: Vec<String> = user.iter().map(|(n, _)| format!("{n} (user)")).collect();
@@ -202,7 +217,7 @@ pub fn preset(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
             // Step by step: a step that matches nothing (ligands in a design
             // with none) is not an error of the preset.
             for step in cmds.split(';') {
-                match crate::run(s, step) {
+                match crate::run(s, &step.replace("$T", &target)) {
                     Err(CmdError::Failed(m)) if m.starts_with("no atoms specified") => {}
                     other => other?,
                 }

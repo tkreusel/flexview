@@ -2255,3 +2255,55 @@ fn tile_keeps_superposed_models_level() {
     let dh = height(&s, 2) - height(&s, 1);
     assert!(dh.abs() < 1e-3, "{dh}");
 }
+
+/// ChimeraX-style spellings: `show x sticks`, `style x spheres`, `surfaces`,
+/// `sidechain` anchored at CA, `sideonly`, and the Complex preset's target.
+#[test]
+fn display_aliases_and_target_chains() {
+    use flexview_core::AtomStyle;
+    let mut s = session();
+    run(&mut s, "open 1a0m.pdb").unwrap();
+    run(&mut s, "hide atoms; show /A:5-8 sticks").unwrap();
+    let st = &s.scene.models()[0].structure;
+    let shown = st.display.atom_shown.iter().filter(|&&x| x).count();
+    assert!(shown > 0);
+    assert!(
+        (0..st.atoms.len())
+            .filter(|&a| st.display.atom_shown[a])
+            .all(|a| st.display.atom_style[a] == AtomStyle::Stick)
+    );
+    run(&mut s, "style /A:5-8 spheres; hide /A:5-8 sticks").unwrap();
+    assert_eq!(
+        s.scene.models()[0]
+            .structure
+            .display
+            .atom_shown
+            .iter()
+            .filter(|&&x| x)
+            .count(),
+        0
+    );
+    run(&mut s, "show /A balls; style /A ball+stick").unwrap();
+    assert!(run(&mut s, "style /A nonsense").is_err());
+    run(
+        &mut s,
+        "show /A surfaces; hide /A surfaces; ~ribbon /A; ribbon /A",
+    )
+    .ok();
+    // sidechain includes CA (the anchor), sideonly does not.
+    let count = |s: &mut flexview_cmd::Session, spec: &str| {
+        run(s, &format!("select {spec}")).unwrap();
+        s.scene.selection.atom_count()
+    };
+    let with_ca = count(&mut s, "sidechain & /A:5");
+    let only = count(&mut s, "sideonly & /A:5");
+    let ca = count(&mut s, "@CA & /A:5");
+    assert_eq!(with_ca, only + ca);
+    assert_eq!(count(&mut s, "sc & /A:5"), with_ca);
+    // Complex preset: any target chains, validated.
+    run(&mut s, "preset complex target A").unwrap();
+    run(&mut s, "preset complex target B").unwrap();
+    run(&mut s, "preset complex target A,B").unwrap();
+    assert!(run(&mut s, "preset complex target").is_err());
+    assert!(run(&mut s, "preset complex target A;B").is_err());
+}

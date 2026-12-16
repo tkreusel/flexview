@@ -15,7 +15,7 @@ are marked **Δ**.
 | `:10`, `:10-50`, `:-3-5`, `:52A`, `:52A-60`, `:ALA,GLY`, `:HI?` | residue numbers (with insertion codes) / names (names case-insensitive, `*` `?` wildcards) |
 | `@CA`, `@CA,CB`, `@C*` | atom names (case-insensitive, wildcards) |
 | `#1/A:10-20@CA` | combined, order `# / : @` |
-| `protein nucleic ligand solvent ions backbone sidechain helix strand coil sel all` | keywords |
+| `protein nucleic ligand solvent ions backbone sidechain sideonly helix strand coil sel all` | keywords. `bb`/`mainchain`/`mc` = backbone, `sc` = sidechain. As in ChimeraX `sidechain` includes the anchoring CA (Pro: also N); `sideonly` does not |
 | `H`, `C`, `Fe`, `Zn` | element symbols (case-sensitive: `C` carbon, `Ca` calcium) |
 | `@@bfactor>50`, `@@element=O`, `@@name=C*`, `@@occupancy<1` | atom attribute tests |
 | `::name=ALA`, `::number<=20`, `::ss_type=1` (0 coil, 1 helix, 2 strand), `::ss_id=3`, `::kdHydrophobicity>1` | residue attribute tests |
@@ -235,7 +235,14 @@ models) get DSSP on open, as in ChimeraX.
 
 ## Display
 
-- `show [spec] [atoms|cartoons|models]`, `hide [spec] [atoms|cartoons|models]`
+- `show [spec] [atoms|cartoons|surfaces|models]`, `hide [spec] [atoms|cartoons|surfaces|models]`
+  (ChimeraX). Also accepted: `atom`/`a`, `cartoon`/`ribbons`/`ribbon`/`c`/`r`,
+  `surface`/`s`, `model`/`m`. **Δ** `show x sticks|spheres|balls` is a
+  shorthand for `show x atoms; style x stick|sphere|ball`; `hide x sticks`
+  hides the atoms; `show x surfaces` runs `surface x`. Atoms under a shown
+  cartoon: the protein backbone (N, CA, C, O) of a residue whose cartoon is
+  shown is not drawn (as in ChimeraX), but its bond to a shown side-chain
+  atom is, so side chains reach into the ribbon.
 - `cartoon [spec]`, `cartoon hide [spec]`, `~cartoon [spec]`
 - `cartoon style [spec] [width w] [thickness t] [xsection oval|rectangle|barbell]
   [arrows true|false] [arrowsHelix true|false] [arrowScale s]
@@ -255,7 +262,7 @@ models) get DSSP on open, as in ChimeraX.
   (detail follows zoom automatically), `ssEnds`, `modeStrand`, `barScale`
   or `worm`; tube helices are straight-ish tubes along the local axis
   (ChimeraX "tube" fits an arc).
-- `style [spec] stick|ball|sphere`
+- `style [spec] stick|ball|sphere` (also `sticks`, `balls`, `ball+stick`, `spheres`, `spacefilling`)
 
 Defaults on open (ChimeraX-like): polymer cartoons, ligands as sticks, ions
 as balls, waters and nonpolar H hidden. Each model gets the next model color;
@@ -769,8 +776,9 @@ a helper process (the conda env `flexview` by default), not inside.
   - `flat illustration`: `lighting toon` (3 flat shade bands, no occlusion, no
     highlights), thick black outlines (3), chunky ribbons 3 × 0.9. Reads as
     a drawing: slides, posters, graphical abstracts.
-  - `interface complex`: for binder/target complexes. Chain A is the
-    target: a pale translucent surface with a blue footprint where the other
+  - `interface complex [target A,B]`: for binder/target complexes. The target
+    chains (default `A`; the Look tab has a field next to the Complex button)
+    are the target: a pale translucent surface with a blue footprint where the other
     chains sit; the other chains are pink cartoons with the side chains
     within 4.5 Å of the target as sticks; shadows for depth. A single-chain
     structure just gets the surface plus cartoon.

@@ -10,22 +10,43 @@ use crate::{CmdError, Session};
 #[derive(Clone, Copy, PartialEq)]
 enum What {
     Atoms,
+    /// Atoms plus a style (`show :10 sticks`, a flexview shorthand for
+    /// `show :10 atoms; style :10 stick`).
+    Styled(AtomStyle),
     Cartoons,
+    Surfaces,
     Models,
+}
+
+/// Parse an atom style word: ChimeraX's `stick`, `ball`, `sphere` plus
+/// plurals and common spellings.
+fn style_word(w: &str) -> Option<AtomStyle> {
+    Some(match w {
+        "stick" | "sticks" => AtomStyle::Stick,
+        "ball" | "balls" | "ball+stick" | "ballandstick" | "ball-and-stick" | "ball&stick" => {
+            AtomStyle::Ball
+        }
+        "sphere" | "spheres" | "spacefilling" | "space-filling" | "cpk" => AtomStyle::Sphere,
+        _ => return None,
+    })
 }
 
 fn what(a: &mut Args) -> Result<What, CmdError> {
     let w = match a.take().map(|t| t.to_ascii_lowercase()) {
         None => What::Atoms,
         Some(t) => match t.as_str() {
-            "atoms" | "a" => What::Atoms,
-            "cartoons" | "cartoon" | "ribbons" | "c" => What::Cartoons,
-            "models" | "m" => What::Models,
-            _ => {
-                return Err(CmdError::Usage(format!(
-                    "expected atoms, cartoons or models, got \"{t}\""
-                )));
-            }
+            "atoms" | "atom" | "a" => What::Atoms,
+            "cartoons" | "cartoon" | "ribbons" | "ribbon" | "c" | "r" => What::Cartoons,
+            "surfaces" | "surface" | "s" => What::Surfaces,
+            "models" | "model" | "m" => What::Models,
+            w => match style_word(w) {
+                Some(st) => What::Styled(st),
+                None => {
+                    return Err(CmdError::Usage(format!(
+                        "expected atoms, sticks, spheres, balls, cartoons, surfaces or models, got \"{t}\""
+                    )));
+                }
+            },
         },
     };
     a.finish()?;
@@ -39,7 +60,16 @@ fn set(s: &mut Session, sel: &Selection, what: What, on: bool) {
         };
         match what {
             What::Models => m.shown = on,
-            What::Atoms => {
+            // Handled by the callers (surfaces are made by `surface`).
+            What::Surfaces => {}
+            What::Atoms | What::Styled(_) => {
+                if let (What::Styled(style), true) = (what, on) {
+                    for (st, &sel) in m.structure.display.atom_style.iter_mut().zip(mask) {
+                        if sel {
+                            *st = style;
+                        }
+                    }
+                }
                 for (shown, &sel) in m.structure.display.atom_shown.iter_mut().zip(mask) {
                     if sel {
                         *shown = on;
@@ -67,18 +97,26 @@ fn set(s: &mut Session, sel: &Selection, what: What, on: bool) {
 }
 
 pub fn show(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
-    let sel = resolve(s, a.spec()?.as_ref());
-    let w = what(a)?;
-    require_models(&sel)?;
-    set(s, &sel, w, true);
-    Ok(())
+    show_or_hide(s, a, true)
 }
 
 pub fn hide(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
-    let sel = resolve(s, a.spec()?.as_ref());
+    show_or_hide(s, a, false)
+}
+
+fn show_or_hide(s: &mut Session, a: &mut Args, on: bool) -> Result<(), CmdError> {
+    let (spec, text) = match a.spec_with_text()? {
+        Some((spec, text)) => (Some(spec), text),
+        None => (None, String::new()),
+    };
+    let sel = resolve(s, spec.as_ref());
     let w = what(a)?;
+    if w == What::Surfaces {
+        let verb = if on { "surface" } else { "surface hide" };
+        return crate::run(s, &format!("{verb} {text}"));
+    }
     require_models(&sel)?;
-    set(s, &sel, w, false);
+    set(s, &sel, w, on);
     Ok(())
 }
 
@@ -108,12 +146,9 @@ pub fn style(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         .take()
         .ok_or_else(|| CmdError::Usage("no style given".into()))?;
     a.finish()?;
-    let style = match name.to_ascii_lowercase().as_str() {
-        "stick" => AtomStyle::Stick,
-        "ball" => AtomStyle::Ball,
-        "sphere" => AtomStyle::Sphere,
-        _ => return Err(CmdError::Usage(format!("unknown style \"{name}\""))),
-    };
+    let style = style_word(&name.to_ascii_lowercase()).ok_or_else(|| {
+        CmdError::Usage(format!("unknown style \"{name}\" (stick, ball, sphere)"))
+    })?;
     require_models(&sel)?;
     for (id, mask) in sel.iter() {
         let Some(m) = s.scene.get_mut(id) else {

@@ -3,6 +3,7 @@
 //! from `Structure::display` and the selection; pure data, no GPU calls.
 
 use bytemuck::{Pod, Zeroable};
+use flexview_core::residue::{ResidueKind, is_protein_backbone_atom};
 use flexview_core::{AtomStyle, Rgba, Structure};
 
 /// Bond radius and the atom radius in stick style (ChimeraX: 0.2 Å).
@@ -49,10 +50,27 @@ pub fn atom_radius(st: &Structure, a: usize, bonded: bool) -> f32 {
     }
 }
 
-fn bond_drawn(st: &Structure, a: usize, b: usize) -> bool {
+/// Atoms covered by a drawn cartoon: the protein backbone of residues whose
+/// ribbon is shown (ChimeraX hides them the same way). Their bonds to
+/// displayed side-chain atoms are still drawn, so side chains reach into
+/// the ribbon instead of floating beside it.
+fn ribbon_hidden(st: &Structure) -> Vec<bool> {
+    let mut hidden = vec![false; st.atoms.len()];
+    for r in 0..st.residues.len() {
+        if st.display.ribbon_shown[r] && st.residues.kind[r] == ResidueKind::Protein {
+            for a in st.residues.atoms(r) {
+                hidden[a] = is_protein_backbone_atom(st.atoms.name[a].as_str());
+            }
+        }
+    }
+    hidden
+}
+
+fn bond_drawn(st: &Structure, hidden: &[bool], a: usize, b: usize) -> bool {
     let d = &st.display;
     d.atom_shown[a]
         && d.atom_shown[b]
+        && !(hidden[a] && hidden[b])
         && !(d.atom_style[a] == AtomStyle::Sphere && d.atom_style[b] == AtomStyle::Sphere)
 }
 
@@ -62,11 +80,12 @@ pub fn build_atoms(
 ) -> (Vec<SphereInstance>, Vec<CylinderInstance>) {
     let d = &st.display;
     let sel = |a: usize| selected.is_some_and(|m| m[a]);
+    let hidden = ribbon_hidden(st);
     let mut bonded = vec![false; st.atoms.len()];
     let mut cylinders = Vec::new();
     for &[a, b] in &st.bonds {
         let (a, b) = (a as usize, b as usize);
-        if !bond_drawn(st, a, b) {
+        if !bond_drawn(st, &hidden, a, b) {
             continue;
         }
         bonded[a] = true;
@@ -90,7 +109,7 @@ pub fn build_atoms(
         });
     }
     let spheres = (0..st.atoms.len())
-        .filter(|&a| d.atom_shown[a])
+        .filter(|&a| d.atom_shown[a] && !hidden[a])
         .map(|a| SphereInstance {
             center: st.atoms.coord[a].to_array(),
             radius: atom_radius(st, a, bonded[a]),
@@ -143,6 +162,7 @@ mod tests {
     fn instances_follow_display() {
         let mut st = structure();
         st.display.atom_shown.iter_mut().for_each(|s| *s = true);
+        st.display.ribbon_shown.iter_mut().for_each(|s| *s = false);
         let (spheres, cylinders) = build_atoms(&st, None);
         assert_eq!(spheres.len(), st.atoms.len());
         assert!(cylinders.len() > st.atoms.len() / 2);
@@ -163,6 +183,44 @@ mod tests {
         let colors = residue_colors(&st, Some(&mask));
         assert_eq!(colors[0][1], FLAG_SELECTED);
         assert_eq!(colors[1][1], 0);
+    }
+
+    #[test]
+    fn side_chains_reach_into_the_cartoon() {
+        let mut st = structure();
+        st.display.atom_shown.iter_mut().for_each(|s| *s = true);
+        st.display.ribbon_shown.iter_mut().for_each(|s| *s = false);
+        let (spheres_open, _) = build_atoms(&st, None);
+        // A residue with a side chain, under a shown cartoon.
+        let r = (0..st.residues.len())
+            .find(|&r| {
+                st.residues
+                    .atoms(r)
+                    .any(|a| st.atoms.name[a].as_str() == "CB")
+            })
+            .unwrap();
+        st.display.ribbon_shown[r] = true;
+        let atom = |name: &str| {
+            st.residues
+                .atoms(r)
+                .find(|&a| st.atoms.name[a].as_str() == name)
+                .unwrap() as u32
+        };
+        let (ca, cb, n) = (atom("CA"), atom("CB"), atom("N"));
+        let (spheres, cylinders) = build_atoms(&st, None);
+        // Backbone atoms of the residue are hidden by the ribbon...
+        assert!(spheres.len() < spheres_open.len());
+        assert!(!spheres.iter().any(|s| s.atom == ca || s.atom == n));
+        assert!(spheres.iter().any(|s| s.atom == cb));
+        // ...but CA-CB is still drawn, so the side chain is anchored, and
+        // bonds between two hidden backbone atoms are not.
+        let has = |a: u32, b: u32| {
+            cylinders
+                .iter()
+                .any(|c| (c.atom0, c.atom1) == (a, b) || (c.atom0, c.atom1) == (b, a))
+        };
+        assert!(has(ca, cb));
+        assert!(!has(n, ca));
     }
 
     #[test]
