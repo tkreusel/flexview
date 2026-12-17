@@ -2009,8 +2009,14 @@ impl FlexviewApp {
                 bottom: 2,
             })
             .show(ui, |ui| {
+                // In a short panel the log gets whatever is left above the
+                // prompt: no minimum height (egui's default of 64 px would
+                // push the log over the prompt) and nothing drawn outside.
+                let room = ui.available_rect_before_wrap();
+                ui.set_clip_rect(ui.clip_rect().intersect(room));
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
+                    .min_scrolled_height(0.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
