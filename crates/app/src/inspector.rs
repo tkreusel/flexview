@@ -363,7 +363,7 @@ impl Inspector {
         let s = t.spec;
 
         section(ui, "Show and hide", true, |ui| {
-            let rows: [(&str, String, String); 6] = [
+            let rows: [(&str, String, String); 7] = [
                 ("Cartoon", cmd(&["cartoon", s]), cmd(&["cartoon hide", s])),
                 (
                     "Atoms",
@@ -384,6 +384,11 @@ impl Inspector {
                     "Hydrogens",
                     cmd(&["show", &t.and("H"), "atoms"]),
                     cmd(&["hide", &t.and("H"), "atoms"]),
+                ),
+                (
+                    "Bases",
+                    cmd(&["nucleotides", s, "ladder"]),
+                    cmd(&["nucleotides", s, "off"]),
                 ),
                 ("Surface", self.surface_cmd(s), cmd(&["surface hide", s])),
             ];
@@ -890,7 +895,7 @@ impl Inspector {
         });
         if widgets::small_button(ui, "Reset to defaults").clicked() {
             out.push(format!(
-                "{}; {}; {}",
+                "{}; {}; {}; {}",
                 cmd(&[
                     "cartoon style",
                     &helix,
@@ -902,6 +907,11 @@ impl Inspector {
                     "width 2 thickness 0.5 xsection rectangle arrows true arrowScale 1.7"
                 ]),
                 cmd(&["cartoon style", &coil, "thickness 0.5"]),
+                cmd(&[
+                    "cartoon style",
+                    &t.and("nucleic"),
+                    "width 1.8 thickness 0.5 xsection rectangle"
+                ]),
             ));
         }
     }

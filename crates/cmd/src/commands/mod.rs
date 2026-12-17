@@ -206,6 +206,13 @@ pub static COMMANDS: &[CommandDef] = &[
         display::cartoon,
     ),
     def(
+        "nucleotides",
+        &["nuc"],
+        "nucleotides [spec] [ladder|off]",
+        "show nucleic acid bases as a ladder along the cartoon",
+        display::nucleotides,
+    ),
+    def(
         "surface",
         &[],
         "surface [spec] [probeRadius 1.4] [gridSpacing 0.5] [resolution r] [transparency 0-1] | surface hide|close [spec]",

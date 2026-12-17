@@ -43,6 +43,9 @@ Renderer core
 - [x] Delete `app/src/preview.rs`
 
 Cartoons
+- [x] Nucleic acids: flat band along C4' turned towards C1', bases as a
+      ladder (rungs for base pairs, stubs otherwise, colored by base);
+      `nucleotides ladder|off`. Ligands: ball-and-stick, own carbon color
 - [x] Catmull-Rom path through principal atoms, frames from C=O, strand
       slab with arrowheads, coil tube, helix ends taper into coil; LOD
       from total residue count

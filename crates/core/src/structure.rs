@@ -132,6 +132,9 @@ pub struct Display {
     pub ribbon_shown: Vec<bool>,
     /// Per residue.
     pub ribbon_color: Vec<Rgba>,
+    /// Per residue: nucleotides whose bases are drawn as ladder rungs and
+    /// stubs along the cartoon (`nucleotides ladder`).
+    pub ladder_shown: Vec<bool>,
     /// Text labels (ChimeraX `label`), at most one per atom or residue.
     pub labels: Vec<Label>,
     /// Cartoon shape (ChimeraX `cartoon style`), per structure.
@@ -176,7 +179,8 @@ pub enum HelixMode {
 pub struct RibbonStyle {
     pub helix: SsStyle,
     pub strand: SsStyle,
-    /// Coil and nucleic acid backbones: `thickness` is the tube diameter.
+    /// Coil backbones: `thickness` is the tube diameter. Nucleic acids are a
+    /// flat band by default, with the bases as a ladder.
     pub coil: SsStyle,
     pub nucleic: SsStyle,
     pub helix_mode: HelixMode,
@@ -198,7 +202,7 @@ impl Default for RibbonStyle {
             helix: ss(2.0, 0.4, XSection::Oval, false, 1.7),
             strand: ss(2.0, 0.5, XSection::Rectangle, true, 1.7),
             coil: ss(0.5, 0.5, XSection::Oval, false, 1.0),
-            nucleic: ss(0.8, 0.8, XSection::Oval, false, 1.0),
+            nucleic: ss(1.8, 0.5, XSection::Rectangle, false, 1.0),
             helix_mode: HelixMode::Default,
             tube_radius: None,
         }
@@ -386,6 +390,9 @@ impl Structure {
             }
             s.display.ribbon_shown.push(d.ribbon_shown[r]);
             s.display.ribbon_color.push(d.ribbon_color[r]);
+            s.display
+                .ladder_shown
+                .push(d.ladder_shown.get(r).copied().unwrap_or(false));
             for a in atoms {
                 new_index[a] = s.atoms.len() as u32;
                 let (src, dst) = (&self.atoms, &mut s.atoms);
@@ -523,6 +530,7 @@ impl Structure {
         d.atom_style = vec![AtomStyle::Stick; n_atoms];
         d.ribbon_shown = vec![false; n_res];
         d.ribbon_color = vec![model_color; n_res];
+        d.ladder_shown = vec![false; n_res];
 
         for r in 0..n_res {
             let kind = self.residues.kind[r];
@@ -534,12 +542,19 @@ impl Structure {
             d.ribbon_color[r] = base;
             let has_ribbon = kind.is_polymer() && self.residues.principal[r] != NONE;
             d.ribbon_shown[r] = has_ribbon;
+            d.ladder_shown[r] = has_ribbon && kind == ResidueKind::Nucleic;
             let atoms = self.residues.atoms(r);
-            let single = atoms.len() == 1;
+            // Ligands next to a polymer get their own carbon color, so they
+            // stand out from the chain they sit in.
+            let carbon = if polymer && kind == ResidueKind::Other {
+                LIGAND_CARBON
+            } else {
+                base
+            };
             for a in atoms {
                 let el = self.atoms.element[a];
                 d.atom_color[a] = if el == Element::C {
-                    base
+                    carbon
                 } else {
                     element_color(el)
                 };
@@ -549,7 +564,8 @@ impl Structure {
                     ResidueKind::Protein | ResidueKind::Nucleic => !has_ribbon,
                     ResidueKind::Other => true,
                 };
-                if single && kind == ResidueKind::Other {
+                // Ions are balls; ligands ball-and-stick (as ChimeraX).
+                if kind == ResidueKind::Other {
                     d.atom_style[a] = AtomStyle::Ball;
                 }
             }
@@ -566,6 +582,9 @@ impl Structure {
         }
     }
 }
+
+/// Carbon color of ligands in a structure with a polymer.
+pub const LIGAND_CARBON: Rgba = [132, 214, 140, 255];
 
 pub fn element_color(el: Element) -> Rgba {
     let [r, g, b] = el.data().color;

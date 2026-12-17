@@ -9,6 +9,7 @@ relative to `../ChimeraX/src/bundles/`.
 | matchmaker defaults (BLOSUM-62, gap 12/1, SS 30%, cutoff 2 Å, best-best) | `match_maker/src/settings.py`, `match_maker/src/match.py` |
 | iterative pruning rule, RMSD log wording | `std_commands/src/align.py` (`align_and_prune`) |
 | Needleman–Wunsch | `alignment_algs/src/NeedlemanWunsch/`, `alignment_algs/src/support.cpp` |
+| nucleotides ladder (`nucleotides` command, base colors) | `nucleotides/src/_data.py` (`make_ladder`, `set_ladder`), `atomic/src/colors.py` (`_ndb_colors`) |
 | tile | `std_commands/src/tile.py` |
 | palettes (alphafold, bluered, …) | `core/src/colors.py` (`_builtin_colormaps`) |
 | color command, bfactor/byattribute | `std_commands/src/color.py` |

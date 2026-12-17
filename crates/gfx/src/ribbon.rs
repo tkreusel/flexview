@@ -490,10 +490,7 @@ impl Segment {
         };
         match self.class[i] {
             Class::Coil => (coil, coil),
-            Class::Nucleic => {
-                let r = self.style.nucleic.thickness * 0.5;
-                (r, r)
-            }
+            Class::Nucleic => half(&self.style.nucleic),
             Class::Strand => {
                 let s = &self.style.strand;
                 if s.arrow && self.element(i).1 == i {

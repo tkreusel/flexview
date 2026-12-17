@@ -20,6 +20,7 @@ pub mod metrics;
 pub mod molsurf;
 pub mod motion;
 pub mod name;
+pub mod nucleic;
 pub mod pae;
 pub mod residue;
 pub mod sasa;

@@ -1591,6 +1591,9 @@ fn gui_command_forms() {
         "cartoon style helix width 2 thickness 0.4 xsection oval modeHelix default \
          arrowsHelix false; cartoon style strand width 2 thickness 0.5 xsection rectangle \
          arrows true arrowScale 1.7; cartoon style coil thickness 0.5",
+        "nucleotides sel ladder",
+        "nucleotides off",
+        "cartoon style sel & nucleic width 1.8 thickness 0.5 xsection rectangle",
         "surface sel resolution 4",
         "transparency sel 50",
         "transparency 0",
@@ -2306,4 +2309,78 @@ fn display_aliases_and_target_chains() {
     run(&mut s, "preset complex target A,B").unwrap();
     assert!(run(&mut s, "preset complex target").is_err());
     assert!(run(&mut s, "preset complex target A;B").is_err());
+}
+
+/// A G·C pair as PDB text (three hydrogen bonds, C1' atoms 10.5 Å apart).
+fn gc_pair_pdb() -> String {
+    let atoms: [(&str, &str, &str, i32, [f32; 3]); 10] = [
+        ("C4'", "G", "A", 1, [-1.0, 2.0, 0.0]),
+        ("C1'", "G", "A", 1, [0.0, 0.0, 0.0]),
+        ("N1", "G", "A", 1, [4.5, 0.5, 0.0]),
+        ("N2", "G", "A", 1, [4.6, -2.0, 0.0]),
+        ("O6", "G", "A", 1, [4.0, 2.5, 0.0]),
+        ("C4'", "C", "B", 1, [11.5, 2.0, 0.0]),
+        ("C1'", "C", "B", 1, [10.5, 0.0, 0.0]),
+        ("N3", "C", "B", 1, [6.4, 0.5, 0.0]),
+        ("N4", "C", "B", 1, [6.0, 2.5, 0.0]),
+        ("O2", "C", "B", 1, [6.5, -2.0, 0.0]),
+    ];
+    let mut out = String::new();
+    for (i, (name, res, chain, num, p)) in atoms.iter().enumerate() {
+        out += &format!(
+            "ATOM  {:>5} {:<4} {:>3} {}{:>4}    {:>8.3}{:>8.3}{:>8.3}  1.00  0.00          {:>2}\n",
+            i + 1,
+            format!(" {name}"),
+            res,
+            chain,
+            num,
+            p[0],
+            p[1],
+            p[2],
+            &name[..1]
+        );
+    }
+    out + "END\n"
+}
+
+#[test]
+fn nucleotides_ladder_commands_and_session() {
+    let dir = std::env::temp_dir().join(format!("flexview-nuc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gc.pdb"), gc_pair_pdb()).unwrap();
+    let mut s = session();
+    run(&mut s, &format!("cd \"{}\"; open gc.pdb", dir.display())).unwrap();
+    let ladder = |s: &Session| {
+        s.scene
+            .get(ModelId::new(1))
+            .unwrap()
+            .structure
+            .display
+            .ladder_shown
+            .clone()
+    };
+    // Shown by default for nucleic acids with a cartoon.
+    assert_eq!(ladder(&s), [true, true]);
+    run(&mut s, "nucleotides /A off").unwrap();
+    assert_eq!(ladder(&s), [false, true]);
+    run(&mut s, "nuc ladder").unwrap();
+    assert_eq!(ladder(&s), [true, true]);
+    assert!(run(&mut s, "nucleotides sideways").is_err());
+    // Cartoon style: nucleic acids take width, thickness and shape.
+    run(
+        &mut s,
+        "cartoon style nucleic width 2.2 thickness 0.3 xsection oval",
+    )
+    .unwrap();
+    let style = s
+        .scene
+        .get(ModelId::new(1))
+        .unwrap()
+        .structure
+        .display
+        .ribbon_style;
+    assert_eq!((style.nucleic.width, style.nucleic.thickness), (2.2, 0.3));
+    run(&mut s, "nucleotides off; save n.fvs; close; open n.fvs").unwrap();
+    assert_eq!(ladder(&s), [false, false]);
+    std::fs::remove_dir_all(dir).ok();
 }

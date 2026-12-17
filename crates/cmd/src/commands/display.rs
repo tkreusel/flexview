@@ -271,14 +271,18 @@ pub fn cartoon_style(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                     ss.arrow_scale
                 ));
             }
-            for (name, ss) in [("coil", &st.coil), ("nucleic", &st.nucleic)] {
-                lines.push(format!(
-                    "  - {name} xsection={} width={:.2} height={:.2}",
-                    xs(ss.xsection),
-                    ss.thickness,
-                    ss.thickness
-                ));
-            }
+            lines.push(format!(
+                "  - coil xsection={} width={:.2} height={:.2}",
+                xs(st.coil.xsection),
+                st.coil.thickness,
+                st.coil.thickness
+            ));
+            lines.push(format!(
+                "  - nucleic xsection={} width={:.2} height={:.2}",
+                xs(st.nucleic.xsection),
+                st.nucleic.width,
+                st.nucleic.thickness
+            ));
             if st.helix_mode == HelixMode::Tube {
                 lines.push(format!(
                     "  - tube radius={}",
@@ -307,6 +311,7 @@ pub fn cartoon_style(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
         for (on, ss, arrow) in [
             (helix, &mut style.helix, arrows_helix),
             (strand, &mut style.strand, arrows),
+            (nucleic, &mut style.nucleic, None),
         ] {
             if !on {
                 continue;
@@ -327,17 +332,14 @@ pub fn cartoon_style(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                 ss.arrow_scale = v;
             }
         }
-        // Coil and nucleic backbones are round or square tubes.
-        for (on, ss) in [(coil, &mut style.coil), (nucleic, &mut style.nucleic)] {
-            if !on {
-                continue;
-            }
+        // Coil backbones are round or square tubes.
+        if coil {
             if let Some(t) = thickness {
-                ss.thickness = t;
-                ss.width = t;
+                style.coil.thickness = t;
+                style.coil.width = t;
             }
             if let Some(x) = xsection.filter(|x| *x != XSection::Barbell) {
-                ss.xsection = x;
+                style.coil.xsection = x;
             }
         }
         if helix {
@@ -351,6 +353,45 @@ pub fn cartoon_style(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
     }
     if report {
         s.log.info(lines.join("\n"));
+    }
+    Ok(())
+}
+
+/// `nucleotides [spec] ladder|off` (ChimeraX, reduced): show the bases of
+/// the specified nucleic acid residues as ladder rungs and stubs along the
+/// cartoon (default), or not at all. Only residues whose cartoon is shown
+/// have a ladder.
+pub fn nucleotides(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
+    use flexview_core::ResidueKind;
+    let sel = resolve(s, a.spec()?.as_ref());
+    let on = match a.take().map(|t| t.to_ascii_lowercase()).as_deref() {
+        None | Some("ladder" | "stubs") => true,
+        Some("off" | "hide" | "none") => false,
+        Some(x) => {
+            return Err(CmdError::Usage(format!(
+                "unknown representation \"{x}\" (ladder, off)"
+            )));
+        }
+    };
+    a.finish()?;
+    require_models(&sel)?;
+    for (id, mask) in sel.iter() {
+        let Some(m) = s.scene.get_mut(id) else {
+            continue;
+        };
+        let st = &mut m.structure;
+        if st.display.ladder_shown.len() != st.residues.len() {
+            st.display.ladder_shown.resize(st.residues.len(), false);
+        }
+        for r in 0..st.residues.len() {
+            if st.residues.kind[r] == ResidueKind::Nucleic && st.residues.atoms(r).any(|x| mask[x])
+            {
+                st.display.ladder_shown[r] = on;
+            }
+        }
+        if on {
+            m.shown = true;
+        }
     }
     Ok(())
 }

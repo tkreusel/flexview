@@ -454,3 +454,21 @@ those PNGs. The window icon and the title bar logo use the 256 px PNG
 `winresource` (a missing resource compiler only warns). The other drafts and
 the script that drew them stay in `assets/icon-drafts/` and
 `tools/make-icon-drafts.py`.
+
+## Nucleic acids: flat band plus ladder; ligands as ball-and-stick
+
+A nucleic acid used to load as a thin round tube, which hid that it is a
+helix with bases. It is now a flat 1.8 × 0.5 Å band (width toward C1', as for
+strands) with a ladder like ChimeraX's `nucleotides ladder`: one rung per
+base pair, a stub for each unpaired base, colored by base. Pairs come from
+geometry (≥2 base-atom contacts ≤3.5 Å, C1'–C1' 8–12 Å) so the ladder needs
+no `hbonds` run and works on any file; the cost is O(nucleotides) per
+rebuild of a model's atoms. Rungs are built in `gfx/instances.rs` next to the
+bond cylinders (picking selects the residue), not stored in the structure, so
+they follow the model position, selection and SVG export for free. Per
+residue `Display::ladder_shown` says who takes part; sessions without it get
+"nucleic with cartoon".
+
+Ligands (multi-atom heteroresidues) default to ball-and-stick, and, when the
+structure has a polymer, light-green carbons so they stand out from the
+chain color. A lone small molecule keeps the model color.

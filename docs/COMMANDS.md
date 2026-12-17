@@ -250,8 +250,9 @@ models) get DSSP on open, as in ChimeraX.
   structure. Options apply to the kinds of secondary structure the
   specified residues include (`cartoon style #1 & helix xsection barbell`
   changes only helices; no spec means all). Width and thickness are full
-  sizes in Å; coil and nucleic backbones take only `thickness` (tube
-  diameter) and `oval`/`rectangle`. `arrows` puts arrowheads on strands
+  sizes in Å; coil backbones take only `thickness` (tube
+  diameter) and `oval`/`rectangle`; nucleic backbones take `width`, `thickness`
+  and `oval`/`rectangle` (default a flat 1.8 × 0.5 band). `arrows` puts arrowheads on strands
   (default on), `arrowsHelix` on helices; `arrowScale` is the arrow base
   relative to the width. `modeHelix tube` draws helices of 4+ residues as
   round tubes along the helix axis with the alpha carbons on the surface
@@ -262,11 +263,23 @@ models) get DSSP on open, as in ChimeraX.
   (detail follows zoom automatically), `ssEnds`, `modeStrand`, `barScale`
   or `worm`; tube helices are straight-ish tubes along the local axis
   (ChimeraX "tube" fits an arc).
+- `nucleotides [spec] [ladder|off]` (`nuc`; ChimeraX, reduced): bases of nucleic
+  acid residues with a cartoon as a ladder, on by default. A base pair (two or
+  more heavy-atom contacts <= 3.5 Å, C1' atoms 8-12 Å apart, one partner each)
+  is one rung between the ribbons in two halves colored by base (A red,
+  C yellow, G green, T blue, U cyan; the purine half is a little longer);
+  an unpaired base is a stub from the ribbon to N1 (purine) or N3 (pyrimidine)
+  with a round end. A residue whose base atoms are shown has no ladder.
+  **Δ** only `ladder` and `off`: no `tube/slab`, `fill`, `atoms` or
+  `dimensions`; pairs come from geometry, not from `hbonds`. Kept in sessions.
 - `style [spec] stick|ball|sphere` (also `sticks`, `balls`, `ball+stick`, `spheres`, `spacefilling`)
 
-Defaults on open (ChimeraX-like): polymer cartoons, ligands as sticks, ions
-as balls, waters and nonpolar H hidden. Each model gets the next model color;
-structures with several polymer chains are colored by chain.
+Defaults on open (ChimeraX-like): polymer cartoons, ligands as ball-and-stick
+with their own light-green carbons (when the structure has a polymer; a lone
+small molecule keeps the model color), ions as balls, waters and nonpolar H
+hidden. Nucleic acids are a flat band (1.8 × 0.5 Å) with the bases as a ladder.
+Each model gets the next model color; structures with several polymer chains
+are colored by chain.
 
 ## Look of the view
 

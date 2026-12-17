@@ -128,6 +128,7 @@ fn model_json(m: &flexview_core::Model, dir: &Path) -> Option<Value> {
         "atom_style": rle(&d.atom_style, |s| json!(style_code(s))),
         "ribbon_shown": rle(&d.ribbon_shown, |b| json!(b)),
         "ribbon_color": rle(&d.ribbon_color, color_value),
+        "ladder_shown": rle(&d.ladder_shown, |b| json!(b)),
         "labels": labels,
         "ribbon_style": ribbon_style_json(&d.ribbon_style),
         // NaN (no value) is written as null.
@@ -278,6 +279,15 @@ fn apply_model(st: &mut Structure, m: &Value) -> Result<(), String> {
     })?;
     d.ribbon_shown = unrle(field(m, "ribbon_shown")?, r, Value::as_bool)?;
     d.ribbon_color = unrle(field(m, "ribbon_color")?, r, color_of)?;
+    // Absent in sessions from before ladders: shown for nucleic cartoons.
+    d.ladder_shown = match m.get("ladder_shown") {
+        Some(v) => unrle(v, r, Value::as_bool)?,
+        None => (0..r)
+            .map(|i| {
+                d.ribbon_shown[i] && st.residues.kind[i] == flexview_core::ResidueKind::Nucleic
+            })
+            .collect(),
+    };
     // Absent in sessions from before cartoon styles.
     d.ribbon_style = ribbon_style_of(&m["ribbon_style"]);
     st.residue_attrs.clear();

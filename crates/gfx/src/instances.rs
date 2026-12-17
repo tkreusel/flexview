@@ -4,7 +4,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use flexview_core::residue::{ResidueKind, is_protein_backbone_atom};
-use flexview_core::{AtomStyle, Rgba, Structure};
+use flexview_core::{AtomStyle, Rgba, Structure, nucleic};
 
 /// Bond radius and the atom radius in stick style (ChimeraX: 0.2 Å).
 pub const STICK_RADIUS: f32 = 0.2;
@@ -108,7 +108,7 @@ pub fn build_atoms(
             atom1: b as u32,
         });
     }
-    let spheres = (0..st.atoms.len())
+    let mut spheres: Vec<SphereInstance> = (0..st.atoms.len())
         .filter(|&a| d.atom_shown[a] && !hidden[a])
         .map(|a| SphereInstance {
             center: st.atoms.coord[a].to_array(),
@@ -118,7 +118,63 @@ pub fn build_atoms(
             flags: if sel(a) { FLAG_SELECTED } else { 0 },
         })
         .collect();
+    add_ladder(st, selected, &mut spheres, &mut cylinders);
     (spheres, cylinders)
+}
+
+/// Ladder rungs and stubs of the nucleotides that show them (see
+/// `flexview_core::nucleic`): a base is drawn only while its ribbon is shown
+/// and its base atoms (tested by C2) are not, so it never doubles up with sticks.
+fn add_ladder(
+    st: &Structure,
+    selected: Option<&[bool]>,
+    spheres: &mut Vec<SphereInstance>,
+    cylinders: &mut Vec<CylinderInstance>,
+) {
+    let d = &st.display;
+    let take: Vec<bool> = (0..st.residues.len())
+        .map(|r| {
+            d.ladder_shown.get(r).copied().unwrap_or(false)
+                && d.ribbon_shown[r]
+                && st.residues.kind[r] == ResidueKind::Nucleic
+                && !st
+                    .residues
+                    .atoms(r)
+                    .any(|a| d.atom_shown[a] && st.atoms.name[a] == "C2")
+        })
+        .collect();
+    if !take.contains(&true) {
+        return;
+    }
+    for rung in nucleic::ladder(st, &take) {
+        let r = rung.residue as usize;
+        let color = nucleic::base_color(st.residues.name[r].as_str());
+        let atom = st.residues.principal[r];
+        let sel = selected.is_some_and(|m| st.residues.atoms(r).any(|a| m[a]));
+        cylinders.push(CylinderInstance {
+            p0: rung.from.to_array(),
+            radius: nucleic::RUNG_RADIUS,
+            p1: rung.to.to_array(),
+            flags: if sel {
+                FLAG_SELECTED | FLAG_SELECTED_1
+            } else {
+                0
+            },
+            color0: color,
+            color1: color,
+            atom0: atom,
+            atom1: atom,
+        });
+        if rung.round_end {
+            spheres.push(SphereInstance {
+                center: rung.to.to_array(),
+                radius: nucleic::RUNG_RADIUS,
+                color,
+                atom,
+                flags: if sel { FLAG_SELECTED } else { 0 },
+            });
+        }
+    }
 }
 
 /// Per residue: packed RGBA color and flags (selected if any atom of the

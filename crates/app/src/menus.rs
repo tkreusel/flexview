@@ -311,6 +311,15 @@ not opening or closing models, or the camera",
             menu_cmd(ui, "Label atoms", cmd(&["label", s, "atoms"]), out);
             menu_cmd(ui, "Remove labels", cmd(&["~label", s]), out);
         });
+        ui.menu_button("Nucleic acids", |ui| {
+            menu_cmd(
+                ui,
+                "Bases as ladder",
+                cmd(&["nucleotides", s, "ladder"]),
+                out,
+            );
+            menu_cmd(ui, "Hide bases", cmd(&["nucleotides", s, "off"]), out);
+        });
         ui.menu_button("Surface", |ui| {
             menu_cmd(ui, "Molecular surface", cmd(&["surface", s]), out);
             menu_cmd(
