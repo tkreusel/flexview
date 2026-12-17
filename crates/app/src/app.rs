@@ -2178,6 +2178,45 @@ impl FlexviewApp {
         self.cursor_to_end = true;
     }
 
+    /// Typing while no text field has the keyboard (after moving a model in
+    /// the viewer, say) goes to the command line: the panel opens, the text
+    /// is appended and the cursor follows. Enter alone only jumps there. flexview has no single-letter
+    /// shortcuts, so nothing is taken from anything else; menus, the palette
+    /// and text fields keep their keys.
+    fn type_to_command_line(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.focused().is_some())
+            || self.palette.open
+            || egui::Popup::is_any_open(ctx)
+        {
+            return;
+        }
+        // Enter alone jumps to the command line, without typing anything.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            self.focus_terminal();
+            return;
+        }
+        let typed: String = ctx.input(|i| {
+            if i.modifiers.command || i.modifiers.alt {
+                return String::new();
+            }
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .flat_map(str::chars)
+                .filter(|c| !c.is_control())
+                .collect()
+        });
+        // A lone space is not the start of a command.
+        if typed.is_empty() || (self.input.is_empty() && typed.trim().is_empty()) {
+            return;
+        }
+        self.input.push_str(&typed);
+        self.focus_terminal();
+    }
+
     fn browse_history(&mut self, ui: &egui::Ui) {
         let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
         if self.history.is_empty() || !(up || down) {
@@ -2730,6 +2769,8 @@ impl eframe::App for FlexviewApp {
                 out.push("mseries previous".into());
             }
         }
+
+        self.type_to_command_line(&ctx);
 
         // The Explorer follows the working folder (`cd`, Open Folder).
         if self.session.cwd != self.last_cwd {

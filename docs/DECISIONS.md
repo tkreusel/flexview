@@ -480,3 +480,12 @@ atom it is bonded to is shown (`gfx/instances.rs`, `bond_drawn`). Before, the
 bond to the CA was drawn only if the CA's own `atom_shown` was set, so
 `show :<4 & sideonly`, picking single atoms or similar left side chains
 floating beside the cartoon. Backbone–backbone bonds under the ribbon stay hidden.
+
+## Typing goes to the command line
+
+With no text field focused, printable typing opens the command line (panel
+shown, text appended) and Enter alone jumps to it. flexview has no
+single-letter shortcuts (only Ctrl/Alt combinations, PageUp/PageDown for
+`mseries`, Esc), so nothing is shadowed; menus, the palette and text fields
+keep their keys. The command line also has a steady caret and takes clicks on
+its whole row, and history (↑/↓) works whenever the field has focus.
