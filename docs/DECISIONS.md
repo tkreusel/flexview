@@ -472,3 +472,11 @@ residue `Display::ladder_shown` says who takes part; sessions without it get
 Ligands (multi-atom heteroresidues) default to ball-and-stick, and, when the
 structure has a polymer, light-green carbons so they stand out from the
 chain color. A lone small molecule keeps the model color.
+
+## Side chains stay anchored whatever the spec picked
+
+An atom hidden under the cartoon (CA, proline N) now counts as shown when the
+atom it is bonded to is shown (`gfx/instances.rs`, `bond_drawn`). Before, the
+bond to the CA was drawn only if the CA's own `atom_shown` was set, so
+`show :<4 & sideonly`, picking single atoms or similar left side chains
+floating beside the cartoon. Backbone–backbone bonds under the ribbon stay hidden.

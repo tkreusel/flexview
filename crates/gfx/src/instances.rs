@@ -66,10 +66,15 @@ fn ribbon_hidden(st: &Structure) -> Vec<bool> {
     hidden
 }
 
+/// A bond is drawn when both atoms are shown. An atom hidden under the cartoon
+/// (the CA, or N of proline) counts as shown whenever its partner is: it is the
+/// anchor of the side chain, and without the bond a side chain whose spec
+/// left out the CA (`show :<4 & sideonly`) would float next to the ribbon.
 fn bond_drawn(st: &Structure, hidden: &[bool], a: usize, b: usize) -> bool {
     let d = &st.display;
-    d.atom_shown[a]
-        && d.atom_shown[b]
+    let shown = |x: usize, other: usize| d.atom_shown[x] || (hidden[x] && d.atom_shown[other]);
+    shown(a, b)
+        && shown(b, a)
         && !(hidden[a] && hidden[b])
         && !(d.atom_style[a] == AtomStyle::Sphere && d.atom_style[b] == AtomStyle::Sphere)
 }
@@ -239,6 +244,40 @@ mod tests {
         let colors = residue_colors(&st, Some(&mask));
         assert_eq!(colors[0][1], FLAG_SELECTED);
         assert_eq!(colors[1][1], 0);
+    }
+
+    #[test]
+    fn side_chain_stays_anchored_when_the_ca_is_not_shown() {
+        let mut st = structure();
+        st.display.atom_shown.iter_mut().for_each(|s| *s = false);
+        st.display.ribbon_shown.iter_mut().for_each(|s| *s = false);
+        let r = (0..st.residues.len())
+            .find(|&r| {
+                st.residues
+                    .atoms(r)
+                    .any(|a| st.atoms.name[a].as_str() == "CB")
+            })
+            .unwrap();
+        st.display.ribbon_shown[r] = true;
+        let find = |name: &str| {
+            st.residues
+                .atoms(r)
+                .find(|&a| st.atoms.name[a].as_str() == name)
+                .unwrap()
+        };
+        let (ca, cb) = (find("CA"), find("CB"));
+        // Only the side chain is shown, not the CA it hangs from.
+        for a in st.residues.atoms(r) {
+            st.display.atom_shown[a] = !is_protein_backbone_atom(st.atoms.name[a].as_str());
+        }
+        assert!(!st.display.atom_shown[ca]);
+        let (_, cylinders) = build_atoms(&st, None);
+        assert!(
+            cylinders
+                .iter()
+                .any(|c| (c.atom0, c.atom1) == (ca as u32, cb as u32)
+                    || (c.atom0, c.atom1) == (cb as u32, ca as u32))
+        );
     }
 
     #[test]
