@@ -130,6 +130,9 @@ fn main() {
         .with_decorations(false)
         .with_min_inner_size([800.0, 520.0])
         .with_drag_and_drop(true);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(app::ICON_PNG) {
+        viewport = viewport.with_icon(icon);
+    }
     // FLEXVIEW_WINDOW_RECT="x,y,w,h": a window of that place and size instead of a
     // maximized one (tools/capture-window.ps1 puts it off screen for screenshots).
     if let Ok(v) = std::env::var("FLEXVIEW_WINDOW_RECT") {

@@ -25,6 +25,9 @@ use flexview_gfx::Renderer;
 
 mod classic;
 
+/// The app icon (256 px PNG): window icon and title bar logo.
+pub const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/png/256.png");
+
 use crate::dialogs::{CommandReference, DialogAction, ExportDialog, FetchDialog, WatchDialog};
 use crate::explorer::{self, Explorer};
 use crate::icons::{self, Icon};
@@ -251,6 +254,8 @@ pub struct FlexviewApp {
     /// Last window frame state sent (system frame in the classic layout);
     /// the window is created without one (main.rs).
     decorations_sent: Option<bool>,
+    /// The app icon as a texture, for the title bar.
+    logo: Option<egui::TextureHandle>,
 }
 
 impl FlexviewApp {
@@ -384,6 +389,7 @@ impl FlexviewApp {
             title_for: None,
             terminal_rect: None,
             decorations_sent: Some(false),
+            logo: None,
         }
     }
 
@@ -874,7 +880,30 @@ impl FlexviewApp {
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
             let (logo, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-            icons::paint(ui.painter(), Icon::Models, logo.center(), 17.0, ACCENT_TEXT);
+            if self.logo.is_none() {
+                if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON_PNG) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [icon.width as usize, icon.height as usize],
+                        &icon.rgba,
+                    );
+                    self.logo = Some(ui.ctx().load_texture(
+                        "app_icon",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            match &self.logo {
+                Some(tex) => {
+                    ui.painter().image(
+                        tex.id(),
+                        logo,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+                None => icons::paint(ui.painter(), Icon::Models, logo.center(), 17.0, ACCENT_TEXT),
+            }
             ui.add_space(4.0);
             ui.scope(|ui| {
                 ui.visuals_mut().button_frame = false;

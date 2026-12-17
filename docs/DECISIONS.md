@@ -442,3 +442,15 @@ added (invariants, not input handling), `Vec::remove(0)` on the bounded undo,
 closed-tab and column caches (tens of entries), and the 50 ms wait for the
 Python stderr reader in `python/mod.rs` (`died`): joining the reader instead
 could hang if a grandchild process keeps the pipe open.
+
+## App icon
+
+The icon is draft 02 ("ribbons dark": the app's own flat pastel helix and
+strand on the UI's dark gray, no gradients or effects), chosen on 2026-12-17.
+Source: `assets/icon/flexview.svg`; `assets/icon/png/` holds it rendered at
+16–256 px (Edge headless, transparent background) and `flexview.ico` packs
+those PNGs. The window icon and the title bar logo use the 256 px PNG
+(`app::ICON_PNG`); `crates/app/build.rs` embeds the `.ico` in the exe with
+`winresource` (a missing resource compiler only warns). The other drafts and
+the script that drew them stay in `assets/icon-drafts/` and
+`tools/make-icon-drafts.py`.
