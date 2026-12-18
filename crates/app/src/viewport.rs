@@ -43,6 +43,9 @@ pub struct Viewport {
     last_pick_key: u64,
     /// What was under the pointer when the context menu opened.
     context_hit: Option<Hit>,
+    /// The residue of the last plain Ctrl-click: where a Ctrl-Shift-click
+    /// range starts.
+    anchor: Option<(ModelId, usize)>,
     /// What was drawn last frame (for the status bar).
     pub stats: flexview_gfx::FrameStats,
     /// Surfaces are being computed in the background.
@@ -62,6 +65,7 @@ impl Viewport {
             hit_now: None,
             last_pick_key: 0,
             context_hit: None,
+            anchor: None,
             stats: Default::default(),
             busy: false,
             rect: Rect::NOTHING,
@@ -243,18 +247,34 @@ impl Viewport {
             }
         }
         if response.clicked() && ui.input(|i| i.modifiers.command) {
-            let add = ui.input(|i| i.modifiers.shift);
+            let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
             match current_hit {
                 Some(Some(hit)) => {
-                    if let Some(spec) = hit_spec(scene, hit) {
-                        commands.push(if add {
+                    let here = hit_residue(scene, hit);
+                    // Ctrl-Shift: everything from the anchor to this residue.
+                    let range = shift
+                        .then(|| self.anchor.zip(here))
+                        .flatten()
+                        .and_then(|(a, b)| range_spec(scene, a, b));
+                    if let Some(spec) = range {
+                        commands.push(format!("select {spec}"));
+                    } else if let Some(spec) = hit_spec(scene, hit) {
+                        // Ctrl-Alt adds to the selection.
+                        commands.push(if alt {
                             format!("select add {spec}")
                         } else {
                             format!("select {spec}")
                         });
+                        // A new anchor, unless this click only added to the selection.
+                        if !alt {
+                            self.anchor = here;
+                        }
                     }
                 }
-                Some(None) if !add => commands.push("select clear".into()),
+                Some(None) if !shift && !alt => {
+                    self.anchor = None;
+                    commands.push("select clear".into());
+                }
                 _ => {}
             }
         } else if response.clicked() && !scene.selection.is_empty() {
@@ -416,6 +436,49 @@ pub fn describe(scene: &Scene, hit: Hit) -> Option<String> {
             Some(format!("{}/{chain} {name} {num}   B {b:.1}", m.id))
         }
     }
+}
+
+/// The residue a pick is on (the residue of the atom for atom and bond picks).
+fn hit_residue(scene: &Scene, hit: Hit) -> Option<(ModelId, usize)> {
+    let st = &scene.get(hit.model)?.structure;
+    let i = hit.index as usize;
+    let r = match hit.kind {
+        HitKind::Residue => i,
+        HitKind::Atom | HitKind::Bond => *st.atoms.residue.get(i)? as usize,
+    };
+    (r < st.residues.len()).then_some((hit.model, r))
+}
+
+/// Specifier for the residues from `a` to `b` (either order) when both are in
+/// the same chain of the same model; `None` otherwise (or when the anchor is
+/// stale because its model changed).
+fn range_spec(scene: &Scene, a: (ModelId, usize), b: (ModelId, usize)) -> Option<String> {
+    if a.0 != b.0 {
+        return None;
+    }
+    let m = scene.get(a.0)?;
+    let st = &m.structure;
+    let (lo, hi) = (a.1.min(b.1), a.1.max(b.1));
+    if hi >= st.residues.len() || st.residues.chain[lo] != st.residues.chain[hi] {
+        return None;
+    }
+    let label = |r: usize| {
+        let ins = st.residues.insertion[r];
+        let ins = if ins == b' ' || ins == 0 {
+            String::new()
+        } else {
+            (ins as char).to_string()
+        };
+        format!("{}{ins}", st.residues.number[r])
+    };
+    let chain = st.chains.id[st.residues.chain[lo] as usize].as_str().trim();
+    let mut spec = m.id.to_string();
+    if !chain.is_empty() {
+        spec.push('/');
+        spec.push_str(chain);
+    }
+    spec.push_str(&format!(":{}-{}", label(lo), label(hi)));
+    Some(spec)
 }
 
 /// Atom specifier for a picked atom or residue.
@@ -798,6 +861,31 @@ mod tests {
             ..hit
         };
         assert!(describe(&scene, bad).is_none() && hit_spec(&scene, bad).is_none());
+    }
+
+    #[test]
+    fn ctrl_shift_range_selects_everything_between() {
+        let mut s = flexview_cmd::Session::new();
+        s.scene = scene();
+        let id = ModelId::new(1);
+        let st = &s.scene.models()[0].structure;
+        let chain = st.residues.chain[0];
+        let last = (0..st.residues.len())
+            .rev()
+            .find(|&r| st.residues.chain[r] == chain)
+            .unwrap();
+        let (a, b) = ((id, 2), (id, 7.min(last)));
+        let spec = range_spec(&s.scene, b, a).expect("same chain");
+        flexview_cmd::run(&mut s, &format!("select {spec}")).unwrap();
+        let st = &s.scene.models()[0].structure;
+        let mask = s.scene.selection.mask(id).unwrap();
+        let picked: Vec<usize> = (0..st.residues.len())
+            .filter(|&r| st.residues.atoms(r).all(|x| mask[x]))
+            .collect();
+        assert_eq!(picked, (2..=7.min(last)).collect::<Vec<_>>(), "{spec}");
+        // Another model, or an out-of-range anchor, gives no range.
+        assert!(range_spec(&s.scene, (ModelId::new(9), 0), a).is_none());
+        assert!(range_spec(&s.scene, (id, 100_000), a).is_none());
     }
 
     #[test]

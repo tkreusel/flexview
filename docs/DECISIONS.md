@@ -527,3 +527,13 @@ A plain left click (not a drag, so rotating never clears) on a pixel where
 the pick pass found nothing runs `select clear`; Ctrl-click does as before.
 Clicking a structure without Ctrl still does nothing, so the selection is
 not lost by accident while rotating.
+
+## Ctrl-Shift-click selects a range; adding moved to Ctrl-Alt
+
+Ctrl-click now also sets an anchor (per viewer: model and residue index).
+Ctrl-Shift-click selects every residue from the anchor to the clicked one as
+one `select #m/C:lo-hi` (insertion codes included), replacing the selection,
+when both are in the same chain of the same model; otherwise it selects just
+the clicked residue and makes it the new anchor. The old meaning of
+Ctrl-Shift-click (add) moved to Ctrl-Alt-click. The range is by residue order
+in the file, which for a chain is sequence order.

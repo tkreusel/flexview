@@ -120,7 +120,8 @@ color bfactor palette alphafold
 
 Mouse: left-drag rotates (each model on its own after `tile`), right- or
 middle-drag pans, scroll zooms. Hover shows the atom or residue under the
-pointer; Ctrl-click selects it, a plain click on empty space clears the
+pointer; Ctrl-click selects it (Ctrl-Shift-click: the whole range from the
+last Ctrl-click; Ctrl-Alt-click adds), a plain click on empty space clears the
 selection; right-click for actions on it. In the
 model list, click a model to view it, double-click to show only it,
 right-click for more. PageUp/PageDown flip through models (Esc shows all

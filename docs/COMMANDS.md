@@ -327,8 +327,10 @@ are colored by chain.
 Left-drag rotates (starting within 10% of the window edge, or with Ctrl held, it rolls about the screen normal as in ChimeraX) (each model about its own center after `tile`), right- or
 middle-drag moves, scroll zooms. Hovering shows `#1/A LYS 23 CA` (atom) or
 `#1/A LYS 23` (ribbon residue) with the B-factor/pLDDT. Ctrl-click selects
-the atom or residue (runs `select …`), Ctrl-Shift-click adds to the
-selection (**Δ** ChimeraX toggles), Ctrl-click on empty space clears it, and so
+the atom or residue (runs `select …`) and makes it the anchor; Ctrl-Shift-click
+selects every residue from the anchor to the clicked one (same model and chain,
+else it just selects the clicked residue and starts a new anchor); Ctrl-Alt-click
+adds to the selection (**Δ** ChimeraX toggles). Ctrl-click on empty space clears it, and so
 does a plain click on empty space (not a drag) while something is selected.
 Right-click (without dragging) opens a menu for the residue or atom under
 the pointer (select residue/chain/model, side chain, residues within 5 Å,

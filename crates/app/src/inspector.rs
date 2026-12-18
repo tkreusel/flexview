@@ -1707,7 +1707,7 @@ impl Inspector {
             hint(
                 ui,
                 "Ctrl-click atoms (show them first) or residues on the cartoon in the 3D \
-                 view (Ctrl-Shift-click adds), then measure; residues are measured \
+                 view (Ctrl-Alt-click adds), then measure; residues are measured \
                  between their CA atoms.",
             );
             let residues = Self::selected_residues(scene, 12);

@@ -290,7 +290,7 @@ not opening or closing models, or the camera",
         );
         ui.separator();
         ui.label(
-            RichText::new("Ctrl-click: select · Ctrl-Shift-click: add")
+            RichText::new("Ctrl-click: select · Ctrl-Shift: range · Ctrl-Alt: add")
                 .size(11.0)
                 .color(TEXT_FAINT),
         );
@@ -853,7 +853,8 @@ not opening or closing models, or the camera",
             "Right- or middle-drag: move",
             "Scroll: zoom",
             "Ctrl-click: select atom or residue",
-            "Ctrl-Shift-click: add to selection",
+            "Ctrl-Shift-click: select the range from the last Ctrl-click",
+            "Ctrl-Alt-click: add to selection",
             "Right-click: actions for what is under the pointer",
         ] {
             ui.label(RichText::new(line).color(TEXT_WEAK));
