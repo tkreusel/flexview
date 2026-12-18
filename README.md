@@ -135,7 +135,7 @@ or drop it on the window; the last folder comes back at the next start).
 The activity bar switches the side bar between Explorer and **Models**. The
 **Inspector** (right, Ctrl+I) has the options in four tabs (Display, Look,
 Arrange, Analyze). The **command line** sits in the panel at the bottom
-(Ctrl+J, or Ctrl+` / Ctrl+Ö to jump into it; with nothing else focused, Enter jumps there and
+(Ctrl+J, or `` Ctrl+` `` / Ctrl+Ö to jump into it; with nothing else focused, Enter jumps there and
 typing starts a command), next to tabs for the sequence viewer and
 the score plot. Ctrl+P finds a file in the project by name; Ctrl+Shift+P (or
 `>` in that box) lists every command and window action and can run what you

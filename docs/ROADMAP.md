@@ -332,7 +332,7 @@ into `main`; the old layout is still there.
       open all in folder, copy path, insert into the command line, reveal),
       refreshes by itself, marks open files, empty state with recent folders
 - [x] Panel at the bottom: command line + log (terminal look), Sequence and
-      Score plot as tabs, maximize, clear; Ctrl+J / Ctrl+`
+      Score plot as tabs, maximize, clear; Ctrl+J / `` Ctrl+` ``
 - [x] Secondary side bar for the Inspector; editor tab bar with the old
       toolbar as icon actions and an overflow menu
 - [x] Resizable, collapsible regions (drag, drag past the minimum, double-click
