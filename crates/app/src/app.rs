@@ -251,6 +251,10 @@ pub struct FlexviewApp {
     title_for: Option<PathBuf>,
     /// Where the terminal was drawn last frame (Ctrl+C there copies text).
     terminal_rect: Option<egui::Rect>,
+    /// Where each region actually is this frame (tests compare it with the size
+    /// it was given: content must never push a region around).
+    #[cfg(test)]
+    regions: Vec<(&'static str, egui::Rect)>,
     /// Last window frame state sent (system frame in the classic layout);
     /// the window is created without one (main.rs).
     decorations_sent: Option<bool>,
@@ -388,6 +392,8 @@ impl FlexviewApp {
             last_cwd,
             title_for: None,
             terminal_rect: None,
+            #[cfg(test)]
+            regions: Vec::new(),
             decorations_sent: Some(false),
             logo: None,
         }
@@ -1956,6 +1962,16 @@ impl FlexviewApp {
         }
     }
 
+    /// Remember where a region was drawn (kept for tests only).
+    fn track<T>(&mut self, name: &'static str, region: Option<&egui::InnerResponse<T>>) {
+        #[cfg(test)]
+        if let Some(r) = region {
+            self.regions.push((name, r.response.rect));
+        }
+        #[cfg(not(test))]
+        let _ = (name, region);
+    }
+
     fn bottom_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, out: &mut Vec<String>) {
         self.panel_header(ui);
         self.terminal_rect = None;
@@ -1967,11 +1983,13 @@ impl FlexviewApp {
             PanelTab::Sequence => {
                 let hovered_3d = self.viewport().hovered_residue(&self.session.scene);
                 let mut result = (Vec::new(), None);
-                Frame::new()
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        result = self.sequence.show(ui, &self.session.scene, hovered_3d);
-                    });
+                scrolling_body(ui, "seq_body", |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            result = self.sequence.show(ui, &self.session.scene, hovered_3d);
+                        });
+                });
                 let (commands, copy) = result;
                 if let Some(text) = copy {
                     self.copy_text(ctx, text);
@@ -1979,11 +1997,13 @@ impl FlexviewApp {
                 out.extend(commands);
             }
             PanelTab::Plot => {
-                Frame::new()
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        out.extend(self.score_plot.show(ui, &self.session.scene));
-                    });
+                scrolling_body(ui, "plot_body", |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            out.extend(self.score_plot.show(ui, &self.session.scene));
+                        });
+                });
             }
         }
     }
@@ -2530,6 +2550,38 @@ impl FlexviewApp {
     }
 }
 
+/// Content of a region, held to the room the region has: it is clipped to it
+/// and cannot make it bigger. egui sizes a panel by what is drawn in it and
+/// shifts one whose content outgrows it (out of the window, under the status
+/// bar, away from its sash), so every region draws its content through this.
+fn contained<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let rect = ui.available_rect_before_wrap();
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    let result = add(&mut child);
+    ui.allocate_rect(rect, Sense::hover());
+    result
+}
+
+/// The body of a bottom panel tab: scrolls when the panel is shorter than
+/// the content wants, instead of the content overflowing the panel. The
+/// content gets a finite size to lay itself out in.
+fn scrolling_body<R>(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let avail = ui.available_size();
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
+        .show(ui, |ui| {
+            let rect = egui::Rect::from_min_size(
+                ui.cursor().min,
+                Vec2::new(ui.available_width(), avail.y),
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(rect), add).inner
+        })
+        .inner
+}
+
 /// A panel that is simply not drawn while hidden: the regions slide by the
 /// sash themselves (egui's slide animation looked broken with our sizes).
 trait ShowIf {
@@ -2701,6 +2753,8 @@ fn region_sash(ui: &mut egui::Ui, s: &RegionSash) -> Sashed {
 
 impl eframe::App for FlexviewApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(test)]
+        self.regions.clear();
         let ctx = ui.ctx().clone();
         // Commands from widgets, run after the UI pass in order.
         let mut out: Vec<String> = Vec::new();
@@ -2801,21 +2855,23 @@ impl eframe::App for FlexviewApp {
         if classic {
             self.classic_panels(ui, &mut out);
         } else {
-            egui::Panel::top("title_bar")
+            let title = egui::Panel::top("title_bar")
                 .frame(Frame::new().fill(PANEL))
                 .exact_size(TITLE_H)
                 .show(ui, |ui| {
                     theme::content_style(ui);
                     self.title_bar(ui, &mut out);
                 });
-            egui::Panel::bottom("status")
+            self.track("title", Some(&title));
+            let status = egui::Panel::bottom("status")
                 .frame(Frame::new().fill(PANEL))
                 .exact_size(STATUS_H)
                 .show(ui, |ui| {
                     theme::content_style(ui);
                     self.status_bar(ui, &mut out);
                 });
-            egui::Panel::left("activity_bar")
+            self.track("status", Some(&status));
+            let activity = egui::Panel::left("activity_bar")
                 .frame(Frame::new().fill(PANEL))
                 .resizable(false)
                 .exact_size(48.0)
@@ -2823,6 +2879,7 @@ impl eframe::App for FlexviewApp {
                     theme::content_style(ui);
                     self.activity_bar(ui);
                 });
+            self.track("activity", Some(&activity));
 
             let defaults = crate::layout::Layout::default();
 
@@ -2833,16 +2890,16 @@ impl eframe::App for FlexviewApp {
             let open = self.sidebar_open;
             let max_w = (avail.width() - VIEW_MIN_W).max(SIDEBAR_MIN);
             let width = self.layout.sidebar_width.clamp(SIDEBAR_MIN, max_w);
-            egui::Panel::left(("sidebar", epoch))
+            let sidebar = egui::Panel::left(("sidebar", epoch))
                 .resizable(false)
                 .exact_size(width)
                 .frame(Frame::new().fill(PANEL))
                 .show_if(open, ui, |ui| {
                     theme::content_style(ui);
                     // The region keeps its size, whatever its content.
-                    ui.take_available_space();
-                    self.sidebar(ui, &mut out);
+                    contained(ui, |ui| self.sidebar(ui, &mut out));
                 });
+            self.track("sidebar", sidebar.as_ref());
             match region_sash(
                 ui,
                 &RegionSash {
@@ -2873,49 +2930,51 @@ impl eframe::App for FlexviewApp {
             let open = self.show_inspector;
             let max_w = (avail.width() - VIEW_MIN_W).max(INSPECTOR_MIN);
             let width = self.layout.inspector_width.clamp(INSPECTOR_MIN, max_w);
-            egui::Panel::right(("inspector", epoch))
+            let inspector = egui::Panel::right(("inspector", epoch))
                 .resizable(false)
                 .exact_size(width)
                 .frame(Frame::new().fill(PANEL))
                 .show_if(open, ui, |ui| {
                     theme::content_style(ui);
                     // The region keeps its size, whatever its content.
-                    ui.take_available_space();
-                    let (rect, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), TAB_H),
-                        Sense::hover(),
-                    );
-                    let title_rect = ui.painter().text(
-                        egui::pos2(rect.left() + 20.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        "INSPECTOR",
-                        FontId::new(11.0, theme::strong_family()),
-                        TEXT_WEAK,
-                    );
-                    if self.tabs.groups() > 1 {
-                        // Two viewers are open: say which one the controls act on.
-                        let name = self.tabs.focused_title(&self.session);
-                        ui.painter().with_clip_rect(rect).text(
-                            egui::pos2(title_rect.right() + 8.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            format!("· {name}"),
-                            FontId::proportional(12.0),
-                            TEXT_FAINT,
+                    contained(ui, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), TAB_H),
+                            Sense::hover(),
                         );
-                    }
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(10, 0))
-                        .show(ui, |ui| {
-                            // Content wider than the panel scrolls instead of pushing the
-                            // panel out of the window (egui shifts an overflowing panel).
-                            egui::ScrollArea::horizontal()
-                                .id_salt("inspector_h")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    out.extend(self.inspector.show(ui, &mut self.session));
-                                });
-                        });
+                        let title_rect = ui.painter().text(
+                            egui::pos2(rect.left() + 20.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            "INSPECTOR",
+                            FontId::new(11.0, theme::strong_family()),
+                            TEXT_WEAK,
+                        );
+                        if self.tabs.groups() > 1 {
+                            // Two viewers are open: say which one the controls act on.
+                            let name = self.tabs.focused_title(&self.session);
+                            ui.painter().with_clip_rect(rect).text(
+                                egui::pos2(title_rect.right() + 8.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                format!("· {name}"),
+                                FontId::proportional(12.0),
+                                TEXT_FAINT,
+                            );
+                        }
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(10, 0))
+                            .show(ui, |ui| {
+                                // Content wider than the panel scrolls instead of pushing the
+                                // panel out of the window (egui shifts an overflowing panel).
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("inspector_h")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        out.extend(self.inspector.show(ui, &mut self.session));
+                                    });
+                            });
+                    });
                 });
+            self.track("inspector", inspector.as_ref());
             match region_sash(
                 ui,
                 &RegionSash {
@@ -2958,9 +3017,9 @@ impl eframe::App for FlexviewApp {
                 .show_if(open, ui, |ui| {
                     theme::content_style(ui);
                     // The region keeps its size, whatever its content.
-                    ui.take_available_space();
-                    self.bottom_panel(ui, &ctx, &mut out);
+                    contained(ui, |ui| self.bottom_panel(ui, &ctx, &mut out));
                 });
+            self.track("panel", shown.as_ref());
             if shown.is_none() {
                 self.terminal_rect = None;
             }
@@ -3294,6 +3353,223 @@ mod tests {
         );
         let w1 = rig.app.layout.sidebar_width;
         assert!(w1 > w0 + 40.0, "side bar {w0} -> {w1}");
+    }
+
+    /// Where a region was drawn last frame.
+    fn region(rig: &Rig, name: &str) -> Option<egui::Rect> {
+        rig.app.regions.iter().find(|r| r.0 == name).map(|r| r.1)
+    }
+
+    /// What must hold in every configuration: each region sits where it
+    /// belongs and has the size it was given, whatever it contains. A
+    /// region whose content outgrows it used to be shifted out of place
+    /// (plot tab in a short panel), taking its tabs and sash with it.
+    fn check_layout(rig: &Rig, what: &str) {
+        let win = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.size);
+        // Panels are a pixel taller than asked (their separator line).
+        let e = 1.6;
+        let near = |a: f32, b: f32| (a - b).abs() <= e;
+        let title = region(rig, "title").expect("title bar");
+        let status = region(rig, "status").expect("status bar");
+        assert!(
+            near(title.top(), 0.0) && near(title.height(), TITLE_H),
+            "{what}: title {title:?}"
+        );
+        assert!(near(title.width(), win.width()), "{what}: title {title:?}");
+        assert!(
+            near(status.bottom(), win.bottom()) && near(status.height(), STATUS_H),
+            "{what}: status {status:?}"
+        );
+        let (top, bottom) = (title.bottom(), status.top());
+        let activity = region(rig, "activity").expect("activity bar");
+        let mut left = activity.right();
+        let mut right = win.right();
+        assert!(
+            near(activity.top(), top) && near(activity.bottom(), bottom),
+            "{what}: activity {activity:?}"
+        );
+        if let Some(s) = region(rig, "sidebar") {
+            assert!(near(s.left(), left), "{what}: sidebar {s:?}");
+            assert!(
+                near(s.top(), top) && near(s.bottom(), bottom),
+                "{what}: sidebar {s:?}"
+            );
+            left = s.right();
+        }
+        if let Some(i) = region(rig, "inspector") {
+            assert!(near(i.right(), right), "{what}: inspector {i:?}");
+            assert!(
+                near(i.top(), top) && near(i.bottom(), bottom),
+                "{what}: inspector {i:?}"
+            );
+            right = i.left();
+        }
+        if let Some(p) = region(rig, "panel") {
+            assert!(
+                near(p.bottom(), bottom),
+                "{what}: panel {p:?} (status top {bottom})"
+            );
+            assert!(
+                near(p.left(), left) && near(p.right(), right),
+                "{what}: panel {p:?} (between {left} and {right})"
+            );
+            assert!(p.top() >= top - e, "{what}: panel {p:?}");
+        }
+        assert!(
+            left < right,
+            "{what}: no room left between regions ({left}..{right})"
+        );
+    }
+
+    #[test]
+    fn no_configuration_of_the_regions_breaks_the_layout() {
+        let mut rig = Rig::new();
+        rig.app
+            .execute("open ../../testdata/1a0m.pdb ../../testdata/3fx2.pdb");
+        rig.app.handle_effects(&rig.ctx.clone());
+        rig.app.show_sequence = true;
+        rig.app.show_plot = true;
+        let tabs = [PanelTab::Terminal, PanelTab::Sequence, PanelTab::Plot];
+        let heights = [0.0, PANEL_MIN, 140.0, 220.0, 1000.0];
+        for size in [
+            (1500.0, 900.0),
+            (1000.0, 620.0),
+            (800.0, 520.0), // the smallest window the app allows
+        ] {
+            rig.size = egui::vec2(size.0, size.1);
+            for sidebar in [None, Some(SidebarView::Explorer), Some(SidebarView::Models)] {
+                for inspector in [
+                    None,
+                    Some(crate::inspector::Tab::Display),
+                    Some(crate::inspector::Tab::Analyze),
+                ] {
+                    for tab in tabs {
+                        for h in heights {
+                            for (maximized, plot_level) in [
+                                (false, crate::plot::Level::Models),
+                                (false, crate::plot::Level::Residues),
+                                (true, crate::plot::Level::Models),
+                            ] {
+                                rig.app.sidebar_open = sidebar.is_some();
+                                if let Some(v) = sidebar {
+                                    rig.app.sidebar_view = v;
+                                }
+                                rig.app.show_inspector = inspector.is_some();
+                                if let Some(t) = inspector {
+                                    rig.app.inspector.tab = t;
+                                }
+                                rig.app.panel_open = true;
+                                rig.app.panel_tab = tab;
+                                rig.app.panel_maximized = maximized;
+                                rig.app.layout.panel_height = h;
+                                rig.app.score_plot.level = plot_level;
+                                for _ in 0..4 {
+                                    rig.step(vec![]);
+                                }
+                                let what = format!(
+                                    "{size:?} sidebar {sidebar:?} inspector {inspector:?} {tab:?} h={h} max={maximized}"
+                                );
+                                check_layout(&rig, &what);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The classic arrangement: regions stay inside the window, above the
+    /// status bar and beside each other, whatever they contain.
+    #[test]
+    fn the_classic_layout_does_not_break_either() {
+        let mut rig = Rig::new();
+        rig.app
+            .execute("open ../../testdata/1a0m.pdb ../../testdata/3fx2.pdb; ui layout classic");
+        rig.app.handle_effects(&rig.ctx.clone());
+        rig.app.show_sequence = true;
+        for size in [(1500.0, 900.0), (800.0, 520.0)] {
+            rig.size = egui::vec2(size.0, size.1);
+            for sidebar in [false, true] {
+                for inspector in [false, true] {
+                    for panel in [false, true] {
+                        for h in [0.0, 140.0, 1000.0] {
+                            rig.app.sidebar_open = sidebar;
+                            rig.app.show_inspector = inspector;
+                            rig.app.panel_open = panel;
+                            rig.app.layout.panel_height = h;
+                            for _ in 0..6 {
+                                rig.step(vec![]);
+                            }
+                            let what = format!(
+                                "{size:?} sidebar {sidebar} inspector {inspector} log {panel} h={h}"
+                            );
+                            let win = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.size);
+                            let status = region(&rig, "status").expect("status");
+                            for (name, r) in &rig.app.regions {
+                                assert!(
+                                    win.expand(1.6).contains_rect(*r),
+                                    "{what}: {name} {r:?} outside the window"
+                                );
+                                if *name != "status" {
+                                    assert!(
+                                        r.bottom() <= status.top() + 1.6,
+                                        "{what}: {name} {r:?} reaches the status bar {status:?}"
+                                    );
+                                }
+                            }
+                            let l = region(&rig, "sidebar").map_or(0.0, |s| s.right());
+                            let r = region(&rig, "inspector").map_or(win.right(), |s| s.left());
+                            assert!(l + 100.0 < r, "{what}: view squeezed between {l} and {r}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The reported bug: the plot tab in a short panel used to push the
+    /// panel out of place, so neither its tabs nor its edge could be used.
+    #[test]
+    fn a_short_plot_panel_can_still_be_switched_and_resized() {
+        let mut rig = Rig::new();
+        rig.app
+            .execute("open ../../testdata/1a0m.pdb ../../testdata/3fx2.pdb");
+        rig.app.handle_effects(&rig.ctx.clone());
+        for tab in [PanelTab::Plot, PanelTab::Sequence] {
+            rig.app.show_plot = true;
+            rig.app.show_sequence = true;
+            rig.app.panel_open = true;
+            rig.app.panel_tab = tab;
+            rig.app.layout.panel_height = PANEL_MIN;
+            for _ in 0..4 {
+                rig.step(vec![]);
+            }
+            // The edge can be dragged up...
+            let x = 700.0;
+            let y = rig.panel_edge();
+            rig.drag(egui::pos2(x, y), egui::pos2(x, y - 60.0));
+            let h = rig.app.layout.panel_height;
+            assert!(h > PANEL_MIN + 40.0, "{tab:?}: panel {PANEL_MIN} -> {h}");
+            // ...and back to the minimum.
+            let y = rig.panel_edge();
+            rig.drag(egui::pos2(x, y), egui::pos2(x, y + 60.0));
+            assert!(
+                rig.app.layout.panel_height < h - 40.0,
+                "{tab:?}: dragged down"
+            );
+            // The first tab (command line) can be clicked.
+            let p = region(&rig, "panel").expect("panel");
+            let click = egui::pos2(p.left() + 30.0, p.top() + 17.0);
+            rig.step(vec![egui::Event::PointerMoved(click)]);
+            rig.step(vec![Rig::button(click, true)]);
+            rig.step(vec![Rig::button(click, false)]);
+            rig.step(vec![]);
+            assert_eq!(
+                rig.app.panel_tab,
+                PanelTab::Terminal,
+                "{tab:?}: back to the command line"
+            );
+        }
     }
 
     #[test]

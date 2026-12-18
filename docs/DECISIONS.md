@@ -489,3 +489,16 @@ single-letter shortcuts (only Ctrl/Alt combinations, PageUp/PageDown for
 `mseries`, Esc), so nothing is shadowed; menus, the palette and text fields
 keep their keys. The command line also has a steady caret and takes clicks on
 its whole row, and history (↑/↓) works whenever the field has focus.
+
+## Regions draw their content inside a fixed, clipped rectangle
+
+Reported: the plot tab in a short bottom panel pushed the panel out of its
+slot, so its tabs and edge could not be used. Cause: egui lets content bigger
+than an `exact_size` panel move the panel (the old code already worked around
+this once, for the inspector, with a horizontal scroll area). Instead of
+fixing tabs one by one, every region now draws through `contained` (fixed
+rectangle, clipped), and bottom-panel tabs that can be taller than the panel
+scroll. A headless test sweeps all region configurations at 1500 x 900,
+1000 x 620 and the 800 x 520 minimum window, so a new widget with a large
+minimum size cannot silently break a layout again. Windows below 800 x 520 are
+not supported (the app enforces the minimum).

@@ -8,7 +8,7 @@
 
 use eframe::egui::{self, Align, Frame, Margin, Stroke};
 
-use super::{FlexviewApp, STATUS_H};
+use super::{FlexviewApp, STATUS_H, contained};
 use crate::theme::{self, BORDER, PANEL, TEXT};
 use crate::widgets::{Target, cmd, tool_button, tool_toggle, vrule};
 
@@ -267,7 +267,7 @@ impl FlexviewApp {
     /// The panels around the view, in the classic arrangement.
     pub(super) fn classic_panels(&mut self, ui: &mut egui::Ui, out: &mut Vec<String>) {
         theme::content_style(ui);
-        egui::Panel::top("classic_top")
+        let top = egui::Panel::top("classic_top")
             .frame(
                 Frame::new()
                     .fill(PANEL)
@@ -276,13 +276,15 @@ impl FlexviewApp {
             )
             .exact_size(TOP_H)
             .show(ui, |ui| self.classic_top_bar(ui, out));
-        egui::Panel::bottom("status")
+        self.track("title", Some(&top));
+        let status = egui::Panel::bottom("status")
             .frame(Frame::new().fill(PANEL))
             .exact_size(STATUS_H)
             .show(ui, |ui| {
                 theme::content_style(ui);
                 self.status_bar(ui, out);
             });
+        self.track("status", Some(&status));
         if self.sidebar_open {
             let shown = egui::Panel::left("classic_models")
                 .frame(
@@ -295,8 +297,11 @@ impl FlexviewApp {
                 .size_range(180.0..=520.0)
                 .show(ui, |ui| {
                     theme::content_style(ui);
-                    out.extend(self.models.show(ui, &self.session.scene));
+                    contained(ui, |ui| {
+                        out.extend(self.models.show(ui, &self.session.scene));
+                    });
                 });
+            self.track("sidebar", Some(&shown));
             self.layout.sidebar_width = shown.response.rect.width();
         }
         if self.show_inspector {
@@ -311,13 +316,16 @@ impl FlexviewApp {
                 .size_range(270.0..=480.0)
                 .show(ui, |ui| {
                     theme::content_style(ui);
-                    egui::ScrollArea::horizontal()
-                        .id_salt("classic_inspector_h")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            out.extend(self.inspector.show(ui, &mut self.session));
-                        });
+                    contained(ui, |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("classic_inspector_h")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                out.extend(self.inspector.show(ui, &mut self.session));
+                            });
+                    });
                 });
+            self.track("inspector", Some(&shown));
             self.layout.inspector_width = shown.response.rect.width();
         }
         if self.panel_open {
@@ -329,8 +337,9 @@ impl FlexviewApp {
                 .show(ui, |ui| {
                     theme::content_style(ui);
                     self.terminal_rect = Some(ui.max_rect());
-                    self.terminal(ui);
+                    contained(ui, |ui| self.terminal(ui));
                 });
+            self.track("panel", Some(&shown));
             self.layout.panel_height = shown.response.rect.height();
         } else {
             self.terminal_rect = None;
@@ -360,7 +369,9 @@ impl FlexviewApp {
                 .size_range(70.0..=520.0)
                 .show(ui, |ui| {
                     theme::content_style(ui);
-                    result = self.sequence.show(ui, &self.session.scene, hovered_3d);
+                    contained(ui, |ui| {
+                        result = self.sequence.show(ui, &self.session.scene, hovered_3d);
+                    });
                 });
             let (commands, copy) = result;
             if let Some(text) = copy {
