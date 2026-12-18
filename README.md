@@ -9,7 +9,10 @@ scripts.
 
 flexview is built from source; there is no installer yet. Everything below is
 done once, except the last steps. It is developed and tested on Windows
-10/11; Linux and macOS have not been tried.
+10/11; Linux and macOS have not been tried. To share a build, send
+`target/release/flexview.exe` (one file; the C runtime is linked in, so the other
+PC needs no Visual C++ Redistributable; Windows SmartScreen will warn because
+the exe is unsigned: More info, Run anyway).
 
 **1. What you need**
 

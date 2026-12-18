@@ -502,3 +502,11 @@ scroll. A headless test sweeps all region configurations at 1500 x 900,
 1000 x 620 and the 800 x 520 minimum window, so a new widget with a large
 minimum size cannot silently break a layout again. Windows below 800 x 520 are
 not supported (the app enforces the minimum).
+
+## The Windows exe carries its C runtime
+
+`.cargo/config.toml` sets `+crt-static` for `x86_64-pc-windows-msvc`, so
+`flexview.exe` has no dependency on VCRUNTIME140/MSVCP140 (checked by
+scanning the binary: only Windows system DLLs remain) and can be sent to a
+Windows 11 machine as a single file. Cost: about 240 KB more exe. Remove the
+file to go back to the shared runtime.
