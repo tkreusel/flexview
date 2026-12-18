@@ -30,7 +30,7 @@ the exe is unsigned: More info, Run anyway).
 **2. Get the code**
 
 ```bash
-git clone <address of this repository> flexview
+git clone https://github.com/tkreusel/flexview flexview
 cd flexview
 ```
 
@@ -191,6 +191,9 @@ Milestones M0–M9 are done (details in [docs/ROADMAP.md](docs/ROADMAP.md)):
   byattribute`), atom specs with insertion codes and `##` model attributes
 - sessions, undo/redo, aliases, presets, startup script, `for` loops,
   Python one-liners, scripts and plugins ([docs/PYTHON.md](docs/PYTHON.md))
+- nucleic acids as a flat band with a base ladder, ligands as ball-and-stick,
+  abbreviated commands (`sele`, `hi`, `col`), range selection with
+  Ctrl-Shift-click
 - window in the layout of VS Code (the default): project Explorer, activity
   bar, panel with the command line, inspector on the right, Quick Open and
   command palette, resizable and collapsible regions; the earlier layout
