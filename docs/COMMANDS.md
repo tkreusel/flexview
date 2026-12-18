@@ -3,7 +3,10 @@
 Syntax follows ChimeraX. Commands can be chained with `;`. Keywords are
 case-insensitive and written in camelCase as in ChimeraX. `[spec]` is an
 atom specifier; leaving it out means everything. Differences from ChimeraX
-are marked **Δ**.
+are marked **Δ**. Any command can be abbreviated to an unambiguous prefix of its
+name or alias (`ope`, `sele`, `hi`, `col`, `surf`, `lab`); an ambiguous one (`c`,
+`s`) is refused with the candidates listed, and your own `alias` names win over
+abbreviations. Short forms set by name: `sel`, `unsel`, `mm`, `hb` (`~hb`), `nuc`.
 
 ## Atom specifiers
 
@@ -325,7 +328,8 @@ Left-drag rotates (starting within 10% of the window edge, or with Ctrl held, it
 middle-drag moves, scroll zooms. Hovering shows `#1/A LYS 23 CA` (atom) or
 `#1/A LYS 23` (ribbon residue) with the B-factor/pLDDT. Ctrl-click selects
 the atom or residue (runs `select …`), Ctrl-Shift-click adds to the
-selection (**Δ** ChimeraX toggles), Ctrl-click on empty space clears it.
+selection (**Δ** ChimeraX toggles), Ctrl-click on empty space clears it, and so
+does a plain click on empty space (not a drag) while something is selected.
 Right-click (without dragging) opens a menu for the residue or atom under
 the pointer (select residue/chain/model, side chain, residues within 5 Å,
 label, color), the selection, and the view.

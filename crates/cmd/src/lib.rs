@@ -26,7 +26,7 @@ use flexview_core::Scene;
 use flexview_core::atomspec::SpecError;
 use thiserror::Error;
 
-pub use commands::{COMMANDS, CommandDef, id_list};
+pub use commands::{COMMANDS, CommandDef, Resolved, id_list, lookup, match_command};
 pub use log::{Level, Log};
 
 pub struct Session {
@@ -309,7 +309,12 @@ fn first_word_is(text: &str, word: &str) -> bool {
 pub fn run_logged(session: &mut Session, text: &str) -> bool {
     session.log.command(text);
     let first = text.split_whitespace().next().unwrap_or("");
-    let is_undo = first.eq_ignore_ascii_case("undo") || first.eq_ignore_ascii_case("redo");
+    let is_undo = commands::find(first)
+        .or_else(|| match commands::match_command(first) {
+            commands::Resolved::Prefix(c) => Some(c),
+            _ => None,
+        })
+        .is_some_and(|c| matches!(c.name, "undo" | "redo"));
     let before = (!is_undo).then(|| session.undo.before(&session.scene));
     let result = run(session, text);
     if let Some(b) = before {
@@ -341,11 +346,21 @@ fn run_one(session: &mut Session, text: &str, depth: usize) -> Result<(), CmdErr
         let expanded = commands::expand_alias(&def, rest)?;
         return run_depth(session, &expanded, depth + 1);
     }
-    let Some(def) = commands::find(name) else {
-        // Not built in: a plugin command? Its function gets the raw text.
-        let trimmed = text.trim_start();
-        let args = trimmed[trimmed.find(char::is_whitespace).unwrap_or(trimmed.len())..].trim();
-        return python::plugin_command(session, name, args);
+    // A plugin command that is already known by this name goes before an
+    // abbreviation of a built-in one.
+    let plugin = session.plugin_commands.contains_key(name.as_str());
+    let def = match commands::match_command(name) {
+        commands::Resolved::Exact(def) => def,
+        commands::Resolved::Prefix(def) if !plugin => def,
+        commands::Resolved::Ambiguous(names) if !plugin => {
+            return Err(commands::ambiguous(name, &names));
+        }
+        _ => {
+            // Not built in: a plugin command? Its function gets the raw text.
+            let trimmed = text.trim_start();
+            let args = trimmed[trimmed.find(char::is_whitespace).unwrap_or(trimmed.len())..].trim();
+            return python::plugin_command(session, name, args);
+        }
     };
     let mut a = args::Args::new(rest.to_vec());
     (def.handler)(session, &mut a).map_err(|e| match e {

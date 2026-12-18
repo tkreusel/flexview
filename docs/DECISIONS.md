@@ -510,3 +510,20 @@ not supported (the app enforces the minimum).
 scanning the binary: only Windows system DLLs remain) and can be sent to a
 Windows 11 machine as a single file. Cost: about 240 KB more exe. Remove the
 file to go back to the shared runtime.
+
+## Abbreviated commands
+
+`commands::match_command` resolves a typed word exactly (name or alias), else
+as the prefix of exactly one command name or alias, like ChimeraX; several
+matches are an error listing them. Order in `run_one`: user alias, built-in
+exact, a plugin command already known by that name, unique built-in prefix,
+then plugin lookup (which may start Python, so it is last). `~` forms match
+only `~` forms. The command-line hint shows the resolved command. Undo
+bookkeeping resolves the word too, so `und` is not itself an undo step.
+
+## A click on empty space clears the selection
+
+A plain left click (not a drag, so rotating never clears) on a pixel where
+the pick pass found nothing runs `select clear`; Ctrl-click does as before.
+Clicking a structure without Ctrl still does nothing, so the selection is
+not lost by accident while rotating.

@@ -2384,3 +2384,37 @@ fn nucleotides_ladder_commands_and_session() {
     assert_eq!(ladder(&s), [false, false]);
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn commands_can_be_abbreviated() {
+    let mut s = session();
+    // Any unambiguous prefix of a command name or alias runs it.
+    run(&mut s, "ope 1a0m.pdb").unwrap();
+    run(&mut s, "sele /A:5-9").unwrap();
+    assert!(!s.scene.selection.is_empty());
+    run(&mut s, "unsel").unwrap();
+    assert!(s.scene.selection.is_empty());
+    run(&mut s, "sel #1; hi #1 cartoons; sh #1 cartoons").unwrap();
+    run(&mut s, "~sel").unwrap();
+    assert!(s.scene.selection.is_empty());
+    // `hi` is hide, never ~hide; `hb` is the short form of hbonds.
+    run(&mut s, "hb #1 reveal false").unwrap();
+    // Abbreviated undo does not become an undo step of its own.
+    assert!(flexview_cmd::run_logged(&mut s, "color #1 red"));
+    assert!(flexview_cmd::run_logged(&mut s, "und"));
+    assert!(s.undo.can_redo().is_some(), "undone");
+    assert!(s.undo.can_undo().is_none(), "und is not a step of its own");
+    // Too short to tell apart, and not a command at all.
+    let e = run(&mut s, "c #1").unwrap_err().to_string();
+    assert!(
+        e.contains("ambiguous") && e.contains("close") && e.contains("color"),
+        "{e}"
+    );
+    assert!(run(&mut s, "zzz").is_err());
+    // A user alias wins over an abbreviation of a built-in command.
+    run(&mut s, "alias sho select #1").unwrap();
+    run(&mut s, "sho").unwrap();
+    assert!(!s.scene.selection.is_empty());
+    // help takes abbreviations too.
+    run(&mut s, "help matchm").unwrap();
+}

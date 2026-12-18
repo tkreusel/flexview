@@ -257,6 +257,11 @@ impl Viewport {
                 Some(None) if !add => commands.push("select clear".into()),
                 _ => {}
             }
+        } else if response.clicked() && !scene.selection.is_empty() {
+            // A plain click on empty space (not a drag) clears the selection.
+            if matches!(current_hit, Some(None)) {
+                commands.push("select clear".into());
+            }
         }
 
         // Right-click (without dragging): actions for what is under the

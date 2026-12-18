@@ -403,14 +403,14 @@ pub static COMMANDS: &[CommandDef] = &[
     ),
     def(
         "hbonds",
-        &[],
+        &["hb"],
         "hbonds [spec] [restrict cross|both|any|spec] [interModel true] [intraMol true] [intraRes false] [distSlop 0.4] [angleSlop 20] [reveal false] [select false] [makePseudobonds true] [log false] [color c] [radius r] [dashes n] [name n] [frequency false]",
         "find hydrogen bonds",
         measure::hbonds_cmd,
     ),
     def(
         "~hbonds",
-        &[],
+        &["~hb"],
         "~hbonds [name n]",
         "remove hydrogen bond lines",
         |s, a| measure::remove_named(s, a, "hbonds"),
@@ -588,10 +588,62 @@ pub static COMMANDS: &[CommandDef] = &[
     def("exit", &["quit"], "exit", "quit flexview", misc::exit),
 ];
 
+/// The command with exactly this name or alias.
 pub fn find(name: &str) -> Option<&'static CommandDef> {
     COMMANDS.iter().find(|c| {
         c.name.eq_ignore_ascii_case(name) || c.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
     })
+}
+
+/// How a typed command word matches the built-in commands.
+pub enum Resolved {
+    /// The name or an alias, spelled out.
+    Exact(&'static CommandDef),
+    /// A prefix of exactly one command (`sho` for `show`).
+    Prefix(&'static CommandDef),
+    /// A prefix of several commands; their names.
+    Ambiguous(Vec<&'static str>),
+    None,
+}
+
+/// Match a typed word: exactly, else as a prefix of a command name or alias
+/// (ChimeraX allows any unambiguous abbreviation). `~` forms only match `~`
+/// forms, so `hi` is `hide`, never `~hide`.
+pub fn match_command(word: &str) -> Resolved {
+    if let Some(c) = find(word) {
+        return Resolved::Exact(c);
+    }
+    if word.is_empty() {
+        return Resolved::None;
+    }
+    let w = word.to_ascii_lowercase();
+    let starts =
+        |s: &str| s.len() >= w.len() && s.as_bytes()[..w.len()].eq_ignore_ascii_case(w.as_bytes());
+    let hits: Vec<&'static CommandDef> = COMMANDS
+        .iter()
+        .filter(|c| starts(c.name) || c.aliases.iter().any(|a| starts(a)))
+        .collect();
+    match hits.as_slice() {
+        [] => Resolved::None,
+        [c] => Resolved::Prefix(c),
+        many => Resolved::Ambiguous(many.iter().map(|c| c.name).collect()),
+    }
+}
+
+/// [`match_command`] as a result: the command, or the error to show.
+pub fn lookup(word: &str) -> Result<&'static CommandDef, crate::CmdError> {
+    match match_command(word) {
+        Resolved::Exact(c) | Resolved::Prefix(c) => Ok(c),
+        Resolved::Ambiguous(names) => Err(ambiguous(word, &names)),
+        Resolved::None => Err(crate::CmdError::UnknownCommand(word.to_string())),
+    }
+}
+
+pub(crate) fn ambiguous(word: &str, names: &[&str]) -> crate::CmdError {
+    crate::CmdError::Failed(format!(
+        "ambiguous command \"{word}\": could be {}",
+        names.join(", ")
+    ))
 }
 
 /// Resolve an optional spec; no spec means every atom of every model.

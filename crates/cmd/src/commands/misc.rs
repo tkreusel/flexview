@@ -1,6 +1,6 @@
 //! log, help, exit
 
-use super::{COMMANDS, find};
+use super::COMMANDS;
 use crate::args::Args;
 use crate::{CmdError, Effect, Session, Tool};
 
@@ -21,7 +21,7 @@ pub fn help(s: &mut Session, a: &mut Args) -> Result<(), CmdError> {
                 s.log.info(text);
                 return Ok(());
             }
-            let c = find(&name).ok_or_else(|| CmdError::UnknownCommand(name.clone()))?;
+            let c = super::lookup(&name)?;
             s.log
                 .info(format!("{} — {}\nUsage: {}", c.name, c.synopsis, c.usage));
         }

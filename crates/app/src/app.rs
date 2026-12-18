@@ -2135,24 +2135,16 @@ impl FlexviewApp {
         let hint = if word.is_empty() {
             "Tab completes command names · ↑/↓ history · Ctrl+Shift+P command palette".to_string()
         } else {
-            match flexview_cmd::COMMANDS.iter().find(|c| {
-                c.name.eq_ignore_ascii_case(word)
-                    || c.aliases.iter().any(|a| a.eq_ignore_ascii_case(word))
-            }) {
-                Some(c) => format!("{}  —  {}", c.usage, c.synopsis),
-                None => {
-                    let matches: Vec<&str> = COMMANDS
-                        .iter()
-                        .map(|c| c.name)
-                        .filter(|n| n.starts_with(&word.to_ascii_lowercase()))
-                        .collect();
-                    if self.session.aliases.contains_key(word) {
-                        format!("alias: {}", self.session.aliases[word])
-                    } else if matches.is_empty() {
-                        format!("unknown command \"{word}\"")
-                    } else {
-                        matches.join("  ")
-                    }
+            use flexview_cmd::Resolved;
+            if let Some(def) = self.session.aliases.get(word) {
+                format!("alias: {def}")
+            } else {
+                match flexview_cmd::match_command(word) {
+                    Resolved::Exact(c) => format!("{}  —  {}", c.usage, c.synopsis),
+                    // An abbreviation that runs: say which command it is.
+                    Resolved::Prefix(c) => format!("{}  —  {}  ({})", c.usage, c.synopsis, c.name),
+                    Resolved::Ambiguous(names) => names.join("  "),
+                    Resolved::None => format!("unknown command \"{word}\""),
                 }
             }
         };
